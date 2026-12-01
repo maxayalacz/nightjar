@@ -87,9 +87,13 @@ final class PadEditor extends FrameLayout {
     /** The Add groups side by side, for measuring whether they fit beside the options. */
     private TileFlow groups;
     private final LinearLayout addSection;
-    private final TextView selection, sizeText, hint;
+    private final TextView selection, sizeText, hint, coordsView, undoBtn, redoBtn;
     private final MaterialButton hide, reset, split, join;
     private final Chip presetChip, glyphs;
+    private final java.util.Deque<String> undoStack = new java.util.ArrayDeque<>();
+    private final java.util.Deque<String> redoStack = new java.util.ArrayDeque<>();
+    private static final int MAX_UNDO_HISTORY = 40;
+    private final android.os.Handler repeatHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean compactButtons, shortSurface;
     private boolean collapsed;
     private int expandedWidth;
@@ -170,6 +174,9 @@ final class PadEditor extends FrameLayout {
         if (placed != null) placePanel(placed[0], placed[1]);
         selection = panel.findViewById(R.id.pad_editor_selection);
         sizeText = panel.findViewById(R.id.pad_editor_size);
+        coordsView = panel.findViewById(R.id.pad_editor_coords);
+        undoBtn = panel.findViewById(R.id.pad_editor_undo);
+        redoBtn = panel.findViewById(R.id.pad_editor_redo);
         controlSection = panel.findViewById(R.id.pad_editor_control);
         layoutSection = panel.findViewById(R.id.pad_editor_layout);
         addSection = panel.findViewById(R.id.pad_editor_add);
@@ -183,19 +190,28 @@ final class PadEditor extends FrameLayout {
         glyphs.setOnClickListener(v -> chooseGlyphs());
         pointerMode = panel.findViewById(R.id.pad_editor_pointer_mode);
         mouseCard = panel.findViewById(R.id.pad_editor_mode_mouse);
-        mouseCard.setOnClickListener(v -> setPointerMode(PadLayout.PointerMode.MOUSE));
+        mouseCard.setOnClickListener(v -> { pushUndoSnapshot(); setPointerMode(PadLayout.PointerMode.MOUSE); });
         cameraCard = panel.findViewById(R.id.pad_editor_mode_camera);
-        cameraCard.setOnClickListener(v -> setPointerMode(PadLayout.PointerMode.CAMERA));
+        cameraCard.setOnClickListener(v -> { pushUndoSnapshot(); setPointerMode(PadLayout.PointerMode.CAMERA); });
         split = panel.findViewById(R.id.pad_editor_split);
-        split.setOnClickListener(v -> split());
+        split.setOnClickListener(v -> { pushUndoSnapshot(); split(); });
         join = panel.findViewById(R.id.pad_editor_join);
-        join.setOnClickListener(v -> join());
+        join.setOnClickListener(v -> { pushUndoSnapshot(); join(); });
         hint = panel.findViewById(R.id.pad_editor_hint);
         opacity = panel.findViewById(R.id.pad_editor_opacity);
-        panel.findViewById(R.id.pad_editor_smaller).setOnClickListener(v -> scaleBy(-SCALE_STEP));
-        panel.findViewById(R.id.pad_editor_larger).setOnClickListener(v -> scaleBy(SCALE_STEP));
-        hide.setOnClickListener(v -> toggleHidden());
+        panel.findViewById(R.id.pad_editor_smaller).setOnClickListener(v -> { pushUndoSnapshot(); scaleBy(-SCALE_STEP); });
+        panel.findViewById(R.id.pad_editor_larger).setOnClickListener(v -> { pushUndoSnapshot(); scaleBy(SCALE_STEP); });
+        attachRepeatablePrecision(panel.findViewById(R.id.pad_editor_nudge_left), () -> nudgeSelected(-1f, 0f));
+        attachRepeatablePrecision(panel.findViewById(R.id.pad_editor_nudge_up), () -> nudgeSelected(0f, -1f));
+        attachRepeatablePrecision(panel.findViewById(R.id.pad_editor_nudge_down), () -> nudgeSelected(0f, 1f));
+        attachRepeatablePrecision(panel.findViewById(R.id.pad_editor_nudge_right), () -> nudgeSelected(1f, 0f));
+        attachRepeatablePrecision(panel.findViewById(R.id.pad_editor_prec_smaller), () -> scaleSelectedPrecision(-0.04f));
+        attachRepeatablePrecision(panel.findViewById(R.id.pad_editor_prec_larger), () -> scaleSelectedPrecision(0.04f));
+        if (undoBtn != null) undoBtn.setOnClickListener(v -> undo());
+        if (redoBtn != null) redoBtn.setOnClickListener(v -> redo());
+        hide.setOnClickListener(v -> { pushUndoSnapshot(); toggleHidden(); });
         reset.setOnClickListener(v -> {
+            pushUndoSnapshot();
             draft.reset();
             painter.setGlyph(draft.glyph());
             painter.setFacesSwapped(draft.facesSwapped());
@@ -246,6 +262,101 @@ final class PadEditor extends FrameLayout {
                 .setNeutralButton("Keep Editing", null)
                 .create()
                 .show();
+    }
+
+    private void pushUndoSnapshot() {
+        String snap = draft.serialize();
+        if (!undoStack.isEmpty() && snap.equals(undoStack.peek())) return;
+        undoStack.push(snap);
+        while (undoStack.size() > MAX_UNDO_HISTORY) {
+            undoStack.removeLast();
+        }
+        redoStack.clear();
+        updateUndoRedoButtons();
+    }
+
+    private void undo() {
+        if (undoStack.isEmpty()) return;
+        redoStack.push(draft.serialize());
+        String prev = undoStack.pop();
+        draft.copyFrom(PadLayout.parse(prev));
+        painter.setGlyph(draft.glyph());
+        painter.setFacesSwapped(draft.facesSwapped());
+        if (selected != null && !onSurface(selected)) selected = null;
+        changed();
+    }
+
+    private void redo() {
+        if (redoStack.isEmpty()) return;
+        undoStack.push(draft.serialize());
+        String next = redoStack.pop();
+        draft.copyFrom(PadLayout.parse(next));
+        painter.setGlyph(draft.glyph());
+        painter.setFacesSwapped(draft.facesSwapped());
+        if (selected != null && !onSurface(selected)) selected = null;
+        changed();
+    }
+
+    private void updateUndoRedoButtons() {
+        if (undoBtn != null) {
+            boolean canUndo = !undoStack.isEmpty();
+            undoBtn.setEnabled(canUndo);
+            undoBtn.setAlpha(canUndo ? 1f : 0.35f);
+        }
+        if (redoBtn != null) {
+            boolean canRedo = !redoStack.isEmpty();
+            redoBtn.setEnabled(canRedo);
+            redoBtn.setAlpha(canRedo ? 1f : 0.35f);
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private void attachRepeatablePrecision(View btn, Runnable action) {
+        if (btn == null) return;
+        final Runnable[] ticker = new Runnable[1];
+        ticker[0] = () -> {
+            action.run();
+            repeatHandler.postDelayed(ticker[0], 55L);
+        };
+        btn.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    pushUndoSnapshot();
+                    action.run();
+                    v.setPressed(true);
+                    repeatHandler.removeCallbacks(ticker[0]);
+                    repeatHandler.postDelayed(ticker[0], 320L);
+                    return true;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    v.setPressed(false);
+                    repeatHandler.removeCallbacks(ticker[0]);
+                    return true;
+                default:
+                    return false;
+            }
+        });
+    }
+
+    private void nudgeSelected(float dxDp, float dyDp) {
+        if (selected == null || getWidth() <= 0 || getHeight() <= 0) return;
+        float[] b = draft.bounds(selected, getWidth(), getHeight(), density, new float[4]);
+        float cx = b[0] + b[2] / 2f + dxDp * density;
+        float cy = b[1] + b[3] / 2f + dyDp * density;
+        draft.moveTo(selected, cx, cy, getWidth(), getHeight(), density);
+        changed();
+    }
+
+    private void scaleSelectedPrecision(float delta) {
+        if (selected == null || getWidth() <= 0 || getHeight() <= 0) return;
+        scaleBy(delta);
+    }
+
+    static boolean isStretchable(PadLayout.Control control) {
+        return control == PadLayout.Control.LT
+                || control == PadLayout.Control.RT
+                || control == PadLayout.Control.LB
+                || control == PadLayout.Control.RB;
     }
 
     private void applyCollapsedVisibility() {
@@ -847,6 +958,26 @@ final class PadEditor extends FrameLayout {
                 mb.setRippleColor(ripple);
             }
         }
+        if (coordsView != null) {
+            coordsView.setTextColor(secondary);
+        }
+        for (int id : new int[]{
+                R.id.pad_editor_nudge_left, R.id.pad_editor_nudge_up,
+                R.id.pad_editor_nudge_down, R.id.pad_editor_nudge_right,
+                R.id.pad_editor_prec_smaller, R.id.pad_editor_prec_larger,
+                R.id.pad_editor_undo, R.id.pad_editor_redo}) {
+            View btn = panel.findViewById(id);
+            if (btn instanceof TextView) {
+                TextView tv = (TextView) btn;
+                tv.setTextColor(primary);
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                bg.setCornerRadius(10f * density);
+                bg.setColor((0x28 << 24) | (secondary & 0x00FFFFFF));
+                bg.setStroke(Math.max(1, Math.round(density)), rim);
+                tv.setBackground(bg);
+            }
+        }
         View collapseBtn = panel.findViewById(R.id.pad_editor_collapse);
         if (collapseBtn instanceof MaterialButton) {
             MaterialButton mb = (MaterialButton) collapseBtn;
@@ -971,6 +1102,18 @@ final class PadEditor extends FrameLayout {
                     : name);
         }
         sizeText.setText(sizeLabel(spec));
+        if (coordsView != null) {
+            if (selected != null && getWidth() > 0 && getHeight() > 0) {
+                float[] b = draft.bounds(selected, getWidth(), getHeight(), density, new float[4]);
+                String stretchNote = isStretchable(selected) ? " (Stretchable)" : " (Uniform)";
+                coordsView.setText(String.format(Locale.US, "X:%d  Y:%d  W:%d  H:%d%s",
+                        Math.round(b[0]), Math.round(b[1]), Math.round(b[2]), Math.round(b[3]), stretchNote));
+                coordsView.setVisibility(VISIBLE);
+            } else {
+                coordsView.setVisibility(GONE);
+            }
+        }
+        updateUndoRedoButtons();
         settingOpacity = true;
         opacity.setValue(Math.max(PadLayout.MIN_OPACITY, Math.min(PadLayout.MAX_OPACITY, Math.round(spec.opacity / 5f) * 5)));
         settingOpacity = false;
@@ -1383,32 +1526,22 @@ final class PadEditor extends FrameLayout {
             return null;
         }
 
+        private float scaleCenterX, scaleCenterY, scaleStartHalfW, scaleStartHalfH, scaleStartDist;
+
         /**
-         * The picked control's corner handle under ({@code x}, {@code y}), as {@link #RIGHT_CORNER} and
-         * {@link #BOTTOM_CORNER} bits, or -1. Each handle takes a 48 dp touch around the corner it is drawn on;
-         * inside the control only a corner's quarter counts, so a small control's middle still moves it.
+         * Hit-tests ONLY the single bottom-right circular scale handle dot of the currently selected control.
          */
         private int corner(float x, float y) {
             if (selected == null || !onSurface(selected)) return -1;
             draft.bounds(selected, getWidth(), getHeight(), density, box);
-            float reach = PadLayout.MIN_TOUCH_DP / 2 * density, outline = PadPainter.OUTLINE_DP * density;
-            float insideX = Math.min(reach, box[2] / 4), insideY = Math.min(reach, box[3] / 4);
-            boolean inside = x > box[0] && x < box[0] + box[2] && y > box[1] && y < box[1] + box[3];
-            int best = -1;
-            float bestDistance = Float.MAX_VALUE;
-            for (int corner = 0; corner < 4; corner++) {
-                boolean right = (corner & RIGHT_CORNER) != 0, bottom = (corner & BOTTOM_CORNER) != 0;
-                float cornerX = right ? box[0] + box[2] : box[0], cornerY = bottom ? box[1] + box[3] : box[1];
-                float handleX = cornerX + (right ? outline : -outline), handleY = cornerY + (bottom ? outline : -outline);
-                if (Math.abs(x - handleX) > reach || Math.abs(y - handleY) > reach) continue;
-                if (inside && (Math.abs(x - cornerX) > insideX || Math.abs(y - cornerY) > insideY)) continue;
-                float distance = (float) Math.hypot(x - handleX, y - handleY);
-                if (distance < bestDistance) {
-                    best = corner;
-                    bestDistance = distance;
-                }
+            float outline = PadPainter.OUTLINE_DP * density;
+            float handleX = box[0] + box[2] + outline;
+            float handleY = box[1] + box[3] + outline;
+            float hitRadius = 30f * density;
+            if (Math.hypot(x - handleX, y - handleY) <= hitRadius) {
+                return RIGHT_CORNER | BOTTOM_CORNER;
             }
-            return best;
+            return -1;
         }
 
         @SuppressLint("ClickableViewAccessibility") // Editing gestures; the panel's buttons are the accessible path.
@@ -1418,53 +1551,47 @@ final class PadEditor extends FrameLayout {
                 case MotionEvent.ACTION_DOWN: {
                     pinching = false;
                     guidesX = guidesY = 0;
-                    // A corner handle of the picked control wins over whatever lies under it.
+                    // 1. Bottom-right scale handle dot of the ALREADY-selected control
                     resizing = corner(event.getX(), event.getY());
-                    if (resizing >= 0) {
+                    if (resizing >= 0 && selected != null) {
+                        pushUndoSnapshot();
                         dragging = false;
                         draft.bounds(selected, getWidth(), getHeight(), density, box);
-                        boolean right = (resizing & RIGHT_CORNER) != 0, bottom = (resizing & BOTTOM_CORNER) != 0;
-                        // The dragged corner follows the finger from where it took hold; the opposite one stays.
-                        offsetX = (right ? box[0] + box[2] : box[0]) - event.getX();
-                        offsetY = (bottom ? box[1] + box[3] : box[1]) - event.getY();
-                        anchorX = right ? box[0] : box[0] + box[2];
-                        anchorY = bottom ? box[1] : box[1] + box[3];
+                        scaleCenterX = box[0] + box[2] / 2f;
+                        scaleCenterY = box[1] + box[3] / 2f;
+                        scaleStartHalfW = Math.max(1f, box[2] / 2f);
+                        scaleStartHalfH = Math.max(1f, box[3] / 2f);
+                        scaleStartDist = Math.max(1f, (float) Math.hypot(
+                                event.getX() - scaleCenterX, event.getY() - scaleCenterY));
+                        offsetX = (box[0] + box[2]) - event.getX();
+                        offsetY = (box[1] + box[3]) - event.getY();
                         break;
                     }
+                    // 2. Select-first: only an already-selected control can be dragged
                     PadLayout.Control control = hit(event.getX(), event.getY());
-                    select(control);
-                    dragging = control != null;
-                    if (dragging) {
+                    if (control != null && control == selected) {
+                        pushUndoSnapshot();
+                        dragging = true;
                         draft.bounds(control, getWidth(), getHeight(), density, box);
                         offsetX = box[0] + box[2] / 2 - event.getX();
                         offsetY = box[1] + box[3] / 2 - event.getY();
+                    } else {
+                        dragging = false;
+                        select(control);
                     }
                     break;
                 }
                 case MotionEvent.ACTION_POINTER_DOWN:
-                    if (selected != null && event.getPointerCount() == 2) {
-                        pinching = true;
-                        dragging = false;
-                        resizing = -1;
-                        guidesX = guidesY = 0;
-                        pinchDistance = distance(event);
-                        pinchWidth = draft.spec(selected).widthScale;
-                        pinchHeight = draft.spec(selected).heightScale;
-                    }
+                    // Scaling is strictly via the bottom-right corner handle dot or precision buttons.
                     break;
                 case MotionEvent.ACTION_MOVE:
-                    if (pinching && event.getPointerCount() >= 2 && pinchDistance > 0) {
-                        draft.scaleFrom(selected, pinchWidth, pinchHeight, distance(event) / pinchDistance, getWidth(),
-                                getHeight(), density);
-                        changed();
-                    } else if (resizing >= 0 && selected != null) {
+                    if (resizing >= 0 && selected != null) {
                         resize(event.getX() + offsetX, event.getY() + offsetY);
                     } else if (dragging && selected != null) {
                         drag(event.getX() + offsetX, event.getY() + offsetY);
                     }
                     break;
                 case MotionEvent.ACTION_POINTER_UP:
-                    // The pinch ends; the remaining finger does not jump the control.
                     pinching = false;
                     break;
                 case MotionEvent.ACTION_UP:
@@ -1524,45 +1651,37 @@ final class PadEditor extends FrameLayout {
         }
 
         /**
-         * Puts the dragged corner at ({@code x}, {@code y}), on the grid or flush with the surface's edge, and sizes
-         * the picked control's width and height between it and the opposite corner, which stays: never smaller than
-         * a full touch, never past the surface.
+         * Scales the selected control symmetrically from its center ({@link #scaleCenterX}, {@link #scaleCenterY}).
+         * Only triggers (LT/RT) and bumpers (LB/RB) can stretch width and height independently;
+         * all other controls scale uniformly preserving aspect ratio.
          */
         private void resize(float x, float y) {
             float width = getWidth(), height = getHeight();
             float u = PadLayout.unit(width, height, density);
             float leastWide = PadLayout.width(selected, u, density, PadLayout.MIN_SCALE);
             float leastHigh = PadLayout.height(selected, u, density, PadLayout.MIN_SCALE);
-            x = snapEdge(x, width);
-            y = snapEdge(y, height);
-            float left, right, top, bottom;
-            if ((resizing & RIGHT_CORNER) != 0) {
-                left = anchorX;
-                right = Math.max(anchorX + leastWide, Math.min(width, x));
+            float maxHalfW = Math.max(leastWide / 2f, Math.min(scaleCenterX, width - scaleCenterX));
+            float maxHalfH = Math.max(leastHigh / 2f, Math.min(scaleCenterY, height - scaleCenterY));
+
+            float newHalfW;
+            float newHalfH;
+            if (isStretchable(selected)) {
+                newHalfW = Math.max(leastWide / 2f, Math.min(maxHalfW, Math.abs(x - scaleCenterX)));
+                newHalfH = Math.max(leastHigh / 2f, Math.min(maxHalfH, Math.abs(y - scaleCenterY)));
             } else {
-                right = anchorX;
-                left = Math.min(anchorX - leastWide, Math.max(0, x));
+                float curDist = (float) Math.hypot(x - scaleCenterX, y - scaleCenterY);
+                float factor = scaleStartDist > 1f ? (curDist / scaleStartDist) : 1f;
+                float maxFactor = Math.min(maxHalfW / scaleStartHalfW, maxHalfH / scaleStartHalfH);
+                float minFactor = Math.max((leastWide / 2f) / scaleStartHalfW, (leastHigh / 2f) / scaleStartHalfH);
+                factor = Math.max(minFactor, Math.min(maxFactor, factor));
+                newHalfW = scaleStartHalfW * factor;
+                newHalfH = scaleStartHalfH * factor;
             }
-            if ((resizing & BOTTOM_CORNER) != 0) {
-                top = anchorY;
-                bottom = Math.max(anchorY + leastHigh, Math.min(height, y));
-            } else {
-                bottom = anchorY;
-                top = Math.min(anchorY - leastHigh, Math.max(0, y));
-            }
-            draft.setBounds(selected, left, top, right - left, bottom - top, width, height, density);
+
+            float left = scaleCenterX - newHalfW;
+            float top = scaleCenterY - newHalfH;
+            draft.setBounds(selected, left, top, newHalfW * 2f, newHalfH * 2f, width, height, density);
             changed();
-        }
-
-        /** A dragged edge lands on the grid, or flush with the surface's edge when that is nearer. */
-        private float snapEdge(float position, float size) {
-            float grid = GRID_DP * density;
-            float snapped = Math.round(position / grid) * grid;
-            return Math.abs(size - position) < Math.abs(snapped - position) ? size : snapped;
-        }
-
-        private float distance(MotionEvent event) {
-            return (float) Math.hypot(event.getX(0) - event.getX(1), event.getY(0) - event.getY(1));
         }
     }
 }

@@ -53,6 +53,7 @@ public final class LayoutStick {
     }
 
     public boolean active() { return active; }
+    public boolean isFloating() { return floating; }
     public float centerX() { return centerX; }
     public float centerY() { return centerY; }
 

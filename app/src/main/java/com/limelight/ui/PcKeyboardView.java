@@ -39,6 +39,7 @@ public final class PcKeyboardView extends View {
     private final float gap;
     private float unitX, unitY;
     private boolean ticking, haptics = true;
+    private float keysOpacity = 0.92f;
     private int heightLimit = Integer.MAX_VALUE;
 
     public PcKeyboardView(Context context, PcKeyboardController controller) {
@@ -82,6 +83,20 @@ public final class PcKeyboardView extends View {
     /** Whether a key going down vibrates: the stream's Vibrate on press. */
     public void setHaptics(boolean haptics) {
         this.haptics = haptics;
+    }
+
+    /** Independent opacity for the keyboard's keycaps (10-100%). */
+    public void setKeysOpacityPercent(int percent) {
+        float next = Math.max(0.10f, Math.min(1f, percent / 100f));
+        if (Math.abs(keysOpacity - next) > 0.001f) {
+            keysOpacity = next;
+            invalidate();
+        }
+    }
+
+    private static int scaleAlpha(int color, float factor) {
+        int a = Math.round(((color >>> 24) & 0xFF) * factor);
+        return (Math.max(0, Math.min(255, a)) << 24) | (color & 0x00FFFFFF);
     }
 
     /** Redraw, and keep the repeat and navigation timer running while something needs it. */
@@ -159,12 +174,13 @@ public final class PcKeyboardView extends View {
                 StickyModifiers.State state = key.modifier == null ? StickyModifiers.State.OFF
                         : controller.engine().modifiers().state(key.modifier);
                 boolean pressed = controller.engine().isKeyHeld(key);
-                fill.setColor(pressed ? keyPressed : state == StickyModifiers.State.LOCKED ? locked
-                        : state == StickyModifiers.State.ONCE ? armed : key.modifier != null ? keyModifier : this.key);
+                int fillCol = pressed ? keyPressed : state == StickyModifiers.State.LOCKED ? locked
+                        : state == StickyModifiers.State.ONCE ? armed : key.modifier != null ? keyModifier : this.key;
+                fill.setColor(scaleAlpha(fillCol, keysOpacity));
                 canvas.drawRoundRect(rect, radius, radius, fill);
                 if (rim != 0) {
                     stroke.setStrokeWidth(Math.max(1f, gap / 2));
-                    stroke.setColor(rim);
+                    stroke.setColor(scaleAlpha(rim, keysOpacity));
                     canvas.drawRoundRect(rect, radius, radius, stroke);
                     stroke.setStrokeWidth(ring);
                 }
@@ -172,8 +188,9 @@ public final class PcKeyboardView extends View {
                     stroke.setColor(focusRing(state == StickyModifiers.State.LOCKED && !pressed));
                     canvas.drawRoundRect(rect, radius, radius, stroke);
                 }
-                drawLabel(canvas, key, shift, altGr, baseSize, pressed ? label : state == StickyModifiers.State.LOCKED
-                        ? labelLocked : state == StickyModifiers.State.ONCE ? labelArmed : label);
+                int labelCol = pressed ? label : state == StickyModifiers.State.LOCKED
+                        ? labelLocked : state == StickyModifiers.State.ONCE ? labelArmed : label;
+                drawLabel(canvas, key, shift, altGr, baseSize, scaleAlpha(labelCol, Math.max(0.25f, keysOpacity)));
             }
         }
     }

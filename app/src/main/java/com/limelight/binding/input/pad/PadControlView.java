@@ -143,8 +143,21 @@ final class PadControlView extends View {
         protected void onDraw(Canvas canvas) {
             // The control's box sits centred in this view.
             int width = owner.getWidth(), height = owner.getHeight();
-            owner.painter.drawStickKnob(canvas, owner.control, (getWidth() - width) / 2f, (getHeight() - height) / 2f,
-                    width, height, owner.state);
+            float baseLeft = (getWidth() - width) / 2f;
+            float baseTop = (getHeight() - height) / 2f;
+            owner.painter.bindBlurView(this, owner.blurHelper);
+            try {
+                if (owner.stick != null && owner.stick.isFloating()
+                        && owner.state.stickActive && !Float.isNaN(owner.state.centerX)) {
+                    float ox = baseLeft + (owner.state.centerX - width / 2f);
+                    float oy = baseTop + (owner.state.centerY - height / 2f);
+                    owner.painter.drawStickBase(canvas, owner.control, ox, oy, width, height, owner.state);
+                }
+                owner.painter.drawStickKnob(canvas, owner.control, baseLeft, baseTop,
+                        width, height, owner.state);
+            } finally {
+                owner.painter.clearBlurView();
+            }
         }
 
         @SuppressLint("ClickableViewAccessibility") // Draws only; touches fall through to what is below.
@@ -473,7 +486,11 @@ final class PadControlView extends View {
         painter.bindBlurView(this, blurHelper);
         try {
             if (knobLayer != null) {
-                painter.drawStickBase(canvas, control, 0, 0, getWidth(), getHeight(), state);
+                boolean floatingActive = stick != null && stick.isFloating()
+                        && state.stickActive && !Float.isNaN(state.centerX);
+                if (!floatingActive) {
+                    painter.drawStickBase(canvas, control, 0, 0, getWidth(), getHeight(), state);
+                }
             } else {
                 painter.draw(canvas, control, 0, 0, getWidth(), getHeight(), state);
             }
@@ -1019,7 +1036,9 @@ final class PadControlView extends View {
     }
 
     private void feedback(int constant) {
-        if (haptics) performHapticFeedback(constant);
+        if (haptics) {
+            Haptics.performOsc(this, constant != HapticFeedbackConstants.CLOCK_TICK);
+        }
     }
 
     /** The WASD stick's keys; null for every other control. */

@@ -223,6 +223,15 @@ public final class GlassPanelDrawable extends Drawable {
         rim.setShader(null);
     }
 
+    private java.lang.ref.WeakReference<android.view.View> hostViewRef;
+    private final int[] hostLoc = new int[2];
+    private final int[] psvLoc = new int[2];
+    private final Rect srcRect = new Rect();
+
+    public void setHostView(android.view.View host) {
+        this.hostViewRef = host == null ? null : new java.lang.ref.WeakReference<>(host);
+    }
+
     @Override
     public void draw(Canvas canvas) {
         Context ctx = panelContext != null ? panelContext : menuContext;
@@ -230,7 +239,7 @@ public final class GlassPanelDrawable extends Drawable {
                 && AppThemePalette.isLiveBlurEffective(ctx) && !PortalBackgroundHelper.isRobolectric()) {
             android.app.Activity act = PortalBackgroundHelper.activityOf(ctx);
             PortalShaderView psv = PortalBackgroundHelper.getShaderView(act);
-            if (psv != null) {
+            if (psv != null && psv.getWidth() > 0 && psv.getHeight() > 0) {
                 if (!portalTickRegistered) {
                     portalTickRegistered = true;
                     psv.registerFrostedDrawable(this);
@@ -242,9 +251,26 @@ public final class GlassPanelDrawable extends Drawable {
                     android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
                     cm.setSaturation(Math.max(0f, Math.min(3f, satPct / 100f)));
                     blurPaint.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
+                    Rect bounds = getBounds();
+                    android.view.View host = hostViewRef != null ? hostViewRef.get() : null;
                     canvas.save();
                     canvas.clipPath(shape);
-                    canvas.drawBitmap(bmp, null, getBounds(), blurPaint);
+                    if (host != null && host.isAttachedToWindow()) {
+                        host.getLocationOnScreen(hostLoc);
+                        psv.getLocationOnScreen(psvLoc);
+                        int relX = hostLoc[0] - psvLoc[0];
+                        int relY = hostLoc[1] - psvLoc[1];
+                        float sx = bmp.getWidth() / (float) psv.getWidth();
+                        float sy = bmp.getHeight() / (float) psv.getHeight();
+                        int sl = Math.max(0, Math.min(bmp.getWidth() - 1, Math.round(relX * sx)));
+                        int st = Math.max(0, Math.min(bmp.getHeight() - 1, Math.round(relY * sy)));
+                        int sr = Math.max(sl + 1, Math.min(bmp.getWidth(), Math.round((relX + bounds.width()) * sx)));
+                        int sb = Math.max(st + 1, Math.min(bmp.getHeight(), Math.round((relY + bounds.height()) * sy)));
+                        srcRect.set(sl, st, sr, sb);
+                        canvas.drawBitmap(bmp, srcRect, bounds, blurPaint);
+                    } else {
+                        canvas.drawBitmap(bmp, null, bounds, blurPaint);
+                    }
                     canvas.restore();
                 }
             }

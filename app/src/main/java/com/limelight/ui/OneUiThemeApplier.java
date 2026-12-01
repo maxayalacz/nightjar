@@ -58,7 +58,7 @@ public final class OneUiThemeApplier {
         float outlineScale = Math.max(0f, PreferenceConfiguration.readPreferences(ctx).cardOutlineThicknessPercent / 100f);
         float strokePx = outlineScale <= 0f ? 0f : Math.max(1f, UiHelper.dpToPx(ctx, 1f) * outlineScale);
 
-        if (psv != null) {
+        if (!PortalBackgroundHelper.isRobolectric()) {
             if (view.getBackground() instanceof FlowingAuroraView.FrostedCardDrawable) {
                 FlowingAuroraView.FrostedCardDrawable existing =
                         (FlowingAuroraView.FrostedCardDrawable) view.getBackground();

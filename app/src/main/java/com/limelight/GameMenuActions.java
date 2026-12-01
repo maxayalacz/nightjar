@@ -143,10 +143,7 @@ final class GameMenuActions {
         private final int[] quickTouchCycle = {
                 com.limelight.binding.input.touch.TouchMode.MULTI_TOUCH,
                 com.limelight.binding.input.touch.TouchMode.TOUCHPAD,
-                com.limelight.binding.input.touch.TouchMode.TRACKPAD,
-                com.limelight.binding.input.touch.TouchMode.DIRECT,
-                com.limelight.binding.input.touch.TouchMode.LOCAL_CURSOR,
-                com.limelight.binding.input.touch.TouchMode.OFF
+                com.limelight.binding.input.touch.TouchMode.TRACKPAD
         };
 
         private android.content.SharedPreferences prefs() {
@@ -363,6 +360,56 @@ final class GameMenuActions {
             } else {
                 game.overlays.showPerformanceOverlay(mode);
             }
+        }
+
+        @Override
+        public void setKeyboardOpacityLive(int percent) {
+            int clamped = Math.max(0, Math.min(100, percent));
+            if (game.prefConfig != null) game.prefConfig.pcKeyboardOpacity = clamped;
+            prefs().edit().putInt(
+                    com.limelight.preferences.PreferenceConfiguration.PC_KEYBOARD_OPACITY_PREF_STRING,
+                    clamped).apply();
+            if (game.pcKeyboard != null) {
+                game.pcKeyboard.setPanelOpacityPercent(clamped);
+            }
+        }
+
+        @Override
+        public void setKeyboardKeysOpacityLive(int percent) {
+            int clamped = Math.max(10, Math.min(100, percent));
+            if (game.prefConfig != null) game.prefConfig.pcKeyboardKeysOpacity = clamped;
+            prefs().edit().putInt(
+                    com.limelight.preferences.PreferenceConfiguration.PC_KEYBOARD_KEYS_OPACITY_PREF_STRING,
+                    clamped).apply();
+            if (game.pcKeyboard != null) {
+                game.pcKeyboard.setKeysOpacityPercent(clamped);
+            }
+        }
+
+        @Override
+        public void changeResolutionAndReconnect(int width, int height) {
+            game.streamRecovery.reconnectWithResolution(width, height);
+        }
+
+        @Override
+        public void sendKeyboardShortcutLive(int[] keys) {
+            if (keys == null || keys.length == 0) return;
+            game.streamMenuAction = () -> game.keyboardInput.sendMenuShortcut(keys);
+            if (game.streamMenu == null) {
+                Runnable action = game.streamMenuAction;
+                game.streamMenuAction = null;
+                if (action != null) action.run();
+            }
+        }
+
+        @Override
+        public int getCurrentStreamWidth() {
+            return game.prefConfig != null ? game.prefConfig.width : 1920;
+        }
+
+        @Override
+        public int getCurrentStreamHeight() {
+            return game.prefConfig != null ? game.prefConfig.height : 1080;
         }
     };
 

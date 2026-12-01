@@ -61,6 +61,48 @@ final class GameRecovery {
 
     // Tells the incoming retry Game Activity to resume seamlessly in Portal Sonar without restarting.
     public static final String EXTRA_PORTAL_RESUME_SONAR = "com.limelight.PORTAL_RESUME_SONAR";
+    public static final String EXTRA_SESSION_WIDTH = "com.limelight.SESSION_WIDTH";
+    public static final String EXTRA_SESSION_HEIGHT = "com.limelight.SESSION_HEIGHT";
+
+    /** Reconnects the current stream at a new resolution via seamless Portal Sonar handoff. */
+    void reconnectWithResolution(int width, int height) {
+        if (width <= 0 || height <= 0 || game.isFinishing() || game.isDestroyed()) return;
+        cancelAutomaticRecovery();
+        Intent next = createStreamHandoffIntent(LaunchSource.RECONNECT);
+        next.putExtra(EXTRA_SESSION_WIDTH, width);
+        next.putExtra(EXTRA_SESSION_HEIGHT, height);
+        next.putExtra(EXTRA_OUTPUT_RESUME_ONLY, true);
+        next.putExtra(Game.EXTRA_MICROPHONE_MUTED, game.getIntent().getBooleanExtra(Game.EXTRA_MICROPHONE_MUTED, false));
+
+        String appName = game.getIntent() != null ? game.getIntent().getStringExtra(Game.EXTRA_APP_NAME) : null;
+        String pcName = game.getIntent() != null ? game.getIntent().getStringExtra(Game.EXTRA_PC_NAME) : null;
+        String title = (appName != null && !appName.isEmpty()) ? appName : pcName;
+        String stage = "Switching to " + width + "×" + height + "…";
+
+        game.displayedFailureDialog = true;
+        game.touchInput.setInputGrabState(false);
+        if (game.portalOverlay != null && !com.limelight.ui.PortalBackgroundHelper.isRobolectric()) {
+            game.portalOverlay.startReconnecting(title, stage, () -> {
+                cancelAutomaticRecovery();
+                game.finish();
+            });
+        }
+        game.streamConnection.stopConnection();
+        final Thread stopping = game.connectionStopThread;
+        final int gen = game.foregroundGeneration;
+        new Thread(() -> {
+            try {
+                if (stopping != null) stopping.join(10000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            game.runOnUiThread(() -> {
+                if (gen != game.foregroundGeneration || game.isFinishing() || game.isDestroyed()) return;
+                handOff(next);
+            });
+        }, "Resolution switch reconnect").start();
+    }
 
     void rememberMicrophoneMute() {
         if (game.conn != null && (game.connected || game.connecting)) {
@@ -246,13 +288,21 @@ final class GameRecovery {
         if (portalActive) {
             game.portalOverlay.captureHandoffFrame();
             next.putExtra(EXTRA_PORTAL_RESUME_SONAR, true);
+            next.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
         }
         boolean multiWindow = game.isInMultiWindowMode();
         boolean pictureInPicture = game.isInPictureInPictureMode();
         boolean inPlace = handsOffInPlace(game.isTaskRoot(), multiWindow, pictureInPicture);
         Intent start = handOffIntent(next, game.getComponentName(), inPlace);
-        if (inPlace) {
-            game.startActivity(start);
+        android.os.Bundle noAnimOpts = portalActive
+                ? android.app.ActivityOptions.makeCustomAnimation(game, 0, 0).toBundle()
+                : null;
+        if (inPlace || portalActive) {
+            if (noAnimOpts != null) {
+                game.startActivity(start, noAnimOpts);
+            } else {
+                game.startActivity(start);
+            }
             if (portalActive) {
                 com.limelight.utils.UiHelper.disableActivityTransition(game, false);
             }
@@ -262,13 +312,7 @@ final class GameRecovery {
             }
         } else {
             game.finishNow();
-            if (portalActive) {
-                com.limelight.utils.UiHelper.disableActivityTransition(game, true);
-            }
             game.startActivity(start);
-            if (portalActive) {
-                com.limelight.utils.UiHelper.disableActivityTransition(game, false);
-            }
         }
     }
 

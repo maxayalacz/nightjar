@@ -67,6 +67,43 @@ public final class Haptics {
         view.performHapticFeedback(constant(kind, Build.VERSION.SDK_INT));
     }
 
+    /**
+     * Explicit vibrator pulse for on-screen controller buttons/sticks so devices whose system
+     * performHapticFeedback(VIRTUAL_KEY) is muted or very weak (e.g. Galaxy Tab S7+) still vibrate cleanly.
+     */
+    @SuppressWarnings("deprecation")
+    public static void performOsc(View view, boolean strong) {
+        if (view == null) return;
+        android.content.Context ctx = view.getContext();
+        if (ctx != null && !PortalBackgroundHelper.isRobolectric()) {
+            try {
+                android.os.Vibrator vibrator = null;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    android.os.VibratorManager vm = (android.os.VibratorManager) ctx.getSystemService(
+                            android.content.Context.VIBRATOR_MANAGER_SERVICE);
+                    if (vm != null) vibrator = vm.getDefaultVibrator();
+                } else {
+                    vibrator = (android.os.Vibrator) ctx.getSystemService(android.content.Context.VIBRATOR_SERVICE);
+                }
+                if (vibrator != null && vibrator.hasVibrator()) {
+                    long durationMs = strong ? 22L : 15L;
+                    int amplitude = strong ? 210 : 150;
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        vibrator.vibrate(android.os.VibrationEffect.createOneShot(durationMs, amplitude));
+                    } else {
+                        vibrator.vibrate(durationMs);
+                    }
+                    return;
+                }
+            } catch (Throwable ignored) {
+                // Fall back to view haptic feedback if vibrator permission or service is unavailable.
+            }
+        }
+        view.performHapticFeedback(
+                HapticFeedbackConstants.VIRTUAL_KEY,
+                HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+    }
+
     public static void toggle(View view, boolean on) {
         perform(view, on ? Kind.TOGGLE_ON : Kind.TOGGLE_OFF);
     }

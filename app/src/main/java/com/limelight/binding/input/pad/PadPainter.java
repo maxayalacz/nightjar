@@ -348,16 +348,16 @@ final class PadPainter {
         if (selected) {
             dashed.setColor(accent);
             canvas.drawRoundRect(rect, radius, radius, dashed);
-            // Corner handles: dragging one sizes the control's width and height (PadEditor).
+            // Center dot showing scale origin
+            fill.setColor(accent);
+            canvas.drawCircle(rect.centerX(), rect.centerY(), 2.5f * density, fill);
+            // Single bottom-right circular scale handle dot (matching Moonlight fork)
             float h = HANDLE_DP * density;
             fill.setColor(0xFFFFFFFF);
             stroke.setColor(accent);
-            stroke.setStrokeWidth(2 * density);
-            for (int corner = 0; corner < 4; corner++) {
-                float x = (corner & 1) != 0 ? rect.right : rect.left, y = (corner & 2) != 0 ? rect.bottom : rect.top;
-                canvas.drawCircle(x, y, h, fill);
-                canvas.drawCircle(x, y, h, stroke);
-            }
+            stroke.setStrokeWidth(2.2f * density);
+            canvas.drawCircle(rect.right, rect.bottom, h, fill);
+            canvas.drawCircle(rect.right, rect.bottom, h, stroke);
         } else {
             stroke.setColor(0x38FFFFFF);
             stroke.setStrokeWidth(density);
@@ -729,7 +729,7 @@ final class PadPainter {
             originX = left + state.centerX;
             originY = top + state.centerY;
         }
-        StickMath.knob(cx, cy, originX, originY, state.stickX, state.stickY, base, knobAt);
+        StickMath.knob(originX, originY, originX, originY, state.stickX, state.stickY, base, knobAt);
         float kx = knobAt[0], ky = knobAt[1];
         float shadow = knob * SHADOW_SCALE;
         knobShadow.setAlpha(state.stickActive ? 220 : 110);

@@ -153,6 +153,14 @@ final class GameConnection {
                 HostCapabilityCache.load(game, game.getIntent().getStringExtra(Game.EXTRA_PC_UUID)),
                 game.getIntent().getStringExtra(Game.EXTRA_APP_UUID),
                 game.getIntent().getIntExtra(Game.EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID), startNetwork);
+        int overrideW = game.getIntent().getIntExtra(GameRecovery.EXTRA_SESSION_WIDTH, 0);
+        int overrideH = game.getIntent().getIntExtra(GameRecovery.EXTRA_SESSION_HEIGHT, 0);
+        if (overrideW > 0 && overrideH > 0) {
+            game.prefConfig.width = overrideW;
+            game.prefConfig.height = overrideH;
+            game.prefConfig.resolutionFollowsScreen = false;
+            game.prefConfig.virtualDisplay = true;
+        }
         if (DualScreen.isSecond(game.getIntent())) {
             DualScreen.configureSecond(game.prefConfig, game.getWindowManager().getDefaultDisplay());
         }

@@ -69,6 +69,12 @@ public final class PortalQuickMenu {
     private static final int MAX_BITRATE_KBPS = 150000;
     private static final int MIN_BITRATE_KBPS = 500;
     private static final String PREF_DRAWER_ON_RIGHT = "quick_settings_drawer_right";
+    private static final String PREF_QM_ORDER = "portal_quick_menu_order_v1";
+    private static final String PREF_QM_HIDDEN = "portal_quick_menu_hidden_v1";
+    private static final String[] DEFAULT_QM_TILES = {
+            "disconnect", "quit", "mouse", "osc",
+            "keyboard", "perf", "clip_up", "clip_fetch"
+    };
     private static final PathInterpolator SPRING_EASE = new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
 
     /** Live callbacks bridging the Quick Menu and Side Drawer directly to the active stream. */
@@ -98,6 +104,12 @@ public final class PortalQuickMenu {
         void setUiPerformanceModeLive(boolean enabled);
         void setUiBatterySaverModeLive(String mode);
         void setPerformanceOverlayModeLive(@Nullable String mode);
+        void setKeyboardOpacityLive(int percent);
+        void setKeyboardKeysOpacityLive(int percent);
+        void changeResolutionAndReconnect(int width, int height);
+        void sendKeyboardShortcutLive(int[] keys);
+        int getCurrentStreamWidth();
+        int getCurrentStreamHeight();
     }
 
     private interface BooleanConsumer {
@@ -380,27 +392,35 @@ public final class PortalQuickMenu {
             host.fetchClipboardLive();
         });
 
-        addTileToRow(row1, btnDisconnect, tileSize, 0);
-        addTileToRow(row1, btnQuit, tileSize, tileGap);
-        addTileToRow(row1, btnMouseMode, tileSize, tileGap);
-        addTileToRow(row1, btnOsc, tileSize, tileGap);
+        final java.util.Map<String, View> builtInTiles = new java.util.LinkedHashMap<>();
+        builtInTiles.put("disconnect", btnDisconnect);
+        builtInTiles.put("quit", btnQuit);
+        builtInTiles.put("mouse", btnMouseMode);
+        builtInTiles.put("osc", btnOsc);
+        builtInTiles.put("keyboard", btnKeyboard);
+        builtInTiles.put("perf", btnPerf);
+        builtInTiles.put("clip_up", btnUploadClip);
+        builtInTiles.put("clip_fetch", btnFetchClip);
 
-        addTileToRow(row2, btnKeyboard, tileSize, 0);
-        addTileToRow(row2, btnPerf, tileSize, tileGap);
-        addTileToRow(row2, btnUploadClip, tileSize, tileGap);
-        addTileToRow(row2, btnFetchClip, tileSize, tileGap);
+        final LinearLayout tilesContainer = new LinearLayout(activity);
+        tilesContainer.setOrientation(LinearLayout.VERTICAL);
+        tilesContainer.setGravity(Gravity.CENTER_HORIZONTAL);
+        tilesContainer.setClipChildren(false);
+        tilesContainer.setClipToPadding(false);
 
-        rootColumn.addView(row1, new LinearLayout.LayoutParams(
+        final Runnable rebuildGrid = () -> rebuildQuickMenuTiles(
+                tilesContainer, builtInTiles, tileSize, tileGap, canInput);
+        rebuildGrid.run();
+        rootColumn.addView(tilesContainer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        LinearLayout.LayoutParams row2Lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        row2Lp.topMargin = tileGap;
-        rootColumn.addView(row2, row2Lp);
-
-        // 9. Centered Settings Pill below the 4x2 grid
+        // 9. Bottom bar: centered Settings Pill + small bottom-right Edit button
         final int pillWidth = dp(96f);
         final int pillHeight = dp(36f);
+        final FrameLayout bottomBar = new FrameLayout(activity);
+        bottomBar.setClipChildren(false);
+        bottomBar.setClipToPadding(false);
+
         final FrameLayout btnSettingsPill = new FrameLayout(activity);
         btnSettingsPill.setFocusable(true);
         btnSettingsPill.setClickable(true);
@@ -419,10 +439,35 @@ public final class PortalQuickMenu {
         refreshSettingsPill.run();
         attachFocusRing(btnSettingsPill, refreshSettingsPill);
 
-        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(pillWidth, pillHeight);
-        pillLp.topMargin = dp(12f);
-        pillLp.gravity = Gravity.CENTER_HORIZONTAL;
-        rootColumn.addView(btnSettingsPill, pillLp);
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(pillWidth, pillHeight);
+        pillLp.gravity = Gravity.CENTER;
+        bottomBar.addView(btnSettingsPill, pillLp);
+
+        final int editSize = dp(32f);
+        final ImageButton btnEditQuickMenu = new ImageButton(activity);
+        btnEditQuickMenu.setImageResource(R.drawable.ic_edit);
+        btnEditQuickMenu.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        int editPad = dp(7f);
+        btnEditQuickMenu.setPadding(editPad, editPad, editPad, editPad);
+        btnEditQuickMenu.setFocusable(true);
+        btnEditQuickMenu.setClickable(true);
+        setTooltipAndDesc(btnEditQuickMenu, "Edit Quick Menu");
+        Runnable refreshEditBtn = () -> applyActionTileStyle(
+                btnEditQuickMenu, false, btnEditQuickMenu.isFocused());
+        refreshEditBtn.run();
+        attachFocusRing(btnEditQuickMenu, refreshEditBtn);
+        btnEditQuickMenu.setOnClickListener(v -> {
+            animateTileTap(v);
+            showQuickMenuEditor(rebuildGrid);
+        });
+        FrameLayout.LayoutParams editLp = new FrameLayout.LayoutParams(editSize, editSize);
+        editLp.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+        bottomBar.addView(btnEditQuickMenu, editLp);
+
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, pillHeight);
+        barLp.topMargin = dp(12f);
+        rootColumn.addView(bottomBar, barLp);
 
         quickMenuCard.addView(rootColumn, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -756,12 +801,18 @@ public final class PortalQuickMenu {
             addDrawerToggleRow(touchContent, ctx, "Special Keyboard Keys",
                     opts != null && opts.keyboardKeysShown,
                     enabled -> runItemAndDismiss(StreamMenu.Item.KEYBOARD_KEYS));
+            addDrawerSliderRow(touchContent, ctx, "Keyboard Opacity",
+                    0, 100, 5, cfg.pcKeyboardOpacity, "%", host::setKeyboardOpacityLive);
+            addDrawerSliderRow(touchContent, ctx, "Keyboard Keys Opacity",
+                    10, 100, 5, cfg.pcKeyboardKeysOpacity, "%", host::setKeyboardKeysOpacityLive);
             addDrawerActionButton(touchContent, ctx, "Select Touch Mode…", () ->
                     runItemAndDismiss(StreamMenu.Item.TOUCH_MODE));
         }
 
         // 4. Display & View Category
         LinearLayout displayContent = addAccordionCategory(body, ctx, "Display & View", sections);
+        String resLabel = "Resolution (" + host.getCurrentStreamWidth() + "×" + host.getCurrentStreamHeight() + ")";
+        addDrawerActionButton(displayContent, ctx, resLabel, this::showResolutionPickerDialog);
         if (opts == null || opts.scalingAvailable) {
             addDrawerActionButton(displayContent, ctx, "Video Scaling Mode", () ->
                     runItemAndDismiss(StreamMenu.Item.VIDEO_SCALING));
@@ -1695,6 +1746,589 @@ public final class PortalQuickMenu {
                 inFlight = false;
             }
         }
+    }
+
+    // --- Quick Menu Tile Order, Visibility, Shortcuts & Editor ---
+
+    private List<String> loadQuickMenuOrder() {
+        String raw = PreferenceManager.getDefaultSharedPreferences(activity).getString(PREF_QM_ORDER, null);
+        List<String> order = new ArrayList<>();
+        if (raw != null && !raw.trim().isEmpty()) {
+            for (String token : raw.split(",")) {
+                String t = token.trim();
+                if (!t.isEmpty() && !order.contains(t)) {
+                    order.add(t);
+                }
+            }
+        }
+        // Ensure all built-in tiles exist in the order list
+        for (String def : DEFAULT_QM_TILES) {
+            if (!order.contains(def)) {
+                order.add(def);
+            }
+        }
+        return order;
+    }
+
+    private void saveQuickMenuOrder(List<String> order) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < order.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(order.get(i));
+        }
+        PreferenceManager.getDefaultSharedPreferences(activity).edit()
+                .putString(PREF_QM_ORDER, sb.toString()).apply();
+    }
+
+    private java.util.Set<String> loadQuickMenuHidden() {
+        String raw = PreferenceManager.getDefaultSharedPreferences(activity).getString(PREF_QM_HIDDEN, "");
+        java.util.Set<String> hidden = new java.util.HashSet<>();
+        if (raw != null && !raw.trim().isEmpty()) {
+            for (String token : raw.split(",")) {
+                String t = token.trim();
+                if (!t.isEmpty()) hidden.add(t);
+            }
+        }
+        return hidden;
+    }
+
+    private void saveQuickMenuHidden(java.util.Set<String> hidden) {
+        StringBuilder sb = new StringBuilder();
+        boolean first = true;
+        for (String token : hidden) {
+            if (!first) sb.append(',');
+            first = false;
+            sb.append(token);
+        }
+        PreferenceManager.getDefaultSharedPreferences(activity).edit()
+                .putString(PREF_QM_HIDDEN, sb.toString()).apply();
+    }
+
+    private static boolean isBuiltInTile(String id) {
+        for (String def : DEFAULT_QM_TILES) {
+            if (def.equals(id)) return true;
+        }
+        return false;
+    }
+
+    private String labelForTileId(String id) {
+        switch (id) {
+            case "disconnect": return "Disconnect";
+            case "quit": return "Quit Session";
+            case "mouse": return "Mouse / Touch Mode";
+            case "osc": return "On-Screen Controller";
+            case "keyboard": return "On-Screen Keyboard";
+            case "perf": return "Performance Stats";
+            case "clip_up": return "Upload Clipboard";
+            case "clip_fetch": return "Fetch Clipboard";
+            default: break;
+        }
+        if (id.startsWith("sc_bi:")) {
+            String biId = id.substring(6);
+            int resId = StreamMenu.builtInLabel(biId);
+            if (resId != 0) return activity.getString(resId);
+            return biId;
+        }
+        if (id.startsWith("sc_usr:")) {
+            String usrId = id.substring(7);
+            for (com.limelight.binding.input.KeyboardShortcuts.Shortcut sc :
+                    com.limelight.binding.input.KeyboardShortcuts.load(activity)) {
+                if (sc.id.equals(usrId)) return sc.name;
+            }
+        }
+        return id;
+    }
+
+    private static List<StreamMenuModel.BuiltIn> safeBuiltIns() {
+        try {
+            return StreamMenuModel.builtIns(new ArrayList<>());
+        } catch (Throwable ignored) {
+            return new ArrayList<>();
+        }
+    }
+
+    @Nullable
+    private int[] keysForShortcutTileId(String id) {
+        if (id.startsWith("sc_bi:")) {
+            String biId = id.substring(6);
+            for (StreamMenuModel.BuiltIn bi : safeBuiltIns()) {
+                if (bi.id.equals(biId)) {
+                    return com.limelight.binding.input.KeyboardShortcuts.parseChord(String.join("+", bi.keys));
+                }
+            }
+        } else if (id.startsWith("sc_usr:")) {
+            String usrId = id.substring(7);
+            for (com.limelight.binding.input.KeyboardShortcuts.Shortcut sc :
+                    com.limelight.binding.input.KeyboardShortcuts.load(activity)) {
+                if (sc.id.equals(usrId)) return sc.keys();
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private String subtitleForShortcutTileId(String id) {
+        if (id.startsWith("sc_bi:")) {
+            String biId = id.substring(6);
+            for (StreamMenuModel.BuiltIn bi : safeBuiltIns()) {
+                if (bi.id.equals(biId)) return bi.label;
+            }
+        } else if (id.startsWith("sc_usr:")) {
+            int[] keys = keysForShortcutTileId(id);
+            if (keys != null) return com.limelight.binding.input.KeyboardShortcuts.format(keys);
+        }
+        return null;
+    }
+
+    private void rebuildQuickMenuTiles(
+            LinearLayout container,
+            java.util.Map<String, View> builtInTiles,
+            int tileSize,
+            int tileGap,
+            boolean canInput) {
+        // Detach built-in tiles from any previous rows
+        for (View v : builtInTiles.values()) {
+            if (v.getParent() instanceof ViewGroup) {
+                ((ViewGroup) v.getParent()).removeView(v);
+            }
+        }
+        container.removeAllViews();
+
+        List<String> order = loadQuickMenuOrder();
+        java.util.Set<String> hidden = loadQuickMenuHidden();
+        List<View> visibleTiles = new ArrayList<>();
+
+        for (String id : order) {
+            if (hidden.contains(id)) continue;
+            View builtIn = builtInTiles.get(id);
+            if (builtIn != null) {
+                visibleTiles.add(builtIn);
+            } else if (id.startsWith("sc_bi:") || id.startsWith("sc_usr:")) {
+                int[] keys = keysForShortcutTileId(id);
+                if (keys != null && keys.length > 0) {
+                    visibleTiles.add(createShortcutTile(id, keys, tileSize, canInput));
+                }
+            }
+        }
+        // Fallback if user hid everything
+        if (visibleTiles.isEmpty()) {
+            View disc = builtInTiles.get("disconnect");
+            if (disc != null) visibleTiles.add(disc);
+        }
+
+        final int perRow = 4;
+        LinearLayout currentRow = null;
+        for (int i = 0; i < visibleTiles.size(); i++) {
+            int col = i % perRow;
+            if (col == 0) {
+                currentRow = new LinearLayout(activity);
+                currentRow.setOrientation(LinearLayout.HORIZONTAL);
+                currentRow.setGravity(Gravity.CENTER);
+                currentRow.setClipChildren(false);
+                currentRow.setClipToPadding(false);
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) rowLp.topMargin = tileGap;
+                container.addView(currentRow, rowLp);
+            }
+            addTileToRow(currentRow, visibleTiles.get(i), tileSize, col == 0 ? 0 : tileGap);
+        }
+        if (quickMenuCard != null) quickMenuCard.invalidate();
+    }
+
+    private View createShortcutTile(String tileId, int[] keys, int tileSize, boolean canInput) {
+        String name = labelForTileId(tileId);
+        String chord = subtitleForShortcutTileId(tileId);
+
+        LinearLayout tile = new LinearLayout(activity);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setGravity(Gravity.CENTER);
+        int pad = dp(4f);
+        tile.setPadding(pad, pad, pad, pad);
+        tile.setFocusable(true);
+        tile.setClickable(true);
+        setTooltipAndDesc(tile, chord != null ? (name + " (" + chord + ")") : name);
+
+        TextView titleView = new TextView(activity);
+        titleView.setText(name);
+        titleView.setTextColor(palette.getPrimaryTextColor());
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setGravity(Gravity.CENTER);
+        titleView.setMaxLines(2);
+        titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        tile.addView(titleView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        if (chord != null && !chord.isEmpty()) {
+            TextView sub = new TextView(activity);
+            sub.setText(chord);
+            sub.setTextColor(palette.highlight);
+            sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+            sub.setGravity(Gravity.CENTER);
+            sub.setMaxLines(1);
+            sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            tile.addView(sub, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+
+        Runnable style = () -> {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.RECTANGLE);
+            bg.setCornerRadius(dp(18f));
+            bg.setColor(palette.isLight ? 0x22000000 : 0x2EFFFFFF);
+            bg.setStroke(dp(tile.isFocused() ? 2f : 1f),
+                    tile.isFocused() ? palette.highlight : palette.getCardRimColor());
+            tile.setBackground(bg);
+        };
+        style.run();
+        attachFocusRing(tile, style);
+        tile.setEnabled(canInput);
+        if (!canInput) tile.setAlpha(0.32f);
+        tile.setOnClickListener(v -> {
+            animateTileTap(v);
+            dismiss();
+            host.sendKeyboardShortcutLive(keys);
+        });
+        return tile;
+    }
+
+    private void showQuickMenuEditor(Runnable onChanged) {
+        final List<String> workingOrder = new ArrayList<>(loadQuickMenuOrder());
+        final java.util.Set<String> workingHidden = new java.util.HashSet<>(loadQuickMenuHidden());
+
+        ScrollView scroll = new ScrollView(activity);
+        final LinearLayout list = new LinearLayout(activity);
+        list.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(14f);
+        list.setPadding(pad, dp(8f), pad, dp(8f));
+        scroll.addView(list);
+
+        final Runnable[] renderRef = new Runnable[1];
+        renderRef[0] = () -> {
+            list.removeAllViews();
+            for (int i = 0; i < workingOrder.size(); i++) {
+                final int index = i;
+                final String id = workingOrder.get(i);
+                final boolean builtIn = isBuiltInTile(id);
+                final boolean isHidden = workingHidden.contains(id);
+
+                LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(dp(8f), dp(6f), dp(8f), dp(6f));
+                GradientDrawable rowBg = new GradientDrawable();
+                rowBg.setCornerRadius(dp(12f));
+                rowBg.setColor(palette.isLight ? 0x16000000 : 0x1EFFFFFF);
+                row.setBackground(rowBg);
+
+                LinearLayout textCol = new LinearLayout(activity);
+                textCol.setOrientation(LinearLayout.VERTICAL);
+                TextView title = new TextView(activity);
+                title.setText(labelForTileId(id));
+                title.setTextColor(isHidden ? palette.getSecondaryTextColor() : palette.getPrimaryTextColor());
+                title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+                title.setTypeface(Typeface.DEFAULT_BOLD);
+                textCol.addView(title);
+
+                String sub = builtIn ? (isHidden ? "Hidden" : "Built-in") : subtitleForShortcutTileId(id);
+                if (sub != null) {
+                    TextView subTv = new TextView(activity);
+                    subTv.setText(sub);
+                    subTv.setTextColor(palette.getSecondaryTextColor());
+                    subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                    textCol.addView(subTv);
+                }
+                row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                TextView btnUp = createEditorSmallBtn("▲");
+                btnUp.setEnabled(index > 0);
+                btnUp.setAlpha(index > 0 ? 1f : 0.3f);
+                btnUp.setOnClickListener(v -> {
+                    if (index > 0) {
+                        java.util.Collections.swap(workingOrder, index, index - 1);
+                        saveQuickMenuOrder(workingOrder);
+                        renderRef[0].run();
+                        onChanged.run();
+                    }
+                });
+                row.addView(btnUp);
+
+                TextView btnDown = createEditorSmallBtn("▼");
+                btnDown.setEnabled(index < workingOrder.size() - 1);
+                btnDown.setAlpha(index < workingOrder.size() - 1 ? 1f : 0.3f);
+                btnDown.setOnClickListener(v -> {
+                    if (index < workingOrder.size() - 1) {
+                        java.util.Collections.swap(workingOrder, index, index + 1);
+                        saveQuickMenuOrder(workingOrder);
+                        renderRef[0].run();
+                        onChanged.run();
+                    }
+                });
+                row.addView(btnDown);
+
+                if (builtIn) {
+                    TextView btnVis = createEditorSmallBtn(isHidden ? "Show" : "Hide");
+                    btnVis.setTextColor(isHidden ? palette.highlight : palette.getSecondaryTextColor());
+                    btnVis.setOnClickListener(v -> {
+                        if (workingHidden.contains(id)) {
+                            workingHidden.remove(id);
+                        } else {
+                            workingHidden.add(id);
+                        }
+                        saveQuickMenuHidden(workingHidden);
+                        renderRef[0].run();
+                        onChanged.run();
+                    });
+                    row.addView(btnVis);
+                } else {
+                    TextView btnDel = createEditorSmallBtn("✕");
+                    btnDel.setTextColor(NEON_RED);
+                    btnDel.setOnClickListener(v -> {
+                        workingOrder.remove(index);
+                        saveQuickMenuOrder(workingOrder);
+                        renderRef[0].run();
+                        onChanged.run();
+                    });
+                    row.addView(btnDel);
+                }
+
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (i > 0) rowLp.topMargin = dp(6f);
+                list.addView(row, rowLp);
+            }
+        };
+        renderRef[0].run();
+
+        androidx.appcompat.app.AlertDialog editorDialog = new NavigationDialogBuilder(activity)
+                .setTitle("Edit Quick Menu")
+                .setView(scroll)
+                .setPositiveButton("Done", null)
+                .setNeutralButton("+ Add Shortcut", (d, w) -> showAddShortcutPicker(workingOrder, () -> {
+                    saveQuickMenuOrder(workingOrder);
+                    onChanged.run();
+                    showQuickMenuEditor(onChanged);
+                }))
+                .setNegativeButton("Reset", (d, w) -> {
+                    workingOrder.clear();
+                    java.util.Collections.addAll(workingOrder, DEFAULT_QM_TILES);
+                    workingHidden.clear();
+                    saveQuickMenuOrder(workingOrder);
+                    saveQuickMenuHidden(workingHidden);
+                    onChanged.run();
+                })
+                .create();
+        editorDialog.show();
+    }
+
+    private TextView createEditorSmallBtn(String text) {
+        TextView btn = new TextView(activity);
+        btn.setText(text);
+        btn.setTextColor(palette.getPrimaryTextColor());
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        btn.setTypeface(Typeface.DEFAULT_BOLD);
+        btn.setGravity(Gravity.CENTER);
+        btn.setPadding(dp(8f), dp(6f), dp(8f), dp(6f));
+        btn.setFocusable(true);
+        btn.setClickable(true);
+        return btn;
+    }
+
+    private void showAddShortcutPicker(List<String> workingOrder, Runnable onAdded) {
+        final List<String> labels = new ArrayList<>();
+        final List<String> tokens = new ArrayList<>();
+
+        // Custom saved shortcuts first
+        for (com.limelight.binding.input.KeyboardShortcuts.Shortcut sc :
+                com.limelight.binding.input.KeyboardShortcuts.load(activity)) {
+            String tok = "sc_usr:" + sc.id;
+            if (!workingOrder.contains(tok)) {
+                labels.add(sc.name + "  (" + com.limelight.binding.input.KeyboardShortcuts.format(sc.keys()) + ")");
+                tokens.add(tok);
+            }
+        }
+        // Nightjar built-in shortcuts
+        for (StreamMenuModel.BuiltIn bi : safeBuiltIns()) {
+            String tok = "sc_bi:" + bi.id;
+            if (!workingOrder.contains(tok)) {
+                int resId = StreamMenu.builtInLabel(bi.id);
+                String name = resId != 0 ? activity.getString(resId) : bi.id;
+                labels.add(name + "  (" + bi.label + ")");
+                tokens.add(tok);
+            }
+        }
+        labels.add("+ Create Custom Shortcut…");
+        tokens.add("__CREATE_CUSTOM__");
+
+        new NavigationDialogBuilder(activity)
+                .setTitle("Add Shortcut to Quick Menu")
+                .setItems(labels.toArray(new CharSequence[0]), (d, which) -> {
+                    String chosen = tokens.get(which);
+                    if ("__CREATE_CUSTOM__".equals(chosen)) {
+                        showCreateCustomShortcutDialog(newId -> {
+                            String tok = "sc_usr:" + newId;
+                            if (!workingOrder.contains(tok)) workingOrder.add(tok);
+                            onAdded.run();
+                        });
+                    } else {
+                        workingOrder.add(chosen);
+                        onAdded.run();
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void showCreateCustomShortcutDialog(Consumer<String> onCreated) {
+        LinearLayout form = new LinearLayout(activity);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(18f);
+        form.setPadding(pad, dp(10f), pad, dp(4f));
+
+        android.widget.EditText nameInput = new android.widget.EditText(activity);
+        nameInput.setHint("Label (e.g. Screenshot)");
+        nameInput.setTextColor(palette.getPrimaryTextColor());
+        nameInput.setHintTextColor(palette.getSecondaryTextColor());
+        form.addView(nameInput);
+
+        android.widget.EditText chordInput = new android.widget.EditText(activity);
+        chordInput.setHint("Keys (e.g. Ctrl+Shift+S, Alt+F4, Win+D)");
+        chordInput.setTextColor(palette.getPrimaryTextColor());
+        chordInput.setHintTextColor(palette.getSecondaryTextColor());
+        LinearLayout.LayoutParams chordLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chordLp.topMargin = dp(8f);
+        form.addView(chordInput, chordLp);
+
+        new NavigationDialogBuilder(activity)
+                .setTitle("New Keyboard Shortcut")
+                .setView(form)
+                .setPositiveButton("Add", (d, w) -> {
+                    String chordStr = chordInput.getText().toString().trim();
+                    String nameStr = nameInput.getText().toString().trim();
+                    try {
+                        int[] keys = com.limelight.binding.input.KeyboardShortcuts.parseChord(chordStr);
+                        if (nameStr.isEmpty()) {
+                            nameStr = com.limelight.binding.input.KeyboardShortcuts.format(keys);
+                        }
+                        String id = java.util.UUID.randomUUID().toString();
+                        com.limelight.binding.input.KeyboardShortcuts.Shortcut sc =
+                                new com.limelight.binding.input.KeyboardShortcuts.Shortcut(id, nameStr, keys);
+                        List<com.limelight.binding.input.KeyboardShortcuts.Shortcut> saved =
+                                new ArrayList<>(com.limelight.binding.input.KeyboardShortcuts.load(activity));
+                        saved.add(sc);
+                        com.limelight.binding.input.KeyboardShortcuts.save(activity, saved);
+                        onCreated.accept(id);
+                    } catch (IllegalArgumentException ex) {
+                        android.widget.Toast.makeText(activity,
+                                "Invalid key chord (example: Ctrl+Shift+Esc)",
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    // --- Side Menu Resolution Selector (Always Reconnects in Sonar + Virtual Display Aspect Match) ---
+
+    private void showResolutionPickerDialog() {
+        DisplayMetrics dm = new DisplayMetrics();
+        if (activity.getWindowManager() != null && activity.getWindowManager().getDefaultDisplay() != null) {
+            activity.getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        }
+        final int nativeW = Math.max(dm.widthPixels, dm.heightPixels);
+        final int nativeH = Math.min(dm.widthPixels, dm.heightPixels);
+
+        final int[][] presets = {
+                {1280, 720},
+                {1920, 1080},
+                {2560, 1440},
+                {3840, 2160},
+                {nativeW > 0 ? nativeW : 1920, nativeH > 0 ? nativeH : 1080}
+        };
+        final CharSequence[] labels = {
+                "720p (1280×720)",
+                "1080p (1920×1080)",
+                "1440p (2560×1440)",
+                "4K (3840×2160)",
+                "Native (" + presets[4][0] + "×" + presets[4][1] + ")",
+                "Custom…"
+        };
+
+        int curW = host.getCurrentStreamWidth();
+        int curH = host.getCurrentStreamHeight();
+        int checked = -1;
+        for (int i = 0; i < presets.length; i++) {
+            if (presets[i][0] == curW && presets[i][1] == curH) {
+                checked = i;
+                break;
+            }
+        }
+
+        new NavigationDialogBuilder(activity)
+                .setTitle("Stream Resolution")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    d.dismiss();
+                    if (which == presets.length) {
+                        showCustomResolutionDialog(curW, curH);
+                    } else {
+                        dismiss();
+                        host.changeResolutionAndReconnect(presets[which][0], presets[which][1]);
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void showCustomResolutionDialog(int currentW, int currentH) {
+        LinearLayout form = new LinearLayout(activity);
+        form.setOrientation(LinearLayout.HORIZONTAL);
+        form.setGravity(Gravity.CENTER_VERTICAL);
+        int pad = dp(18f);
+        form.setPadding(pad, dp(12f), pad, dp(4f));
+
+        android.widget.EditText wInput = new android.widget.EditText(activity);
+        wInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        wInput.setHint("Width");
+        wInput.setText(String.valueOf(currentW));
+        wInput.setTextColor(palette.getPrimaryTextColor());
+        wInput.setHintTextColor(palette.getSecondaryTextColor());
+        form.addView(wInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView times = new TextView(activity);
+        times.setText("  ×  ");
+        times.setTextColor(palette.getSecondaryTextColor());
+        times.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
+        form.addView(times);
+
+        android.widget.EditText hInput = new android.widget.EditText(activity);
+        hInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        hInput.setHint("Height");
+        hInput.setText(String.valueOf(currentH));
+        hInput.setTextColor(palette.getPrimaryTextColor());
+        hInput.setHintTextColor(palette.getSecondaryTextColor());
+        form.addView(hInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        new NavigationDialogBuilder(activity)
+                .setTitle("Custom Resolution")
+                .setView(form)
+                .setPositiveButton("Apply", (d, w) -> {
+                    try {
+                        int newW = Integer.parseInt(wInput.getText().toString().trim());
+                        int newH = Integer.parseInt(hInput.getText().toString().trim());
+                        // Align to even pixels and sane stream bounds
+                        newW = Math.max(640, Math.min(7680, newW & ~1));
+                        newH = Math.max(360, Math.min(4320, newH & ~1));
+                        dismiss();
+                        host.changeResolutionAndReconnect(newW, newH);
+                    } catch (NumberFormatException e) {
+                        android.widget.Toast.makeText(activity, "Enter valid width and height",
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     /** Frosted card layout drawing live screen-aligned blurred stream crop + flat One UI tint & rim (1:1 Moonlight port). */

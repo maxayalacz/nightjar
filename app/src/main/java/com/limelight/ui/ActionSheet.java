@@ -391,20 +391,27 @@ public final class ActionSheet extends BottomSheetDialog {
     }
 
     private void attachBlurTarget(android.view.View target) {
-        if (blur == null || target == null) return;
+        if (target == null) return;
         if (blurTarget != null && blurTarget != target && blurTarget.getViewTreeObserver().isAlive()) {
             blurTarget.getViewTreeObserver().removeOnPreDrawListener(blurTracker);
         }
         blurTarget = target;
+        if (sheetGlass != null) {
+            sheetGlass.setHostView(target);
+        }
         target.getViewTreeObserver().addOnPreDrawListener(blurTracker);
         target.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> placeBlur());
         placeBlur();
     }
 
     private void placeBlur() {
-        if (blur == null) return;
         android.view.View target = blurTarget != null ? blurTarget : body;
         if (target == null || target.getWidth() <= 0 || target.getHeight() <= 0) return;
+        if (sheetGlass != null) {
+            sheetGlass.setHostView(target);
+            sheetGlass.invalidateSelf();
+        }
+        if (blur == null) return;
         int[] at = new int[2];
         target.getLocationOnScreen(at);
         blur.cover(at[0], at[1], target.getWidth(), target.getHeight());

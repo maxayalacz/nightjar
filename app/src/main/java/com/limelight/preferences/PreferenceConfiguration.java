@@ -153,7 +153,8 @@ public class PreferenceConfiguration {
     private static final String FINGER_TAP_ON_CANCEL_PREF_STRING = "checkbox_finger_tap_on_cancel";
     private static final String PC_KEYBOARD_LAYOUT_PREF_STRING = "list_pc_keyboard_layout";
     private static final String PC_KEYBOARD_SIZE_PREF_STRING = "seekbar_pc_keyboard_size";
-    private static final String PC_KEYBOARD_OPACITY_PREF_STRING = "seekbar_pc_keyboard_opacity";
+    public static final String PC_KEYBOARD_OPACITY_PREF_STRING = "seekbar_pc_keyboard_opacity";
+    public static final String PC_KEYBOARD_KEYS_OPACITY_PREF_STRING = "seekbar_pc_keyboard_keys_opacity";
     private static final String MOUSE_SPEED_PREF_STRING = "seekbar_mouse_speed";
     private static final String TRACKPAD_SENSITIVITY_X_PREF_STRING = "seekbar_trackpad_sensitivity_x";
     private static final String TRACKPAD_SENSITIVITY_Y_PREF_STRING = "seekbar_trackpad_sensitivity_y";
@@ -487,7 +488,7 @@ public class PreferenceConfiguration {
     public String trackpadAccelerationCurve, trackpadMomentumGlide, trackpadArea, threeFingerTap;
     /** The on-screen PC keyboard: layout id or "auto", its share of the window height and its opacity, both in percent. */
     public String pcKeyboardLayout;
-    public int pcKeyboardSize, pcKeyboardOpacity;
+    public int pcKeyboardSize, pcKeyboardOpacity, pcKeyboardKeysOpacity;
     public String fourFingerTap = FingerTapGesture.NONE;
     /** Three- and four-finger taps run their actions in Multi-touch too, instead of reaching the PC. */
     public boolean multiTouchFingerTaps;
@@ -1873,7 +1874,8 @@ public class PreferenceConfiguration {
         config.fingerTapOnCancel = prefs.getBoolean(FINGER_TAP_ON_CANCEL_PREF_STRING, false);
         config.pcKeyboardLayout = prefs.getString(PC_KEYBOARD_LAYOUT_PREF_STRING, "auto");
         config.pcKeyboardSize = Math.max(30, Math.min(70, prefs.getInt(PC_KEYBOARD_SIZE_PREF_STRING, 50)));
-        config.pcKeyboardOpacity = Math.max(30, Math.min(100, prefs.getInt(PC_KEYBOARD_OPACITY_PREF_STRING, 90)));
+        config.pcKeyboardOpacity = Math.max(0, Math.min(100, prefs.getInt(PC_KEYBOARD_OPACITY_PREF_STRING, 90)));
+        config.pcKeyboardKeysOpacity = Math.max(10, Math.min(100, prefs.getInt(PC_KEYBOARD_KEYS_OPACITY_PREF_STRING, 92)));
         config.mouseSpeed = Math.max(25, Math.min(400, prefs.getInt(MOUSE_SPEED_PREF_STRING, DEFAULT_MOUSE_SPEED)));
         config.trackpadSensitivityX = Math.max(-200, Math.min(200, prefs.getInt(TRACKPAD_SENSITIVITY_X_PREF_STRING, DEFAULT_TRACKPAD_SENSITIVITY)));
         config.trackpadSensitivityY = Math.max(-200, Math.min(200, prefs.getInt(TRACKPAD_SENSITIVITY_Y_PREF_STRING, DEFAULT_TRACKPAD_SENSITIVITY)));

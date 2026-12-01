@@ -662,6 +662,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         com.limelight.ui.AppTheme.apply(this);
+        com.limelight.utils.UiHelper.disableAllActivityTransitions(this);
         super.onCreate(savedInstanceState);
         // A hand-off in split screen starts this screen with CLEAR_TASK (GameRecovery.handOff). The copies of this
         // intent that later starts make (the next hand-off, the second screen) must not clear a task themselves.

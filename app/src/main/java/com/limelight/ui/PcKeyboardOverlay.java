@@ -6,6 +6,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -23,12 +24,13 @@ import java.util.Locale;
  * A controller or remote reaches the close button through that selection (Up from the top row), not
  * through Android's view focus, which stays on the stream so that their keys keep coming here.
  */
-public final class PcKeyboardOverlay extends LinearLayout {
+public final class PcKeyboardOverlay extends FrameLayout {
     private final PcKeyboardController controller;
     private final PcKeyboardView keys;
     private final TextView layoutName;
     private final ImageButton closeButton;
     private final GradientDrawable closeRing;
+    private final GlassPanelDrawable panelBackground;
     private final int sizePercent;
 
     public PcKeyboardOverlay(Context context, String layoutPreference, int sizePercent, int opacityPercent,
@@ -36,13 +38,10 @@ public final class PcKeyboardOverlay extends LinearLayout {
         super(context);
         this.sizePercent = sizePercent;
         float density = context.getResources().getDisplayMetrics().density;
-        setOrientation(VERTICAL);
-        // The stream's see-through glass, round at the top like a sheet; no blur under it while the game plays.
         float corner = 18 * density;
-        // The opacity setting is the panel fill's alpha, as on the desktop controls; the keys stay opaque and readable.
-        GlassPanelDrawable background = GlassPanelDrawable.hud(context, new float[] {corner, corner, corner, corner, 0, 0, 0, 0});
-        background.setFillOpacity(opacityPercent / 100f);
-        setBackground(background);
+        panelBackground = GlassPanelDrawable.hud(context, new float[] {corner, corner, corner, corner, 0, 0, 0, 0});
+        panelBackground.setFillOpacity(Math.max(0f, Math.min(1f, opacityPercent / 100f)));
+        setBackground(panelBackground);
         if (!PortalBackgroundHelper.isRobolectric()) {
             android.app.Activity hostActivity = PortalBackgroundHelper.activityOf(context);
             if (hostActivity != null) {
@@ -52,6 +51,9 @@ public final class PcKeyboardOverlay extends LinearLayout {
         // Keys must not take focus from the stream or draw the system focus ring around the panel.
         setFocusable(false);
         setClickable(true);
+
+        LinearLayout contentColumn = new LinearLayout(context);
+        contentColumn.setOrientation(LinearLayout.VERTICAL);
 
         PcKeyboardView[] view = new PcKeyboardView[1];
         controller = new PcKeyboardController(PcKeyboardLayout.resolve(layoutPreference, Locale.getDefault()), output,
@@ -67,7 +69,7 @@ public final class PcKeyboardOverlay extends LinearLayout {
 
         AppThemePalette palette = AppThemePalette.getCurrent(context);
         LinearLayout header = new LinearLayout(context);
-        header.setOrientation(HORIZONTAL);
+        header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         int pad = Math.round(8 * density);
         header.setPadding(pad, 0, 0, 0);
@@ -77,7 +79,8 @@ public final class PcKeyboardOverlay extends LinearLayout {
         title.setTextColor(palette.getPrimaryTextColor());
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setTextSize(13);
-        header.addView(title, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        header.addView(title, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         // Touch users switch layouts here for this stream; the setting picks the starting one.
         layoutName = new TextView(context);
@@ -86,11 +89,12 @@ public final class PcKeyboardOverlay extends LinearLayout {
         layoutName.setPadding(pad * 2, pad, pad * 2, pad);
         layoutName.setOnClickListener(v -> cycleLayout());
         layoutName.setContentDescription(context.getString(R.string.pc_keyboard_layout_title));
-        header.addView(layoutName, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        header.addView(layoutName, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         showLayoutName();
 
         View spacer = new View(context);
-        header.addView(spacer, new LayoutParams(0, 1, 1f));
+        header.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         closeButton = new ImageButton(context);
         closeButton.setImageResource(R.drawable.ic_close);
@@ -100,14 +104,36 @@ public final class PcKeyboardOverlay extends LinearLayout {
         closeButton.setFocusable(false);
         closeButton.setOnClickListener(v -> close.run());
         int button = Math.round(36 * density);
-        header.addView(closeButton, new LayoutParams(button, button));
+        header.addView(closeButton, new LinearLayout.LayoutParams(button, button));
         // The keys' focus ring, round around the X while a controller or remote has it selected.
         closeRing = new GradientDrawable();
         closeRing.setShape(GradientDrawable.OVAL);
         closeRing.setStroke(Math.max(2, Math.round(2 * density)), keys.focusRing(false));
 
-        addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, Math.round(34 * density)));
-        addView(keys, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+        contentColumn.addView(header, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.round(34 * density)));
+        contentColumn.addView(keys, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        addView(contentColumn, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+    }
+
+    /** Live-updates the keyboard panel background opacity (0-100%). */
+    public void setPanelOpacityPercent(int percent) {
+        float clamped = Math.max(0f, Math.min(1f, percent / 100f));
+        panelBackground.setFillOpacity(clamped);
+        // Scale any attached live blur backdrop view alongside panel opacity
+        if (getChildCount() > 1) {
+            View first = getChildAt(0);
+            if (!(first instanceof LinearLayout)) {
+                first.setAlpha(clamped);
+            }
+        }
+        invalidate();
+    }
+
+    /** Live-updates the keyboard keycap opacity (10-100%). */
+    public void setKeysOpacityPercent(int percent) {
+        keys.setKeysOpacityPercent(percent);
     }
 
     public PcKeyboardController controller() {

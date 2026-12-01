@@ -665,6 +665,14 @@ public class FlowingAuroraView extends View {
 
             View host = hostViewRef.get();
             PortalShaderView portal = portalRef.get();
+            if (portal == null && host != null && !PortalBackgroundHelper.isRobolectric()) {
+                android.app.Activity act = PortalBackgroundHelper.activityOf(host.getContext());
+                portal = PortalBackgroundHelper.getShaderView(act);
+                if (portal != null) {
+                    portalRef = new WeakReference<>(portal);
+                    portal.registerFrostedDrawable(this);
+                }
+            }
             FlowingAuroraView aurora = auroraRef.get();
             boolean batterySaverSolid = (portal != null)
                     ? portal.isBatterySaverEffective()

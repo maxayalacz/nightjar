@@ -231,12 +231,99 @@
                     app:trackColorInactive="@color/night_outline_variant" />
             </LinearLayout>
 
-            <!-- The picked control: Split or Join, Hide, and for the pointer touchpad its two modes. -->
+            <!-- The picked control: precision nudge/scale, Split or Join, Hide, and pointer touchpad modes. -->
             <LinearLayout
                 android:id="@+id/pad_editor_control"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/pad_editor_coords"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="4dp"
+                    android:fontFamily="monospace"
+                    android:textAppearance="@style/TextAppearance.Nightjar.Caption"
+                    android:textColor="@color/night_on_surface_variant" />
+
+                <LinearLayout
+                    android:id="@+id/pad_editor_precision_row"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="8dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/pad_editor_nudge_left"
+                        android:layout_width="36dp"
+                        android:layout_height="34dp"
+                        android:gravity="center"
+                        android:text="◀"
+                        android:textColor="@color/night_on_surface"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/pad_editor_nudge_up"
+                        android:layout_width="36dp"
+                        android:layout_height="34dp"
+                        android:layout_marginStart="4dp"
+                        android:gravity="center"
+                        android:text="▲"
+                        android:textColor="@color/night_on_surface"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/pad_editor_nudge_down"
+                        android:layout_width="36dp"
+                        android:layout_height="34dp"
+                        android:layout_marginStart="4dp"
+                        android:gravity="center"
+                        android:text="▼"
+                        android:textColor="@color/night_on_surface"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/pad_editor_nudge_right"
+                        android:layout_width="36dp"
+                        android:layout_height="34dp"
+                        android:layout_marginStart="4dp"
+                        android:gravity="center"
+                        android:text="▶"
+                        android:textColor="@color/night_on_surface"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <Space
+                        android:layout_width="0dp"
+                        android:layout_height="0dp"
+                        android:layout_weight="1" />
+
+                    <TextView
+                        android:id="@+id/pad_editor_prec_smaller"
+                        android:layout_width="36dp"
+                        android:layout_height="34dp"
+                        android:gravity="center"
+                        android:text="−"
+                        android:textColor="@color/night_on_surface"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/pad_editor_prec_larger"
+                        android:layout_width="36dp"
+                        android:layout_height="34dp"
+                        android:layout_marginStart="4dp"
+                        android:gravity="center"
+                        android:text="+"
+                        android:textColor="@color/night_on_surface"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -443,8 +530,35 @@
             style="@style/Widget.Nightjar.Button.Text"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
             android:text="@string/pad_edit_reset"
             app:icon="@drawable/ic_refresh" />
+
+        <TextView
+            android:id="@+id/pad_editor_undo"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="4dp"
+            android:contentDescription="Undo"
+            android:gravity="center"
+            android:text="↶"
+            android:textColor="@color/night_on_surface"
+            android:textSize="18sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/pad_editor_redo"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="2dp"
+            android:contentDescription="Redo"
+            android:gravity="center"
+            android:text="↷"
+            android:textColor="@color/night_on_surface"
+            android:textSize="18sp"
+            android:textStyle="bold" />
 
         <Space
             android:layout_width="0dp"
@@ -456,6 +570,9 @@
             style="@style/Widget.Nightjar.Button.Text"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:minWidth="0dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:text="@android:string/cancel" />
 
         <com.google.android.material.button.MaterialButton

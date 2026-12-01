@@ -1115,7 +1115,7 @@ public class StreamSettings extends NightjarActivity {
 
         UiHelper.notifyNewRootView(this);
         if (savedInstanceState != null) {
-            ensurePanesLoaded();
+            reloadSettings();
         }
     }
 
@@ -1131,20 +1131,18 @@ public class StreamSettings extends NightjarActivity {
         }
     }
 
-    /** A recreated activity gets back the fragments of the layout it had; the other layout has no place for them. */
+    /** A recreated activity gets back the fragments of the layout it had; clear them so reloadSettings() mounts fresh panes. */
     private void dropMisplacedPanes() {
         android.app.FragmentManager fragments = getFragmentManager();
         android.app.Fragment sections = fragments.findFragmentById(R.id.settings_sections);
         android.app.Fragment content = fragments.findFragmentById(R.id.stream_settings);
         android.app.FragmentTransaction transaction = fragments.beginTransaction();
         boolean changed = false;
-        if (!twoPane && sections != null) {
+        if (sections != null) {
             transaction.remove(sections);
             changed = true;
         }
-        // A wide screen's section that nobody picked would open inside it on a narrow one; the list shows instead.
-        boolean unpicked = !twoPane && section == null && searchQuery.isEmpty() && content instanceof SettingsFragment;
-        if (unpicked || (twoPane && content instanceof RootFragment)) {
+        if (content != null) {
             transaction.remove(content);
             changed = true;
         }
@@ -1184,6 +1182,17 @@ public class StreamSettings extends NightjarActivity {
         } else {
             ensurePanesLoaded();
         }
+        View contentPane = findViewById(R.id.stream_settings);
+        if (contentPane != null) {
+            contentPane.setAlpha(1f);
+            contentPane.setVisibility(View.VISIBLE);
+        }
+        View sectionsPane = findViewById(R.id.settings_sections);
+        if (sectionsPane != null) {
+            sectionsPane.setAlpha(1f);
+            sectionsPane.setVisibility(View.VISIBLE);
+        }
+        updateChips();
     }
 
     @Override
