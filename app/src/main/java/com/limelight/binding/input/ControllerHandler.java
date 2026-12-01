@@ -781,6 +781,11 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         stopSensors(true);
     }
 
+    private MotionListener onscreenAccelListener;
+    private MotionListener onscreenGyroListener;
+    private short onscreenAccelReportRateHz;
+    private short onscreenGyroReportRateHz;
+
     /** atRest: also tell the PC each gyro is still, unless the caller's release has just done so. */
     private void stopSensors(boolean atRest) {
         sensorsEnabled = false;
@@ -792,6 +797,59 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             if (atRest && context.assignedControllerNumber && (context.capabilities() & MoonBridge.LI_CCAP_GYRO) != 0) {
                 sendGyroAtRest(context.controllerNumber);
             }
+        }
+        stopOnscreenMotionListeners(atRest);
+    }
+
+    private void stopOnscreenMotionListeners(boolean atRest) {
+        if (deviceSensorManager != null) {
+            if (onscreenAccelListener != null) {
+                closeMotionListener(deviceSensorManager, onscreenAccelListener);
+                onscreenAccelListener = null;
+            }
+            if (onscreenGyroListener != null) {
+                closeMotionListener(deviceSensorManager, onscreenGyroListener);
+                onscreenGyroListener = null;
+                if (atRest) {
+                    sendGyroAtRest((short) 0);
+                }
+            }
+        }
+    }
+
+    private void applyOnscreenMotionSensor(byte motionType, short reportRateHz) {
+        if (deviceSensorManager == null) return;
+        boolean allow = sensorsEnabled && reportRateHz != 0
+                && prefConfig.gamepadMotionSensors && prefConfig.gamepadMotionSensorsFallbackToDevice;
+        switch (motionType) {
+            case MoonBridge.LI_MOTION_TYPE_ACCEL:
+                onscreenAccelReportRateHz = reportRateHz;
+                if (onscreenAccelListener != null) {
+                    closeMotionListener(deviceSensorManager, onscreenAccelListener);
+                    onscreenAccelListener = null;
+                }
+                if (allow) {
+                    Sensor accelSensor = deviceSensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+                    if (accelSensor != null) {
+                        onscreenAccelListener = createSensorListener((short) 0, motionType, true, null);
+                        registerMotionListener(deviceSensorManager, accelSensor, onscreenAccelListener, 1000000 / reportRateHz);
+                    }
+                }
+                break;
+            case MoonBridge.LI_MOTION_TYPE_GYRO:
+                onscreenGyroReportRateHz = reportRateHz;
+                if (onscreenGyroListener != null) {
+                    closeMotionListener(deviceSensorManager, onscreenGyroListener);
+                    onscreenGyroListener = null;
+                }
+                if (allow) {
+                    Sensor gyroSensor = deviceSensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+                    if (gyroSensor != null) {
+                        onscreenGyroListener = createSensorListener((short) 0, motionType, true, null);
+                        registerMotionListener(deviceSensorManager, gyroSensor, onscreenGyroListener, 1000000 / reportRateHz);
+                    }
+                }
+                break;
         }
     }
 
@@ -808,6 +866,12 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         for (UsbDeviceContext context : usbDeviceContexts.values()) {
             context.registerDeviceMotion(MoonBridge.LI_MOTION_TYPE_ACCEL);
             context.registerDeviceMotion(MoonBridge.LI_MOTION_TYPE_GYRO);
+        }
+        if (onscreenAccelReportRateHz != 0) {
+            applyOnscreenMotionSensor(MoonBridge.LI_MOTION_TYPE_ACCEL, onscreenAccelReportRateHz);
+        }
+        if (onscreenGyroReportRateHz != 0) {
+            applyOnscreenMotionSensor(MoonBridge.LI_MOTION_TYPE_GYRO, onscreenGyroReportRateHz);
         }
     }
 
@@ -1965,9 +2029,18 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
      * button it stays quiet and the host makes its default pad as before; a pad in player 1's
      * slot announces player 1 instead.
      */
+    private boolean onscreenUsesDeviceMotion() {
+        if (!prefConfig.gamepadMotionSensors || !prefConfig.gamepadMotionSensorsFallbackToDevice || deviceSensorManager == null) {
+            return false;
+        }
+        return deviceSensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
+                || deviceSensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null;
+    }
+
     private boolean announcesOnscreenPad() {
         if (onscreenOwnPlayerSession) return true;
-        if (!showsTouchpadButton() && !steamControlsSession) return false;
+        boolean wantsMotion = onscreenUsesDeviceMotion() && (prefConfig.onscreenController || layoutGamepadUsed);
+        if (!showsTouchpadButton() && !steamControlsSession && !wantsMotion) return false;
         // With Controllers Off no physical pad reaches the PC, so none holds player 1 there; only
         // on-screen controls that are on send anything.
         if (!prefConfig.sendControllers) return prefConfig.onscreenController || layoutGamepadUsed;
@@ -1980,14 +2053,33 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         return true;
     }
 
+    private short currentOnscreenPadCapabilities() {
+        short caps = onscreenPadCapabilities(steamControlsSession);
+        if (onscreenUsesDeviceMotion() && deviceSensorManager != null) {
+            if (deviceSensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null) {
+                caps |= MoonBridge.LI_CCAP_GYRO;
+            }
+            if (deviceSensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) != null) {
+                caps |= MoonBridge.LI_CCAP_ACCEL;
+            }
+        }
+        return caps;
+    }
+
     private void sendOnscreenPadArrival() {
         conn.sendControllerArrivalEvent((byte) 0, getActiveControllerMask(), onscreenPadType(),
-                onscreenPadButtons(), onscreenPadCapabilities(steamControlsSession));
+                onscreenPadButtons(), currentOnscreenPadCapabilities());
+    }
+
+    public void notifyOnscreenControllerShown() {
+        if (connectionStarted && !stopped && conn.canSendControllerInput() && announcesOnscreenPad()) {
+            sendOnscreenPadArrival();
+        }
     }
 
     // Its own player without the Touchpad button: the host's default pad, announced for its number.
     private byte onscreenPadType() {
-        return showsTouchpadButton() ? MoonBridge.LI_CTYPE_PS : MoonBridge.LI_CTYPE_UNKNOWN;
+        return (showsTouchpadButton() || onscreenUsesDeviceMotion()) ? MoonBridge.LI_CTYPE_PS : MoonBridge.LI_CTYPE_UNKNOWN;
     }
 
     private int onscreenPadButtons() {
@@ -3476,7 +3568,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             }
             if (controllers[0] == null && announcesOnscreenPad()) {
                 controllers[0] = launchController((short) 0, onscreenPadType(),
-                        onscreenPadCapabilities(steamControlsSession), onscreenPadButtons());
+                        currentOnscreenPadCapabilities(), onscreenPadButtons());
             }
             StringBuilder result = new StringBuilder();
             for (String controller : controllers) {
@@ -3807,8 +3899,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             return;
         }
 
+        boolean handledByPhysical = false;
         for (UsbDeviceContext context : usbDeviceContexts.values()) {
             if (context.assignedControllerNumber && context.controllerNumber == controllerNumber) {
+                handledByPhysical = true;
                 short rate = prefConfig.gamepadMotionSensors && !dropsMotionAndTouchpad(context.buttonMap) ? reportRateHz : 0;
                 if (context.deviceSensors != null) {
                     // Report rate is restricted to <= 200 Hz without the HIGH_SAMPLING_RATE_SENSORS permission
@@ -3826,6 +3920,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         for (InputDeviceContext deviceContext : inputDeviceContexts.values()) {
 
             if (deviceContext.assignedControllerNumber && deviceContext.controllerNumber == controllerNumber) {
+                handledByPhysical = true;
                 // Store the desired report rate even if we don't have sensors. In some cases,
                 // input devices can be reconfigured at runtime which results in a change where
                 // sensors disappear and reappear. By storing the desired report rate, we can
@@ -3879,6 +3974,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 }
                 break;
             }
+        }
+
+        if (!handledByPhysical && controllerNumber == 0 && onscreenUsesDeviceMotion()) {
+            applyOnscreenMotionSensor(motionType, reportRateHz);
         }
     }
 

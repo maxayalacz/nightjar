@@ -404,6 +404,9 @@ final class GameTouchInput {
         game.prefConfig.onscreenController = enabled;
         if (enabled) {
             game.showOnscreenController();
+            if (game.controllerHandler != null) {
+                game.controllerHandler.notifyOnscreenControllerShown();
+            }
         } else {
             game.hideOnscreenControllers();
         }

@@ -1055,6 +1055,12 @@ public class StreamSettings extends NightjarActivity {
             unfoldFor(keySection, focusKey);
             enterPane = focusRow = searchResultKey != null;
         }
+        if (savedInstanceState != null) {
+            // Clear stale framework fragment state (e.g. R.id.settings_sections from two-pane landscape)
+            // before super.onCreate() so rotating Portrait -> Landscape -> Portrait never crashes;
+            // reloadSettings() freshly mounts the right panes after setContentView().
+            savedInstanceState.remove("android:fragments");
+        }
         super.onCreate(savedInstanceState);
 
         previousPrefs = PreferenceConfiguration.readPreferences(this);

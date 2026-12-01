@@ -141,20 +141,19 @@ final class PadControlView extends View {
 
         @Override
         protected void onDraw(Canvas canvas) {
-            // The control's box sits centred in this view.
+            // Only draw the floating stick base when active; the moving thumb knob is intentionally removed.
+            if (owner.stick == null || !owner.stick.isFloating()
+                    || !owner.state.stickActive || Float.isNaN(owner.state.centerX)) {
+                return;
+            }
             int width = owner.getWidth(), height = owner.getHeight();
             float baseLeft = (getWidth() - width) / 2f;
             float baseTop = (getHeight() - height) / 2f;
             owner.painter.bindBlurView(this, owner.blurHelper);
             try {
-                if (owner.stick != null && owner.stick.isFloating()
-                        && owner.state.stickActive && !Float.isNaN(owner.state.centerX)) {
-                    float ox = baseLeft + (owner.state.centerX - width / 2f);
-                    float oy = baseTop + (owner.state.centerY - height / 2f);
-                    owner.painter.drawStickBase(canvas, owner.control, ox, oy, width, height, owner.state);
-                }
-                owner.painter.drawStickKnob(canvas, owner.control, baseLeft, baseTop,
-                        width, height, owner.state);
+                float ox = baseLeft + (owner.state.centerX - width / 2f);
+                float oy = baseTop + (owner.state.centerY - height / 2f);
+                owner.painter.drawStickBase(canvas, owner.control, ox, oy, width, height, owner.state);
             } finally {
                 owner.painter.clearBlurView();
             }
@@ -224,7 +223,9 @@ final class PadControlView extends View {
 
     /** How far past each edge the knob layer reaches for a stick of this box, in whole pixels. */
     int knobOverhang(float width, float height) {
-        return (int) Math.ceil(painter.knobOverhang(width, height));
+        // Leave enough margin on every side for a floating stick base centered at the very edge/corner of the control.
+        float floatingMargin = Math.max(width, height) * 0.75f;
+        return (int) Math.ceil(Math.max(painter.knobOverhang(width, height), floatingMargin));
     }
 
     @Override

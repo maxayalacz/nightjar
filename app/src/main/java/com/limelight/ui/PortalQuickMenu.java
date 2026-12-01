@@ -1975,10 +1975,10 @@ public final class PortalQuickMenu {
         Runnable style = () -> {
             GradientDrawable bg = new GradientDrawable();
             bg.setShape(GradientDrawable.RECTANGLE);
-            bg.setCornerRadius(dp(18f));
-            bg.setColor(palette.isLight ? 0x22000000 : 0x2EFFFFFF);
-            bg.setStroke(dp(tile.isFocused() ? 2f : 1f),
-                    tile.isFocused() ? palette.highlight : palette.getCardRimColor());
+            bg.setCornerRadius(dp(17f));
+            bg.setColor(AppThemePalette.withAlpha(palette.surface, tile.isFocused() ? 0.75f : 0.55f));
+            bg.setStroke(Math.max(1, dp(tile.isFocused() ? 1.9f : 1.25f)),
+                    tile.isFocused() ? palette.getPrimaryTextColor() : palette.getCardRimColor());
             tile.setBackground(bg);
         };
         style.run();

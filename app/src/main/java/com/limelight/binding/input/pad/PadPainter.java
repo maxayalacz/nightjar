@@ -657,12 +657,11 @@ final class PadPainter {
 
     private void drawStick(Canvas canvas, PadLayout.Control control, float left, float top, float width, float height, State state) {
         drawStickBase(canvas, control, left, top, width, height, state);
-        drawStickKnob(canvas, control, left, top, width, height, state);
     }
 
     /**
-     * A stick's base: Moonlight-style translucent frosted disc with live blur, deadzone ring, cardinal ticks, and
-     * Nightjar's directional outer rim arc following active theme colors.
+     * A stick's minimal frosted base circle with live blur, outer rim, and
+     * theme-accent directional outer rim arc (no moving thumb knob or inner rings).
      */
     void drawStickBase(Canvas canvas, PadLayout.Control control, float left, float top, float width, float height,
                        State state) {
@@ -678,18 +677,6 @@ final class PadPainter {
             stroke.setStrokeWidth(rim);
             stroke.setColor(rimColor);
             canvas.drawCircle(cx, cy, base - rim / 2, stroke);
-
-            stroke.setStrokeWidth(Math.max(1f, rim * 0.7f));
-            stroke.setColor(alpha(rimColor, 0.36f));
-            canvas.drawCircle(cx, cy, base * .64f, stroke);
-        }
-        if (control != PadLayout.Control.WASD) {
-            stroke.setStrokeWidth(1.5f * density);
-            stroke.setColor(alpha(labelColor, 0.34f));
-            for (int i = 0; i < 4; i++) {
-                int dx = i == 0 ? 1 : i == 2 ? -1 : 0, dy = i == 1 ? 1 : i == 3 ? -1 : 0;
-                canvas.drawLine(cx + dx * base * .80f, cy + dy * base * .80f, cx + dx * base * .89f, cy + dy * base * .89f, stroke);
-            }
         }
         float magnitude = (float) Math.min(1, Math.hypot(state.stickX, state.stickY));
         if (magnitude > 0) {
