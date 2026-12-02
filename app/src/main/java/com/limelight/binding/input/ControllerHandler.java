@@ -726,12 +726,64 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
     }
 
+    private void sendMappedKeyboardKey(GenericControllerContext context, int androidKeyCode, boolean down) {
+        short translated = KeyboardTranslator.translateKeyCode(androidKeyCode);
+        if (translated == 0) return;
+        if (down) {
+            if (!context.heldMappedKeys.add(androidKeyCode)) return;
+            if (conn.canSendInput()) {
+                conn.sendKeyboardInput(translated, com.limelight.nvstream.input.KeyboardPacket.KEY_DOWN, (byte) 0, (byte) 0);
+            }
+        } else {
+            if (!context.heldMappedKeys.remove(androidKeyCode)) return;
+            if (conn.canSendInput()) {
+                conn.sendKeyboardInput(translated, com.limelight.nvstream.input.KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+            }
+        }
+    }
+
+    private void syncMappedKeyboardKeys(GenericControllerContext context, java.util.Set<Integer> activeKeys) {
+        if (!context.heldMappedKeys.isEmpty()) {
+            java.util.Iterator<Integer> it = context.heldMappedKeys.iterator();
+            while (it.hasNext()) {
+                int key = it.next();
+                if (!activeKeys.contains(key)) {
+                    it.remove();
+                    short translated = KeyboardTranslator.translateKeyCode(key);
+                    if (translated != 0 && conn.canSendInput()) {
+                        conn.sendKeyboardInput(translated, com.limelight.nvstream.input.KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+                    }
+                }
+            }
+        }
+        for (int key : activeKeys) {
+            if (context.heldMappedKeys.add(key)) {
+                short translated = KeyboardTranslator.translateKeyCode(key);
+                if (translated != 0 && conn.canSendInput()) {
+                    conn.sendKeyboardInput(translated, com.limelight.nvstream.input.KeyboardPacket.KEY_DOWN, (byte) 0, (byte) 0);
+                }
+            }
+        }
+    }
+
+    private void releaseMappedKeyboardKeys(GenericControllerContext context) {
+        if (context.heldMappedKeys.isEmpty()) return;
+        for (int key : new java.util.ArrayList<>(context.heldMappedKeys)) {
+            short translated = KeyboardTranslator.translateKeyCode(key);
+            if (translated != 0 && conn.canSendInput()) {
+                conn.sendKeyboardInput(translated, com.limelight.nvstream.input.KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+            }
+        }
+        context.heldMappedKeys.clear();
+    }
+
     private void releaseInput(GenericControllerContext context) {
         context.inputMap = 0;
         context.leftTrigger = context.rightTrigger = 0;
         context.leftStickX = context.leftStickY = 0;
         context.rightStickX = context.rightStickY = 0;
         context.releaseMouseButtons();
+        releaseMappedKeyboardKeys(context);
         // A quit combo held as input went away (focus lost, the menu opened) is no longer held.
         context.quitComboPending = false;
         context.quitButtons = 0;
@@ -4278,6 +4330,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             context.inputMap &= ~ControllerButtonMap.buttonFlag(keyCode);
             break;
         default:
+            if (ControllerButtonMap.isKeyTarget(keyCode)) {
+                sendMappedKeyboardKey(context, ControllerButtonMap.keyCodeOf(keyCode), false);
+                return true;
+            }
             return false;
         }
 
@@ -4678,6 +4734,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             context.inputMap |= ControllerButtonMap.buttonFlag(keyCode);
             break;
         default:
+            if (ControllerButtonMap.isKeyTarget(keyCode)) {
+                sendMappedKeyboardKey(context, ControllerButtonMap.keyCodeOf(keyCode), true);
+                return true;
+            }
             return false;
         }
 
@@ -4891,6 +4951,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             capturePad(context, capture, buttons, leftStickX, leftStickY);
             return;
         }
+        syncMappedKeyboardKeys(context, context.buttonMap.mappedKeysForFlags(buttonFlags));
         if (context.steeringMenu) {
             // Buttons still held from the menu reach the host only after they were let go.
             context.steeringMenu = false;
@@ -5209,6 +5270,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     class GenericControllerContext {
         public int id;
         public boolean external;
+        final java.util.Set<Integer> heldMappedKeys = new java.util.HashSet<>();
 
         public int vendorId;
         public int productId;

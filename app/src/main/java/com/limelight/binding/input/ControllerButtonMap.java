@@ -64,6 +64,25 @@ public final class ControllerButtonMap {
      * The connect-as choice is stored as one more entry whose source is above every key code, so
      * an older Nightjar skips it as an unsupported mapping and still loads the buttons.
      */
+    /**
+     * Keyboard key targets, encoded as {@code TARGET_KEY_BASE | androidKeyCode} so they never
+     * collide with gamepad keycodes, extended gamepad targets, or {@link #CONNECT_AS_ENTRY}.
+     */
+    public static final int TARGET_KEY_BASE = 0x30000;
+    public static final int TARGET_KEY_MAX = 0x3FFFF;
+
+    public static boolean isKeyTarget(int target) {
+        return target > TARGET_KEY_BASE && target <= TARGET_KEY_MAX;
+    }
+
+    public static int keyTarget(int androidKeyCode) {
+        return TARGET_KEY_BASE | (androidKeyCode & 0xFFFF);
+    }
+
+    public static int keyCodeOf(int target) {
+        return target & 0xFFFF;
+    }
+
     static final int CONNECT_AS_ENTRY = 0x20000;
 
     private final TreeMap<Integer, Integer> mappings = new TreeMap<>();
@@ -80,6 +99,9 @@ public final class ControllerButtonMap {
     }
 
     public static boolean isTarget(int keyCode) {
+        if (isKeyTarget(keyCode)) {
+            return true;
+        }
         for (int target : TARGETS) {
             if (target == keyCode) {
                 return true;
@@ -120,6 +142,20 @@ public final class ControllerButtonMap {
             result |= buttonFlag(target);
         }
         return result;
+    }
+
+    /** Returns the Android keyboard keyCodes currently held via USB button flags mapped to keyboard targets. */
+    public java.util.Set<Integer> mappedKeysForFlags(int flags) {
+        java.util.Set<Integer> keys = java.util.Collections.emptySet();
+        for (int source : FLAG_SOURCES) {
+            if ((flags & buttonFlag(source)) == 0) continue;
+            int target = map(source);
+            if (isKeyTarget(target)) {
+                if (keys.isEmpty()) keys = new java.util.HashSet<>();
+                keys.add(keyCodeOf(target));
+            }
+        }
+        return keys;
     }
 
     /**

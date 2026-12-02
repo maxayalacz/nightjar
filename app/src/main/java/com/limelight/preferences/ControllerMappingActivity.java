@@ -325,30 +325,137 @@ public class ControllerMappingActivity extends NightjarActivity {
                 targets[count++] = target;
             }
         }
-        CharSequence[] labels = new CharSequence[count + 1];
+        CharSequence[] labels = new CharSequence[count + 2];
         labels[0] = getString(R.string.controller_mapping_default, buttonName(source));
         for (int i = 0; i < count; i++) {
             labels[i + 1] = targetName(targets[i]);
         }
+        final int keyboardIndex = count + 1;
+        labels[keyboardIndex] = "Keyboard Key…";
         UiHelper.showDialog(this, new NavigationDialogBuilder(this)
                 .setTitle(getString(R.string.controller_mapping_choose, buttonName(source)))
                 .setItems(labels, (dialog, which) -> {
                     if (which == 0) {
                         map.remove(source);
-                    }
-                    else {
+                        map.save(this, deviceKey);
+                        refresh();
+                    } else if (which == keyboardIndex) {
+                        chooseKeyboardKey(source);
+                    } else {
                         map.put(source, targets[which - 1]);
+                        map.save(this, deviceKey);
+                        refresh();
                     }
-                    map.save(this, deviceKey);
-                    refresh();
                 })
                 .setNegativeButton(android.R.string.cancel, null)
                 .create());
     }
 
+    private static final int[] KEYBOARD_KEY_CHOICES = {
+            // F13-F24 first (most useful for OBS, Discord, Steam, custom host hotkeys)
+            KeyEvent.KEYCODE_F13, KeyEvent.KEYCODE_F14, KeyEvent.KEYCODE_F15, KeyEvent.KEYCODE_F16,
+            KeyEvent.KEYCODE_F17, KeyEvent.KEYCODE_F18, KeyEvent.KEYCODE_F19, KeyEvent.KEYCODE_F20,
+            KeyEvent.KEYCODE_F21, KeyEvent.KEYCODE_F22, KeyEvent.KEYCODE_F23, KeyEvent.KEYCODE_F24,
+            // F1-F12
+            KeyEvent.KEYCODE_F1, KeyEvent.KEYCODE_F2, KeyEvent.KEYCODE_F3, KeyEvent.KEYCODE_F4,
+            KeyEvent.KEYCODE_F5, KeyEvent.KEYCODE_F6, KeyEvent.KEYCODE_F7, KeyEvent.KEYCODE_F8,
+            KeyEvent.KEYCODE_F9, KeyEvent.KEYCODE_F10, KeyEvent.KEYCODE_F11, KeyEvent.KEYCODE_F12,
+            // Common & navigation keys
+            KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE,
+            KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.KEYCODE_INSERT,
+            KeyEvent.KEYCODE_SYSRQ, KeyEvent.KEYCODE_BREAK,
+            KeyEvent.KEYCODE_MOVE_HOME, KeyEvent.KEYCODE_MOVE_END,
+            KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_PAGE_DOWN,
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+            // Modifiers
+            KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_SHIFT_LEFT,
+            KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_META_LEFT,
+            KeyEvent.KEYCODE_CTRL_RIGHT, KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.KEYCODE_ALT_RIGHT,
+            // Letters A-Z
+            KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_B, KeyEvent.KEYCODE_C, KeyEvent.KEYCODE_D,
+            KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_F, KeyEvent.KEYCODE_G, KeyEvent.KEYCODE_H,
+            KeyEvent.KEYCODE_I, KeyEvent.KEYCODE_J, KeyEvent.KEYCODE_K, KeyEvent.KEYCODE_L,
+            KeyEvent.KEYCODE_M, KeyEvent.KEYCODE_N, KeyEvent.KEYCODE_O, KeyEvent.KEYCODE_P,
+            KeyEvent.KEYCODE_Q, KeyEvent.KEYCODE_R, KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_T,
+            KeyEvent.KEYCODE_U, KeyEvent.KEYCODE_V, KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_X,
+            KeyEvent.KEYCODE_Y, KeyEvent.KEYCODE_Z,
+            // Digits 0-9
+            KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_3,
+            KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_5, KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_7,
+            KeyEvent.KEYCODE_8, KeyEvent.KEYCODE_9
+    };
+
+    private void chooseKeyboardKey(int source) {
+        CharSequence[] labels = new CharSequence[KEYBOARD_KEY_CHOICES.length];
+        int current = map.map(source);
+        int selected = -1;
+        for (int i = 0; i < KEYBOARD_KEY_CHOICES.length; i++) {
+            int kc = KEYBOARD_KEY_CHOICES[i];
+            labels[i] = keyboardKeyLabel(kc);
+            if (ControllerButtonMap.isKeyTarget(current) && ControllerButtonMap.keyCodeOf(current) == kc) {
+                selected = i;
+            }
+        }
+        UiHelper.showDialog(this, new NavigationDialogBuilder(this)
+                .setTitle("Map " + buttonName(source) + " to Keyboard Key")
+                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                    map.put(source, ControllerButtonMap.keyTarget(KEYBOARD_KEY_CHOICES[which]));
+                    map.save(this, deviceKey);
+                    refresh();
+                    dialog.dismiss();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .create());
+    }
+
+    private static String keyboardKeyLabel(int keyCode) {
+        if (keyCode >= KeyEvent.KEYCODE_F13 && keyCode <= KeyEvent.KEYCODE_F24) {
+            return "F" + (13 + (keyCode - KeyEvent.KEYCODE_F13));
+        }
+        if (keyCode >= KeyEvent.KEYCODE_F1 && keyCode <= KeyEvent.KEYCODE_F12) {
+            return "F" + (1 + (keyCode - KeyEvent.KEYCODE_F1));
+        }
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_ESCAPE: return "Esc";
+            case KeyEvent.KEYCODE_TAB: return "Tab";
+            case KeyEvent.KEYCODE_ENTER: return "Enter";
+            case KeyEvent.KEYCODE_SPACE: return "Space";
+            case KeyEvent.KEYCODE_DEL: return "Backspace";
+            case KeyEvent.KEYCODE_FORWARD_DEL: return "Delete";
+            case KeyEvent.KEYCODE_INSERT: return "Insert";
+            case KeyEvent.KEYCODE_SYSRQ: return "Print Screen";
+            case KeyEvent.KEYCODE_BREAK: return "Pause";
+            case KeyEvent.KEYCODE_MOVE_HOME: return "Home";
+            case KeyEvent.KEYCODE_MOVE_END: return "End";
+            case KeyEvent.KEYCODE_PAGE_UP: return "Page Up";
+            case KeyEvent.KEYCODE_PAGE_DOWN: return "Page Down";
+            case KeyEvent.KEYCODE_DPAD_UP: return "Arrow Up";
+            case KeyEvent.KEYCODE_DPAD_DOWN: return "Arrow Down";
+            case KeyEvent.KEYCODE_DPAD_LEFT: return "Arrow Left";
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return "Arrow Right";
+            case KeyEvent.KEYCODE_CTRL_LEFT: return "Left Ctrl";
+            case KeyEvent.KEYCODE_SHIFT_LEFT: return "Left Shift";
+            case KeyEvent.KEYCODE_ALT_LEFT: return "Left Alt";
+            case KeyEvent.KEYCODE_META_LEFT: return "Left Win";
+            case KeyEvent.KEYCODE_CTRL_RIGHT: return "Right Ctrl";
+            case KeyEvent.KEYCODE_SHIFT_RIGHT: return "Right Shift";
+            case KeyEvent.KEYCODE_ALT_RIGHT: return "Right Alt";
+            default: {
+                String raw = KeyEvent.keyCodeToString(keyCode);
+                return raw.startsWith("KEYCODE_") ? raw.substring(8) : raw;
+            }
+        }
+    }
+
     private String targetName(int keyCode) {
-        return keyCode == ControllerButtonMap.DISABLED ?
-                getString(R.string.controller_mapping_disabled) : buttonName(keyCode);
+        if (keyCode == ControllerButtonMap.DISABLED) {
+            return getString(R.string.controller_mapping_disabled);
+        }
+        if (ControllerButtonMap.isKeyTarget(keyCode)) {
+            return "Key: " + keyboardKeyLabel(ControllerButtonMap.keyCodeOf(keyCode));
+        }
+        return buttonName(keyCode);
     }
 
     private String buttonName(int keyCode) {
