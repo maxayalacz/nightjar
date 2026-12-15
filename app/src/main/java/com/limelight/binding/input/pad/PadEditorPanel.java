@@ -195,7 +195,23 @@ final class PadEditorPanel {
             if (fromUser && !settingReach) editor.setReach(Math.round(value));
         });
         if (!com.limelight.ui.PortalBackgroundHelper.isRobolectric()) {
-            com.limelight.ui.OneUiThemeApplier.applyToViewTree(panel, palette);
+            com.limelight.ui.PortalShaderView psv = com.limelight.ui.PortalBackgroundHelper.getShaderView(
+                    com.limelight.ui.PortalBackgroundHelper.activityOf(context));
+            com.limelight.ui.OneUiThemeApplier.applyFrostedCard(
+                    panel, psv, com.limelight.ui.FlowingAuroraView.CornerMode.ALL, 20f);
+            int[][] swStates = new int[][] {new int[] {android.R.attr.state_checked}, new int[] {}};
+            ColorStateList thumbCsl = new ColorStateList(swStates, new int[] {
+                    palette.getPrimaryTextColor(), palette.getSecondaryTextColor()});
+            ColorStateList trackCsl = new ColorStateList(swStates, new int[] {
+                    palette.accent, com.limelight.ui.AppThemePalette.withAlphaInt(palette.surfaceVariant, 0x88)});
+            for (MaterialSwitch sw : new MaterialSwitch[] {gameSwitch, autoHideDesktop}) {
+                sw.setThumbTintList(thumbCsl);
+                sw.setTrackTintList(trackCsl);
+            }
+            if (thisController != null) {
+                thisController.setThumbTintList(thumbCsl);
+                thisController.setTrackTintList(trackCsl);
+            }
         }
     }
 

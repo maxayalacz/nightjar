@@ -65,6 +65,8 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build Release APK
+        env:
+          NIGHTJAR_CENTRAL_MIRROR: '1'
         run: ./gradlew assembleRelease -PabiFilters=arm64-v8a --stacktrace
 
       - name: Upload Release APK

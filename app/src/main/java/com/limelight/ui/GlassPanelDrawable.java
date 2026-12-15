@@ -147,11 +147,16 @@ public final class GlassPanelDrawable extends Drawable {
     /** Scales panel opacity (0..1); high-contrast solid panels stay at full opacity. */
     public void setOpacityScale(float scale) {
         opacityScale = Math.max(0f, Math.min(1f, scale));
+        int alpha = (spec != null && spec.solid) ? 255 : Math.round(255f * opacityScale);
+        rim.setAlpha(alpha);
         if (spec == null || !spec.solid) {
-            int alpha = Math.round(255f * opacityScale);
             setAlpha(alpha);
         }
         invalidateSelf();
+    }
+
+    int rimAlpha() {
+        return rim.getAlpha();
     }
 
     /** What the panel is filled with now. */

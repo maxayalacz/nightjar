@@ -101,7 +101,7 @@ public class GlassButton extends MaterialButton {
     public void setDanger() {
         int danger = 0xFFFF6B6B;
         setTextColor(danger);
-        setIconTint(ColorStateList.valueOf(danger));
+        setIconTint(android.content.res.ColorStateList.valueOf(danger));
         if (getBackground() instanceof GradientDrawable) {
             GradientDrawable gd = (GradientDrawable) getBackground();
             gd.setColor(0x2EFF4D4D);

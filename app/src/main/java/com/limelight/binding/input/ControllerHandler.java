@@ -875,6 +875,12 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     static int quitComboMask(String combo) { return NightjarInputJni.quitComboMask(combo); }
     static int quitButton(int keyCode) { return NightjarInputJni.quitButtonFlag(keyCode); }
 
+    public void notifyOnscreenControllerShown() {
+        if (connectionStarted && !stopped && conn.canSendControllerInput() && slots.announcesOnscreenPad()) {
+            slots.sendOnscreenPadArrival();
+        }
+    }
+
     void sendMappedKeyboardKey(GenericControllerContext context, int androidKeyCode, boolean down) {
         short translated = KeyboardTranslator.translateKeyCode(androidKeyCode);
         if (translated == 0) return;

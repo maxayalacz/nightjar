@@ -558,6 +558,10 @@ public final class ModernController {
         refreshLiveVisuals();
     }
 
+    void invalidateBlurTargets() {
+        refreshLiveVisuals();
+    }
+
     public void refreshLiveVisuals() {
         for (PadControlView view : views.values()) {
             view.invalidate();

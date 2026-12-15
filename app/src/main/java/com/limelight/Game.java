@@ -473,7 +473,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
 
     /** Launches Nightjar PadEditor over the live stream. */
     void startInlineOscLayoutEdit() {
-        if (externalPresentation != null || streamView == null || !(streamView.getParent() instanceof FrameLayout)) {
+        if (externalPresentation != null || streamView == null || !(streamView.getParent() instanceof android.widget.FrameLayout)) {
             return;
         }
         onscreenControls.ensureModernController();

@@ -71,7 +71,7 @@ public class GlassHost extends FrameLayout {
     }
 
     boolean isLive() {
-        return (tier == GlassTier.LENS || tier == GlassTier.LIVE)
+        return tier == GlassTier.LIVE
                 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
                 && AppThemePalette.isLiveBlurEffective(getContext());
     }
