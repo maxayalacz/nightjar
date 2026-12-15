@@ -420,6 +420,12 @@ public class StreamSettings extends NightjarActivity {
             nav.unfoldFor(keySection, focusKey);
             nav.enterPane = focusRow = searchResultKey != null;
         }
+        if (savedInstanceState != null) {
+            // Clear stale framework fragment state (e.g. R.id.settings_sections from two-pane landscape)
+            // before super.onCreate() so rotating Portrait -> Landscape -> Portrait never crashes;
+            // reloadSettings() freshly mounts the right panes after setContentView().
+            savedInstanceState.remove("android:fragments");
+        }
         super.onCreate(savedInstanceState);
 
         nav.previousPrefs = PreferenceConfiguration.readPreferences(this);
@@ -451,6 +457,24 @@ public class StreamSettings extends NightjarActivity {
         ui.updateHeader();
 
         UiHelper.notifyNewRootView(this);
+        if (savedInstanceState != null) {
+            reloadSettings();
+        }
+    }
+
+    private void ensurePanesLoaded() {
+        // A recreated activity on API 24+ preserves its attached Window, so onAttachedToWindow() may not fire again
+        // after dropMisplacedPanes() removes fragments from the previous layout.
+        if (getFragmentManager().findFragmentById(R.id.stream_settings) == null
+                || (twoPane && getFragmentManager().findFragmentById(R.id.settings_sections) == null)) {
+            reloadSettings();
+        } else {
+            Display active = PreferenceConfiguration.activeDisplay(this);
+            if (active == null) active = getWindowManager().getDefaultDisplay();
+            nav.previousDisplayId = active != null ? active.getDisplayId() : Display.INVALID_DISPLAY;
+            Display.Mode mode = active != null ? active.getMode() : null;
+            nav.previousDisplayPixelCount = mode != null ? mode.getPhysicalWidth() * mode.getPhysicalHeight() : 0;
+        }
     }
 
     @Override
@@ -468,7 +492,20 @@ public class StreamSettings extends NightjarActivity {
         if (nav.renderPending) {
             nav.renderPending = false;
             reloadSettings();
+        } else {
+            ensurePanesLoaded();
         }
+        View contentPane = findViewById(R.id.stream_settings);
+        if (contentPane != null) {
+            contentPane.setAlpha(1f);
+            contentPane.setVisibility(View.VISIBLE);
+        }
+        View sectionsPane = findViewById(R.id.settings_sections);
+        if (sectionsPane != null) {
+            sectionsPane.setAlpha(1f);
+            sectionsPane.setVisibility(View.VISIBLE);
+        }
+        ui.updateChips();
     }
 
     @Override
@@ -487,18 +524,7 @@ public class StreamSettings extends NightjarActivity {
     @Override
     public void onAttachedToWindow() {
         super.onAttachedToWindow();
-
-        // A recreated two-pane screen gets its section back but not the list of sections, when it came from one pane.
-        if (getFragmentManager().findFragmentById(R.id.stream_settings) == null
-                || (twoPane && getFragmentManager().findFragmentById(R.id.settings_sections) == null)) {
-            reloadSettings();
-        } else {
-            Display active = PreferenceConfiguration.activeDisplay(this);
-            if (active == null) active = getWindowManager().getDefaultDisplay();
-            nav.previousDisplayId = active != null ? active.getDisplayId() : Display.INVALID_DISPLAY;
-            Display.Mode mode = active != null ? active.getMode() : null;
-            nav.previousDisplayPixelCount = mode != null ? mode.getPhysicalWidth() * mode.getPhysicalHeight() : 0;
-        }
+        ensurePanesLoaded();
     }
 
     @Override

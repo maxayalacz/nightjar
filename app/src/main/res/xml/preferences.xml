@@ -494,6 +494,11 @@
             android:title="@string/title_checkbox_right_alt_as_meta"
             android:dialogMessage="@string/summary_checkbox_right_alt_as_meta"
             android:defaultValue="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_ignore_synth_events"
+            android:title="@string/title_checkbox_ignore_synth_events"
+            android:dialogMessage="@string/summary_ignore_synth_events"
+            android:defaultValue="false" />
         <com.limelight.preferences.MaterialListPreference
             android:key="list_pc_keyboard_layout"
             android:title="@string/pc_keyboard_layout_title"
@@ -524,6 +529,16 @@
             android:summary="@string/keyboard_shortcuts_summary" />
     </PreferenceCategory>
     <PreferenceCategory android:key="category_onscreen_controls" android:title="@string/category_on_screen_controls_settings">
+        <Preference
+            android:key="edit_nightjar_osc_layout"
+            android:title="@string/title_edit_nightjar_osc_layout"
+            android:summary="@string/summary_edit_nightjar_osc_layout"
+            android:persistent="false" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_osc_live_blur"
+            android:title="@string/title_osc_live_blur"
+            android:dialogMessage="@string/summary_osc_live_blur"
+            android:defaultValue="false" />
         <com.limelight.preferences.MaterialListPreference
             android:key="list_osc_stick_mode"
             android:title="@string/title_list_osc_stick_mode"
@@ -1101,6 +1116,10 @@
         <!-- System, Dark or OLED black, stored under theme (ThemeChoice). -->
         <Preference android:key="theme"
             android:title="@string/title_theme" android:persistent="false" />
+        <Preference android:key="theme_studio"
+            android:title="@string/title_theme_studio"
+            android:summary="@string/summary_theme_studio"
+            android:persistent="false" />
         <com.limelight.preferences.LanguagePreference
             android:key="list_languages"
             android:title="@string/title_language_list"

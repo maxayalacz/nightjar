@@ -184,8 +184,9 @@ final class ControlCenterTabs {
         int touch = res.getDimensionPixelSize(R.dimen.nj_size_touch_min);
         float pillRadius = res.getDimension(R.dimen.nj_radius_tile);
         boolean highContrast = AppTheme.isHighContrast(context);
-        int activeInk = ContextCompat.getColor(context, highContrast ? R.color.nj_hc_color_moon : R.color.nj_color_on_selected);
-        int restInk = ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int activeInk = highContrast ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.highlight;
+        int restInk = palette.getSecondaryTextColor();
         ColorStateList colors = new ColorStateList(
                 new int[][] {new int[] {android.R.attr.state_selected}, new int[] {}},
                 new int[] {activeInk, restInk});

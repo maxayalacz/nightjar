@@ -118,6 +118,8 @@ public final class ModernController {
         this.heldInputs = new PadHeldInputs(sink);
         this.keys = heldInputs.asWasdKeys();
         this.painter = new PadPainter(context);
+        this.liveBlurHelper = new PadLiveBlurHelper(this, context);
+        this.painter.setLiveBlurHelper(this.liveBlurHelper);
         this.overlay = new PadCustomOverlay(context, frame, painter.skin, heldInputs, gamepad, this::changed);
         this.overlay.setLayoutSwitchListener(this::switchToPreset);
         this.landscape = landscape();
@@ -537,9 +539,41 @@ public final class ModernController {
         }
     }
 
+    private final PadLiveBlurHelper liveBlurHelper;
+    private Runnable onEditorClosedListener;
+
+    public void setOnEditorClosedListener(Runnable listener) {
+        this.onEditorClosedListener = listener;
+    }
+
+    public PadLiveBlurHelper getLiveBlurHelper() {
+        return liveBlurHelper;
+    }
+
+    public void refreshLiveBlurPreferences() {
+        painter.refreshTheme(context);
+        if (liveBlurHelper != null) {
+            liveBlurHelper.refreshBlurPreferenceNow();
+        }
+        refreshLiveVisuals();
+    }
+
+    public void refreshLiveVisuals() {
+        for (PadControlView view : views.values()) {
+            view.invalidate();
+            if (view.knobLayer() != null) {
+                view.knobLayer().invalidate();
+            }
+        }
+        if (editor != null) {
+            editor.invalidate();
+        }
+    }
+
     public void show() {
         shown = true;
         place();
+        if (liveBlurHelper != null) liveBlurHelper.start();
         // What sits below the top row (the microphone button) follows the controls back, as when they hide.
         if (onLayoutChanged != null) onLayoutChanged.run();
     }
@@ -548,6 +582,7 @@ public final class ModernController {
         shown = false;
         releaseInput();
         place();
+        if (liveBlurHelper != null && editor == null) liveBlurHelper.stop();
     }
 
     /**
@@ -619,6 +654,7 @@ public final class ModernController {
         transientPresetId = null;
         previousTransientPresetId = null;
         if (editor != null) finishEditing(false);
+        if (liveBlurHelper != null) liveBlurHelper.stop();
         releaseInput();
         removeElements();
     }
@@ -815,6 +851,7 @@ public final class ModernController {
         place();
         frame.addView(editor, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
+        if (liveBlurHelper != null) liveBlurHelper.start();
     }
 
     /** Closes the editor, keeping its layout when {@code save} is true. */
@@ -853,7 +890,9 @@ public final class ModernController {
         overlay.sync(layout, shown, false, prefs.oscOpacity / 100f);
         applyAppearance();
         place();
+        if (liveBlurHelper != null && !shown) liveBlurHelper.stop();
         if (onLayoutChanged != null) onLayoutChanged.run();
+        if (onEditorClosedListener != null) onEditorClosedListener.run();
     }
 
     /**

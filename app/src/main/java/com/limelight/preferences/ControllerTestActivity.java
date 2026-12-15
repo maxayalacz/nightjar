@@ -848,11 +848,12 @@ public class ControllerTestActivity extends NightjarActivity implements UsbDrive
         public SticksView(Context context, AttributeSet attrs) {
             super(context, attrs);
             density = getResources().getDisplayMetrics().density;
+            com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
             outline.setStyle(Paint.Style.STROKE);
             outline.setStrokeWidth(2 * density);
-            outline.setColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOutline, 0xFF888888));
-            fill.setColor(MaterialColors.getColor(context, androidx.appcompat.R.attr.colorPrimary, 0xFFFFB300));
-            track.setColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorSurfaceVariant, 0xFF444444));
+            outline.setColor(palette.getCardRimColor());
+            fill.setColor(palette.accent);
+            track.setColor(com.limelight.ui.AppThemePalette.withAlphaInt(palette.secondaryText, 0x44));
         }
 
         void set(float lx, float ly, float rx, float ry, float lt, float rt) {

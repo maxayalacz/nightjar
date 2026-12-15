@@ -186,6 +186,28 @@ final class GameConnection {
             game.spinner = null;
         }
         Intent intent = game.getIntent();
+        if (game.portalOverlay != null && !com.limelight.ui.PortalBackgroundHelper.isRobolectric()) {
+            if (game.portalOverlay.isOverlayActive()) {
+                game.portalOverlay.updateStageMessage(detail);
+                return null;
+            }
+            String appName = intent != null ? intent.getStringExtra(Game.EXTRA_APP_NAME) : null;
+            String pcName = intent != null ? intent.getStringExtra(Game.EXTRA_PC_NAME) : null;
+            String title = (appName != null && !appName.isEmpty()) ? appName : pcName;
+            Runnable onCancel = () -> {
+                if (game.portalOverlay != null) {
+                    game.portalOverlay.cancelWithReopen();
+                }
+                game.finish();
+            };
+            if (intent != null && intent.getBooleanExtra(GameRecovery.EXTRA_PORTAL_RESUME_SONAR, false)) {
+                intent.removeExtra(GameRecovery.EXTRA_PORTAL_RESUME_SONAR);
+                game.portalOverlay.resumeInSonar(title, detail, onCancel);
+            } else {
+                game.portalOverlay.startConnecting(title, detail, onCancel, null);
+            }
+            return null;
+        }
         ConnectingScreen screen = ConnectingScreen.show(game, intent.getStringExtra(Game.EXTRA_APP_NAME),
                 intent.getStringExtra(Game.EXTRA_PC_NAME), game.getString(R.string.conn_establishing_title),
                 detail, game::finish);
@@ -201,7 +223,11 @@ final class GameConnection {
 
     void stageStarting(final String stage) {
         game.runOnUiThread(() -> {
-            if (game.spinner != null) game.spinner.setStage(game.getResources().getString(stageText(stage)));
+            String text = game.getResources().getString(stageText(stage));
+            if (game.portalOverlay != null && game.portalOverlay.isOverlayActive()) {
+                game.portalOverlay.updateStageMessage(text);
+            }
+            if (game.spinner != null) game.spinner.setStage(text);
         });
     }
 
@@ -501,6 +527,9 @@ final class GameConnection {
                 openPlaySettled = OpenPlay.settleAfter(game, game.bitrateHandler);
             }
             dropConnectingCover();
+            if (game.portalOverlay != null && game.portalOverlay.isOverlayActive()) {
+                game.portalOverlay.onConnectionStarted();
+            }
             game.connected = true;
             // Stays over the stream while the game starts on the PC, when the launch has a curtain.
             if (game.spinner != null) {

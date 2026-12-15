@@ -344,6 +344,7 @@ final class ControllerUsbRouter {
             buttonFlags = guideHoldButtons(context, buttonFlags);
             chordQuitFlags = chordButtonMask(context, buttonFlags);
             int buttons = context.buttonMap.mapButtonFlags(buttonFlags, handler.prefConfig.flipFaceButtons);
+            handler.syncMappedKeyboardKeys(context, context.buttonMap.mappedKeysForFlags(buttonFlags));
             ControllerHandler.RadialWheelHost wheel = handler.radialWheelHost;
             if (wheel != null && handler.inputEnabled && handler.padCapture == null) {
                 boolean startPressed = (buttons & ControllerPacket.PLAY_FLAG) != 0;

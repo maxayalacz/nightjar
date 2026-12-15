@@ -137,6 +137,7 @@ final class GamePcKeyboardInput {
         if (game.pcKeyboard == null) {
             game.pcKeyboard = new PcKeyboardOverlay(game, game.prefConfig.pcKeyboardLayout, game.prefConfig.pcKeyboardSize,
                     liveOpacity, owner::sendPcKeyboardKey, this::hidePcKeyboard);
+            game.pcKeyboard.setKeysOpacityPercent(game.prefConfig.pcKeyboardKeysOpacity);
             game.pcKeyboard.setHaptics(game.prefConfig.vibrateOsc);
             ViewCompat.setOnApplyWindowInsetsListener(game.pcKeyboard, (view, windowInsets) -> {
                 androidx.core.graphics.Insets safe = windowInsets.getInsets(

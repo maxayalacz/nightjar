@@ -65,6 +65,50 @@ final class GameRecovery {
     // connected for} as the trip began, which the resumed activity starts with.
     private static final String EXTRA_TRIP_BUDGET = "rubylight.tripBudget";
 
+    // Seamless Portal Sonar handoff across automatic reconnect attempts (no restart / no slide transition).
+    static final String EXTRA_PORTAL_RESUME_SONAR = "nightjar.portalResumeSonar";
+    static final String EXTRA_SESSION_WIDTH = "nightjar.sessionWidth";
+    static final String EXTRA_SESSION_HEIGHT = "nightjar.sessionHeight";
+
+    /** Reconnects the current stream at a new session-only virtual display resolution. */
+    void reconnectWithResolution(int width, int height) {
+        if (width <= 0 || height <= 0 || game.isFinishing() || game.isDestroyed()) return;
+        cancelAutomaticRecovery();
+        Intent next = createStreamHandoffIntent(LaunchSource.RECONNECT);
+        next.putExtra(EXTRA_SESSION_WIDTH, width);
+        next.putExtra(EXTRA_SESSION_HEIGHT, height);
+        next.putExtra(Game.EXTRA_MICROPHONE_MUTED, game.getIntent().getBooleanExtra(Game.EXTRA_MICROPHONE_MUTED, false));
+
+        String appName = game.getIntent() != null ? game.getIntent().getStringExtra(Game.EXTRA_APP_NAME) : null;
+        String pcName = game.getIntent() != null ? game.getIntent().getStringExtra(Game.EXTRA_PC_NAME) : null;
+        String title = (appName != null && !appName.isEmpty()) ? appName : pcName;
+        String stage = "Switching to " + width + "×" + height + "…";
+
+        game.displayedFailureDialog = true;
+        game.touchInput.setInputGrabState(false);
+        if (game.portalOverlay != null && !com.limelight.ui.PortalBackgroundHelper.isRobolectric()) {
+            game.portalOverlay.startReconnecting(title, stage, () -> {
+                cancelAutomaticRecovery();
+                game.finish();
+            });
+        }
+        game.streamConnection.stopConnection();
+        final Thread stopping = game.connectionStopThread;
+        final int gen = game.foregroundGeneration;
+        new Thread(() -> {
+            try {
+                if (stopping != null) stopping.join(10000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            game.runOnUiThread(() -> {
+                if (gen != game.foregroundGeneration || game.isFinishing() || game.isDestroyed()) return;
+                handOff(next);
+            });
+        }, "Resolution switch reconnect").start();
+    }
+
     void rememberMicrophoneMute() {
         if (game.conn != null && (game.connected || game.connecting)) {
             game.getIntent().putExtra(Game.EXTRA_MICROPHONE_MUTED, game.conn.isMicrophoneMutedForReconnect());
@@ -87,6 +131,7 @@ final class GameRecovery {
         again.removeExtra(Game.EXTRA_TRIP_RESUME_STARTED);
         // Only the press that asked for it joins: a recovery checks what it finds.
         again.removeExtra(EXTRA_JOIN_RUNNING);
+        again.removeExtra(EXTRA_PORTAL_RESUME_SONAR);
         putSessionBitrate(again, false);
         if (game.conn != null) {
             again.putExtra(EXTRA_RECOVERY_PACKET_SIZE, game.conn.resumePacketSize())
@@ -248,13 +293,32 @@ final class GameRecovery {
      * new stream rather than handing this one a new intent.
      */
     void handOff(Intent next) {
+        boolean portalActive = game.portalOverlay != null && game.portalOverlay.isOverlayActive();
+        if (portalActive) {
+            game.portalOverlay.captureHandoffFrame();
+            next.putExtra(EXTRA_PORTAL_RESUME_SONAR, true);
+            next.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        }
         boolean multiWindow = game.isInMultiWindowMode();
         boolean pictureInPicture = game.isInPictureInPictureMode();
         boolean inPlace = handsOffInPlace(game.isTaskRoot(), multiWindow, pictureInPicture);
         Intent start = handOffIntent(next, game.getComponentName(), inPlace);
-        if (inPlace) {
-            game.startActivity(start);
+        android.os.Bundle noAnimOpts = portalActive
+                ? android.app.ActivityOptions.makeCustomAnimation(game, 0, 0).toBundle()
+                : null;
+        if (inPlace || portalActive) {
+            if (noAnimOpts != null) {
+                game.startActivity(start, noAnimOpts);
+            } else {
+                game.startActivity(start);
+            }
+            if (portalActive) {
+                com.limelight.utils.UiHelper.disableActivityTransition(game, false);
+            }
             game.finishNow();
+            if (portalActive) {
+                com.limelight.utils.UiHelper.disableActivityTransition(game, true);
+            }
         } else {
             game.finishNow();
             game.startActivity(start);
@@ -665,13 +729,31 @@ final class GameRecovery {
         final String routeHost = game.getIntent().getStringExtra(Game.EXTRA_HOST);
         final int routePort = game.getIntent().getIntExtra(Game.EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT);
 
+        final String statusMessage = tripResume ?
+                game.getString(R.string.stream_reconnecting) :
+                game.getString(R.string.stream_recovery_attempt, game.recoveryAttempts, NightjarPolicyJni.RECOVERY_MAX_ATTEMPTS);
+
         game.displayedFailureDialog = true;
         game.touchInput.setInputGrabState(false);
+        boolean portalHandled = false;
+        if (game.portalOverlay != null && game.portalOverlay.isOverlayActive()) {
+            game.portalOverlay.updateStageMessage(statusMessage);
+            portalHandled = true;
+        } else if (game.connected && game.portalOverlay != null && !com.limelight.ui.PortalBackgroundHelper.isRobolectric()) {
+            String appName = game.getIntent() != null ? game.getIntent().getStringExtra(Game.EXTRA_APP_NAME) : null;
+            String pcName = game.getIntent() != null ? game.getIntent().getStringExtra(Game.EXTRA_PC_NAME) : null;
+            String title = (appName != null && !appName.isEmpty()) ? appName : pcName;
+            game.portalOverlay.startReconnecting(title, statusMessage, () -> {
+                cancelAutomaticRecovery();
+                game.finish();
+            });
+            portalHandled = true;
+        }
         game.streamConnection.stopConnection();
-        if (game.spinner != null) game.spinner.dismiss();
-        game.spinner = game.streamConnection.showConnecting(tripResume ?
-                game.getString(R.string.stream_reconnecting) :
-                game.getString(R.string.stream_recovery_attempt, game.recoveryAttempts, NightjarPolicyJni.RECOVERY_MAX_ATTEMPTS));
+        if (!portalHandled) {
+            if (game.spinner != null) game.spinner.dismiss();
+            game.spinner = game.streamConnection.showConnecting(statusMessage);
+        }
         retry.putExtra(Game.EXTRA_MICROPHONE_MUTED, game.getIntent().getBooleanExtra(Game.EXTRA_MICROPHONE_MUTED, false));
         pendingRecoveryIntent = retry;
         final int generation = game.foregroundGeneration;
@@ -757,6 +839,18 @@ final class GameRecovery {
     }
 
     void showReconnectDialog(int title, String message) {
+        if (game.portalOverlay != null && game.portalOverlay.isOverlayActive()) {
+            game.portalOverlay.reopenFromSonar(() -> {
+                if (!game.isFinishing() && !game.isDestroyed()) {
+                    showReconnectDialogNow(title, message);
+                }
+            });
+            return;
+        }
+        showReconnectDialogNow(title, message);
+    }
+
+    private void showReconnectDialogNow(int title, String message) {
         if (title != R.string.conn_error_title) {
             // A stream that was running and ended: its message speaks of Reconnect, and this is no failed start.
             game.menuActions.showTerminalDialog(new NavigationDialogBuilder(game).setTitle(title).setMessage(message)

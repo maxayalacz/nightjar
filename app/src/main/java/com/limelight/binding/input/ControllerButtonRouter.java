@@ -210,6 +210,10 @@ final class ControllerButtonRouter {
     }
 
     private boolean finishButtonUp(ControllerHandler.InputDeviceContext context, int keyCode, long eventTime, int scanCode) {
+        if (ControllerButtonMap.isKeyTarget(keyCode)) {
+            handler.sendMappedKeyboardKey(context, ControllerButtonMap.keyCodeOf(keyCode), false);
+            return true;
+        }
         NightjarInputJni.buttonUpStep(
                 context.inputMap, context.leftTrigger, context.rightTrigger,
                 context.hasPaddles, context.hatXAxisUsed, context.hatYAxisUsed,
@@ -347,6 +351,11 @@ final class ControllerButtonRouter {
 
         int physicalKey = event.getScanCode() != 0 ? event.getScanCode() : ~event.getKeyCode();
         if (!ControllerHandler.updateMappedButton(context.pressedButtons, physicalKey, keyCode, true)) {
+            return true;
+        }
+
+        if (ControllerButtonMap.isKeyTarget(keyCode)) {
+            handler.sendMappedKeyboardKey(context, ControllerButtonMap.keyCodeOf(keyCode), true);
             return true;
         }
 

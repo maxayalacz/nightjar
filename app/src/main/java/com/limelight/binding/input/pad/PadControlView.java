@@ -114,8 +114,17 @@ final class PadControlView extends View {
             if (owner.animator.restingAlpha() <= 0) return;
             // The control's box sits centred in this view.
             int width = owner.getWidth(), height = owner.getHeight();
-            owner.painter.drawStickKnob(canvas, owner.control, (getWidth() - width) / 2f, (getHeight() - height) / 2f,
-                    width, height, owner.state);
+            float left = (getWidth() - width) / 2f;
+            float top = (getHeight() - height) / 2f;
+            owner.painter.setCurrentView(this);
+            try {
+                if (owner.state.stickActive && !Float.isNaN(owner.state.centerX)) {
+                    owner.painter.drawStickBase(canvas, owner.control, left, top, width, height, owner.state);
+                }
+                owner.painter.drawStickKnob(canvas, owner.control, left, top, width, height, owner.state);
+            } finally {
+                owner.painter.setCurrentView(null);
+            }
         }
 
         @Override
@@ -440,7 +449,7 @@ final class PadControlView extends View {
     void clickHaptic() {
         if (!haptics) return;
         if (hapticStyle == null || hapticStyle.isDefault()) {
-            Haptics.perform(this, Haptics.Kind.CLICK);
+            Haptics.performOsc(this, true);
         } else {
             Haptics.performStyle(this, hapticStyle, Haptics.Kind.CLICK);
         }
@@ -451,10 +460,17 @@ final class PadControlView extends View {
         // Invisible controls: the player chose 0 %, so the frame holds nothing of this control.
         if (animator.restingAlpha() <= 0) return;
         state.now = AnimationUtils.currentAnimationTimeMillis();
-        if (knobLayer != null) {
-            painter.drawStickBase(canvas, control, 0, 0, getWidth(), getHeight(), state);
-        } else {
-            painter.draw(canvas, control, 0, 0, getWidth(), getHeight(), state);
+        painter.setCurrentView(this);
+        try {
+            if (knobLayer != null) {
+                if (!(state.stickActive && !Float.isNaN(state.centerX))) {
+                    painter.drawStickBase(canvas, control, 0, 0, getWidth(), getHeight(), state);
+                }
+            } else {
+                painter.draw(canvas, control, 0, 0, getWidth(), getHeight(), state);
+            }
+        } finally {
+            painter.setCurrentView(null);
         }
         // A touchpad's trail fades over the next frames, also once the finger lifts.
         if (state.trailShows(state.now)) postInvalidateOnAnimation();
@@ -794,7 +810,7 @@ final class PadControlView extends View {
     void feedback(int constant) {
         if (!haptics) return;
         if (hapticStyle == null || hapticStyle.isDefault()) {
-            performHapticFeedback(constant);
+            Haptics.performOsc(this, constant == HapticFeedbackConstants.LONG_PRESS);
         } else {
             Haptics.performStyle(this, hapticStyle, Haptics.Kind.CLICK);
         }

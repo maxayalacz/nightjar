@@ -257,6 +257,10 @@ final class PadPainter {
         stickGeometry(Math.min(width, height));
         float base = stickBase;
         float cx = left + width / 2, cy = top + height / 2;
+        if (state.stickActive && !Float.isNaN(state.centerX)) {
+            cx = left + state.centerX;
+            cy = top + state.centerY;
+        }
         boolean wasd = control == PadLayout.Control.WASD;
         float rim = skin.rimWidth, ring = base - rim / 2;
         float click = wasd ? 0 : state.press[0];
@@ -272,15 +276,6 @@ final class PadPainter {
             wasdKey(canvas, "S", cx, cy + reach, key, state.press[1]);
             wasdKey(canvas, "A", cx - reach, cy, key, state.press[2]);
             wasdKey(canvas, "D", cx + reach, cy, key, state.press[3]);
-        } else {
-            for (int pass = 0; pass < 2; pass++) {
-                Paint tick = skin.ink(pass, 2 * density, skin.rim);
-                for (int i = 0; i < 4; i++) {
-                    int dx = i == 0 ? 1 : i == 2 ? -1 : 0, dy = i == 1 ? 1 : i == 3 ? -1 : 0;
-                    canvas.drawLine(cx + dx * base * .78f, cy + dy * base * .78f,
-                            cx + dx * base * .90f, cy + dy * base * .90f, tick);
-                }
-            }
         }
         float magnitude = (float) Math.min(1, Math.hypot(state.stickX, state.stickY));
         if (magnitude > 0) {
@@ -289,7 +284,6 @@ final class PadPainter {
             rect.set(cx - ring, cy - ring, cx + ring, cy + ring);
             canvas.drawArc(rect, angle - sweep / 2, sweep, false,
                     skin.line(skin.pressedRim, rim + (1 + 2 * magnitude) * density));
-            // The arc stays visible around the thumb. Its short white centre mark points precisely.
             canvas.drawArc(rect, angle - 5, 10, false, skin.line(skin.label, rim + density));
         }
     }
@@ -342,55 +336,49 @@ final class PadPainter {
         skin.text(canvas, key, cx, cy, half * 1.22f);
     }
 
+    void setLiveBlurHelper(PadLiveBlurHelper helper) {
+        skin.setLiveBlurHelper(helper);
+    }
+
+    void setCurrentView(android.view.View view) {
+        skin.setCurrentView(view);
+    }
+
+    void refreshTheme(Context context) {
+        skin.refreshTheme(context);
+    }
+
     /**
-     * A stick's cap for the control in the box ({@code left}, {@code top}, {@code width}, {@code height}): a denser
-     * matte disc with a textured grip, tinted ruby while held and fully lit when clicked. Its
-     * centre travels to the base's rim at full tilt, so the canvas must reach {@link #knobOverhang} past the box on
-     * every side. Under it, where the thumb landed, a small ring marks the deadzone the thumb leaves before the stick
-     * answers; it comes into view as the cap moves away.
+     * Analog sticks use a minimal base circle + directional accent rim (no moving stick cap).
+     * WASD stick retains its cap.
      */
     void drawStickKnob(Canvas canvas, PadLayout.Control control, float left, float top, float width, float height, State state) {
         if (skin.hidden()) return;
+        if (control != PadLayout.Control.WASD) return;
         float size = Math.min(width, height);
         stickGeometry(size);
         float base = stickBase, knob = stickKnob;
-        // The base stays put; a floating stick's cap starts where the thumb landed.
         float cx = left + width / 2, cy = top + height / 2;
         float originX = cx, originY = cy;
         if (state.stickActive && !Float.isNaN(state.centerX)) {
             originX = left + state.centerX;
             originY = top + state.centerY;
         }
-        if (state.deadzone > 0) {
-            float dead = Math.max(3 * density, state.deadzone * StickMath.travel(size));
-            for (int pass = 0; pass < 2; pass++) {
-                canvas.drawCircle(originX, originY, dead, skin.ink(pass, density, PadSkin70.alpha(skin.label, .7f)));
-            }
-        }
         StickMath.knob(cx, cy, originX, originY, state.stickX, state.stickY, base, knobAt);
         float kx = knobAt[0], ky = knobAt[1];
-        boolean wasd = control == PadLayout.Control.WASD;
-        float click = wasd ? 0 : state.press[0];
-        float active = Math.max(click, state.stickActive ? CAP_HELD : 0);
+        float active = state.stickActive ? CAP_HELD : 0;
         int body = PadSkin70.blend(skin.cap, skin.pressedCap, active);
-        int rim = state.stickActive ? skin.pressedRim : PadSkin70.blend(skin.rim, skin.pressedRim, click);
-        float sunk = skin.sink(click);
-        skin.disc(canvas, kx, ky, knob, knob, body, rim, sunk);
-        float capR = knob - sunk;
-        if (!wasd && (state.flags & PadInput.buttonFlag(control)) != 0) {
-            skin.text(canvas, control == PadLayout.Control.LEFT_STICK ? "L3" : "R3", kx, ky, capR * .7f);
-        } else {
-            // Draw the thumb grip as a single batch. The same buffer serves both sticks.
-            float pitch = capR * .32f;
-            int n = 0;
-            for (int y = -1; y <= 1; y++) {
-                for (int x = -1; x <= 1; x++) {
-                    grip[n++] = kx + x * pitch;
-                    grip[n++] = ky + y * pitch;
-                }
+        int rim = state.stickActive ? skin.pressedRim : skin.rim;
+        skin.disc(canvas, kx, ky, knob, knob, body, rim, 0);
+        float pitch = knob * .32f;
+        int n = 0;
+        for (int y = -1; y <= 1; y++) {
+            for (int x = -1; x <= 1; x++) {
+                grip[n++] = kx + x * pitch;
+                grip[n++] = ky + y * pitch;
             }
-            canvas.drawPoints(grip, skin.line(state.stickActive ? skin.label : skin.rim, pitch * .38f));
         }
+        canvas.drawPoints(grip, skin.line(state.stickActive ? skin.label : skin.rim, pitch * .38f));
     }
 
     float stickBaseFor(float size) {
@@ -405,9 +393,10 @@ final class PadPainter {
         stickKnob = StickMath.knobRadius(size);
     }
 
-    /** How far past each edge of a stick of this box its cap, with its dark hairline, can draw. */
+    /** How far past each edge of a stick of this box its floating base or cap can draw without clipping. */
     float knobOverhang(float width, float height) {
-        return StickMath.overhang(Math.min(width, height), edgeStroke, skin.keyline + 1);
+        float size = Math.min(width, height);
+        return Math.max(StickMath.overhang(size, edgeStroke, skin.keyline + 1), size * 0.75f);
     }
 
     /** How far the finger travels for full deflection on a stick of this size; ModernController uses it as the stick radius. */

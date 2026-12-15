@@ -4,14 +4,12 @@ import android.content.Context;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.ColorMatrixColorFilter;
-import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RecordingCanvas;
 import android.graphics.Region;
 import android.graphics.RenderNode;
-import android.graphics.Shader;
 import android.os.Build;
 import android.util.AttributeSet;
 import android.view.ViewParent;
@@ -23,7 +21,7 @@ import com.limelight.R;
 
 /**
  * A piece of glass: back to front, shadow, the blurred backdrop or the baked ambient or an opaque fill, depending on
- * the tier, the fill, the sheen and the rim. Its children sit on top. Must be a descendant of a
+ * the tier, the fill, and the rim. Its children sit on top. Must be a descendant of a
  * {@link GlassHost}, but not within the host's first child; without a host it draws its fill.
  */
 public class GlassSurface extends FrameLayout {
@@ -42,15 +40,12 @@ public class GlassSurface extends FrameLayout {
     private int atY;
 
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint specularPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hairlinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint shadowPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint bakedPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Path shape = new Path();
     private final Path rimShape = new Path();
-    private final Path innerBevelShape = new Path();
 
     private Object glassNode;
     private boolean nodesStale = true;
@@ -70,7 +65,6 @@ public class GlassSurface extends FrameLayout {
         setClipChildren(false);
         setClipToPadding(false);
         rimPaint.setStyle(Paint.Style.STROKE);
-        specularPaint.setStyle(Paint.Style.STROKE);
         hairlinePaint.setStyle(Paint.Style.STROKE);
         setOutlineProvider(null);
     }
@@ -94,22 +88,17 @@ public class GlassSurface extends FrameLayout {
         return null;
     }
 
-    private final android.view.ViewTreeObserver.OnScrollChangedListener scrollListener = this::updateHostLocation;
-
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         host = findHost();
         if (host != null) host.register(this);
-        getViewTreeObserver().addOnScrollChangedListener(scrollListener);
         onTierChanged();
     }
 
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
-        android.view.ViewTreeObserver observer = getViewTreeObserver();
-        if (observer.isAlive()) observer.removeOnScrollChangedListener(scrollListener);
         if (host != null) host.unregister(this);
         host = null;
         glassNode = null;
@@ -139,10 +128,6 @@ public class GlassSurface extends FrameLayout {
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         super.onLayout(changed, left, top, right, bottom);
-        updateHostLocation();
-    }
-
-    private void updateHostLocation() {
         if (host == null) return;
         getLocationInWindow(at);
         host.getLocationInWindow(hostAt);
@@ -172,51 +157,31 @@ public class GlassSurface extends FrameLayout {
         float inset = spec.rimWidth / 2f;
         rimShape.reset();
         rimShape.addRoundRect(inset, inset, w - inset, h - inset, Math.max(0f, r - inset), Math.max(0f, r - inset), Path.Direction.CW);
-        float bevelInset = spec.rimWidth + Math.max(0.5f, getResources().getDisplayMetrics().density * 0.5f);
-        innerBevelShape.reset();
-        if (w > bevelInset * 2f && h > bevelInset * 2f) {
-            innerBevelShape.addRoundRect(bevelInset, bevelInset, w - bevelInset, h - bevelInset,
-                    Math.max(0f, r - bevelInset), Math.max(0f, r - bevelInset), Path.Direction.CW);
-        }
-        if (!spec.solid && !day && "chrome".equals(material)) {
-            fillPaint.setShader(new LinearGradient(0, 0, 0, h,
-                    new int[] {0xD4232838, 0xD8151924, 0xDE10131C}, new float[] {0f, 0.55f, 1f}, Shader.TileMode.CLAMP));
-        } else {
-            fillPaint.setShader(null);
-        }
-        if (spec.sheenEnd > 0f) {
-            int sheenColor = !spec.solid && !day ? 0x26FFFFFF : spec.sheenTop;
-            float sheenStop = !spec.solid && !day ? 0.34f : spec.sheenEnd;
-            sheenPaint.setShader(new LinearGradient(0, 0, 0, h, new int[] {sheenColor, sheenColor & 0xFFFFFF, sheenColor & 0xFFFFFF},
-                    new float[] {0f, sheenStop, 1f}, Shader.TileMode.CLAMP));
-        } else {
-            sheenPaint.setShader(null);
-        }
-        if (!spec.solid) {
-            int topSpec = day ? 0x66FFFFFF : 0x42FFFFFF;
-            specularPaint.setStrokeWidth(Math.max(1f, getResources().getDisplayMetrics().density));
-            specularPaint.setShader(new LinearGradient(0, 0, 0, Math.max(1f, h * 0.28f),
-                    new int[] {topSpec, 0x00FFFFFF}, new float[] {0f, 1f}, Shader.TileMode.CLAMP));
-        } else {
-            specularPaint.setShader(null);
-        }
-        // The rim is lit from above and slightly from the left, as CSS 168deg: mostly vertical.
-        double angle = Math.toRadians(168);
-        float dx = (float) Math.sin(angle);
-        float dy = (float) -Math.cos(angle);
-        float length = Math.abs(w * dx) + Math.abs(h * dy);
-        float cx = w / 2f;
-        float cy = h / 2f;
-        int rTop = !spec.solid && !day ? 0x52FFFFFF : spec.rimTop;
-        int rMid = !spec.solid && !day ? 0x1AFFFFFF : spec.rimMid;
-        int rBot = !spec.solid && !day ? 0x24FFFFFF : spec.rimBottom;
-        rimPaint.setShader(new LinearGradient(cx - dx * length / 2f, cy - dy * length / 2f, cx + dx * length / 2f, cy + dy * length / 2f,
-                new int[] {rTop, rMid, rMid, rBot}, new float[] {0f, 0.32f, 0.68f, 1f}, Shader.TileMode.CLAMP));
         nodesStale = true;
         invalidate();
     }
 
     private final Runnable invalidator = this::invalidate;
+
+    private final Paint portalBlurPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+    private final int[] screenLoc = new int[2];
+    private final android.graphics.Rect portalDst = new android.graphics.Rect();
+    private android.graphics.drawable.Drawable portalTickListener;
+
+    private void ensurePortalLiveListener() {
+        if (portalTickListener != null || PortalBackgroundHelper.isRobolectric()) return;
+        android.app.Activity act = PortalBackgroundHelper.activityOf(getContext());
+        PortalShaderView psv = PortalBackgroundHelper.getShaderView(act);
+        if (psv == null) return;
+        portalTickListener = new android.graphics.drawable.Drawable() {
+            @Override public void draw(Canvas canvas) { }
+            @Override public void setAlpha(int alpha) { }
+            @Override public void setColorFilter(android.graphics.ColorFilter cf) { }
+            @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+            @Override public void invalidateSelf() { GlassSurface.this.postInvalidateOnAnimation(); }
+        };
+        psv.registerFrostedDrawable(portalTickListener);
+    }
 
     @Override
     protected void onDraw(Canvas canvas) {
@@ -226,10 +191,13 @@ public class GlassSurface extends FrameLayout {
         if (isFocused() || focusShown) focusRing().drawHalo(canvas, 0, 0, getWidth(), getHeight(), cornerRadius());
         drawBack(canvas);
         canvas.drawPath(shape, fillPaint);
-        if (spec.sheenEnd > 0f) canvas.drawPath(shape, sheenPaint);
-        if (specularPaint.getShader() != null) canvas.drawPath(innerBevelShape, specularPaint);
-        canvas.drawPath(rimShape, rimPaint);
-        if (spec.hairline != 0) canvas.drawPath(shape, hairlinePaint);
+        // Flat uniform One UI card outline (no specular sheen or lens highlight)
+        if (spec.rimWidth > 0f) {
+            rimPaint.setShader(null);
+            rimPaint.setColor(AppThemePalette.getCurrent(getContext()).getCardRimColor());
+            rimPaint.setStrokeWidth(spec.rimWidth);
+            canvas.drawPath(rimShape, rimPaint);
+        }
     }
 
     @Override
@@ -285,16 +253,47 @@ public class GlassSurface extends FrameLayout {
     }
 
     private void drawBack(Canvas canvas) {
-        if (host == null || tier == GlassTier.SOLID) return;
+        if (tier == GlassTier.SOLID) return;
+        // Primary path on API 31+: use GlassHost's full-content RenderNode blur so scrolling app/PC/settings
+        // cards AND the animated starfield behind floating pills all appear live in the blur.
+        if (host != null && host.isLive()
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && canvas.isHardwareAccelerated()) {
+            drawLive(canvas);
+            return;
+        }
+        // Fallback path (API < 31 or BAKED tier): sample PortalShaderView's live blurred starfield bitmap.
+        if (AppThemePalette.isLiveBlurEffective(getContext()) && !PortalBackgroundHelper.isRobolectric()) {
+            android.app.Activity act = PortalBackgroundHelper.activityOf(getContext());
+            PortalShaderView psv = PortalBackgroundHelper.getShaderView(act);
+            if (psv != null) {
+                ensurePortalLiveListener();
+                android.graphics.Bitmap bmp = psv.getBlurredBitmap();
+                if (bmp != null && !bmp.isRecycled()) {
+                    getLocationOnScreen(screenLoc);
+                    int screenW = getResources().getDisplayMetrics().widthPixels;
+                    int screenH = getResources().getDisplayMetrics().heightPixels;
+                    if (screenW > 0 && screenH > 0) {
+                        int satPct = com.limelight.preferences.PreferenceConfiguration
+                                .readPreferences(getContext()).blurSaturationPercent;
+                        android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
+                        cm.setSaturation(Math.max(0f, Math.min(3f, satPct / 100f)));
+                        portalBlurPaint.setColorFilter(new ColorMatrixColorFilter(cm));
+                        canvas.save();
+                        canvas.clipPath(shape);
+                        portalDst.set(-screenLoc[0], -screenLoc[1], screenW - screenLoc[0], screenH - screenLoc[1]);
+                        canvas.drawBitmap(bmp, null, portalDst, portalBlurPaint);
+                        canvas.restore();
+                        return;
+                    }
+                }
+            }
+        }
+        if (host == null) return;
         if (tier == GlassTier.BAKED) {
             canvas.save();
             canvas.clipPath(shape);
             host.drawBaked(canvas, atX, atY, getWidth(), getHeight(), bakedPaint);
             canvas.restore();
-            return;
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && canvas.isHardwareAccelerated()) {
-            drawLive(canvas);
         }
     }
 
@@ -302,12 +301,10 @@ public class GlassSurface extends FrameLayout {
     private void drawLive(Canvas canvas) {
         RenderNode blur = host.blurNode(spec);
         if (blur == null) {
-            // The very first frame: fill only. The next one has the blur.
             post(invalidator);
             return;
         }
-        boolean missingDisplayList = glassNode == null || !((RenderNode) glassNode).hasDisplayList();
-        if (nodesStale || missingDisplayList) {
+        if (nodesStale || glassNode == null) {
             recordGlass(blur);
             nodesStale = false;
         }

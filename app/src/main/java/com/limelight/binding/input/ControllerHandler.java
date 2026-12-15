@@ -875,9 +875,61 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     static int quitComboMask(String combo) { return NightjarInputJni.quitComboMask(combo); }
     static int quitButton(int keyCode) { return NightjarInputJni.quitButtonFlag(keyCode); }
 
+    void sendMappedKeyboardKey(GenericControllerContext context, int androidKeyCode, boolean down) {
+        short translated = KeyboardTranslator.translateKeyCode(androidKeyCode);
+        if (translated == 0) return;
+        if (down) {
+            if (!context.heldMappedKeys.add(androidKeyCode)) return;
+            if (conn.canSendInput()) {
+                conn.sendKeyboardInput(translated, com.limelight.nvstream.input.KeyboardPacket.KEY_DOWN, (byte) 0, (byte) 0);
+            }
+        } else {
+            if (!context.heldMappedKeys.remove(androidKeyCode)) return;
+            if (conn.canSendInput()) {
+                conn.sendKeyboardInput(translated, com.limelight.nvstream.input.KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+            }
+        }
+    }
+
+    void syncMappedKeyboardKeys(GenericControllerContext context, java.util.Set<Integer> activeKeys) {
+        if (!context.heldMappedKeys.isEmpty()) {
+            java.util.Iterator<Integer> it = context.heldMappedKeys.iterator();
+            while (it.hasNext()) {
+                int key = it.next();
+                if (!activeKeys.contains(key)) {
+                    it.remove();
+                    short translated = KeyboardTranslator.translateKeyCode(key);
+                    if (translated != 0 && conn.canSendInput()) {
+                        conn.sendKeyboardInput(translated, com.limelight.nvstream.input.KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+                    }
+                }
+            }
+        }
+        for (int key : activeKeys) {
+            if (context.heldMappedKeys.add(key)) {
+                short translated = KeyboardTranslator.translateKeyCode(key);
+                if (translated != 0 && conn.canSendInput()) {
+                    conn.sendKeyboardInput(translated, com.limelight.nvstream.input.KeyboardPacket.KEY_DOWN, (byte) 0, (byte) 0);
+                }
+            }
+        }
+    }
+
+    void releaseMappedKeyboardKeys(GenericControllerContext context) {
+        if (context.heldMappedKeys.isEmpty()) return;
+        for (int key : new java.util.ArrayList<>(context.heldMappedKeys)) {
+            short translated = KeyboardTranslator.translateKeyCode(key);
+            if (translated != 0 && conn.canSendInput()) {
+                conn.sendKeyboardInput(translated, com.limelight.nvstream.input.KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+            }
+        }
+        context.heldMappedKeys.clear();
+    }
+
     class GenericControllerContext {
         public int id, vendorId, productId;
         public boolean external, reservedControllerNumber;
+        final java.util.Set<Integer> heldMappedKeys = new java.util.HashSet<>();
         public float leftStickDeadzoneRadius, rightStickDeadzoneRadius, stickOuterDeadzone, triggerDeadzone;
         public volatile boolean assignedControllerNumber;
         public volatile short controllerNumber;

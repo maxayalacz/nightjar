@@ -484,6 +484,21 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/pc_widget_info" />
         </receiver>
+        <activity
+            android:name=".ui.ThemeStudioActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:enableOnBackInvokedCallback="false"
+            android:theme="@style/AppTheme"
+            android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|orientation|screenSize|smallestScreenSize|layoutDirection" />
+        <activity
+            android:name=".NightjarOscEditorActivity"
+            android:exported="false"
+            android:resizeableActivity="true"
+            android:enableOnBackInvokedCallback="false"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/AppTheme"
+            android:configChanges="mcc|mnc|touchscreen|keyboard|keyboardHidden|navigation|screenLayout|orientation|screenSize|smallestScreenSize|layoutDirection" />
     </application>
 
 </manifest>

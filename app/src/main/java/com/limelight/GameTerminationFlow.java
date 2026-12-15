@@ -271,6 +271,10 @@ final class GameTerminationFlow {
         game.touchInput.setInputGrabState(false);
 
         if (!game.displayedFailureDialog) {
+            if (movedTo == null && errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) {
+                game.finishWithPortalDisconnect(conn::stopConnection);
+                return;
+            }
             game.displayedFailureDialog = true;
             conn.stopConnection();
             if (movedTo != null) {

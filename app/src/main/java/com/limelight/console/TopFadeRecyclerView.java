@@ -33,6 +33,11 @@ public class TopFadeRecyclerView extends RecyclerView {
     }
 
     @Override
+    protected float getTopFadingEdgeStrength() {
+        return 0f;
+    }
+
+    @Override
     protected float getBottomFadingEdgeStrength() {
         return 0f;
     }

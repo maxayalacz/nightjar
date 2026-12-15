@@ -82,8 +82,8 @@ final class PadEditorSurface extends View {
         grid.setStrokeCap(Paint.Cap.ROUND);
         grid.setStrokeWidth(Math.max(1, 2 * density));
         grid.setAlpha(highContrast ? 128 : 64);
-        int guideColor = ContextCompat.getColor(context,
-                highContrast ? R.color.nj_hc_color_moon : R.color.nj_pad_studio_guide_color);
+        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
+        int guideColor = highContrast ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.accent;
         float guideWidth = resources.getDimension(R.dimen.nj_pad_studio_guide_width);
         touchFill.setColor(ColorUtils.setAlphaComponent(guideColor, highContrast ? 48 : 30));
         touchEdge.setColor(guideColor);
@@ -98,11 +98,9 @@ final class PadEditorSurface extends View {
         // Every control's touch box, faintly; the picked one's in the studio's accent over a dark hairline.
         faint.setStyle(Paint.Style.STROKE);
         faint.setStrokeWidth(Math.max(1, (highContrast ? 1.5f : 1f) * density));
-        faint.setColor(ContextCompat.getColor(context,
-                highContrast ? R.color.nj_hc_color_rim : R.color.nj_pad_studio_inspector_rim));
+        faint.setColor(highContrast ? ContextCompat.getColor(context, R.color.nj_hc_color_rim) : palette.getCardRimColor());
         picked.setStyle(Paint.Style.STROKE);
-        picked.setColor(ContextCompat.getColor(context,
-                highContrast ? R.color.nj_hc_color_moon : R.color.nj_pad_studio_selected_rim));
+        picked.setColor(highContrast ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.highlight);
         under.setStyle(Paint.Style.STROKE);
         under.setColor(ContextCompat.getColor(context, R.color.nj_pad_skin_shadow));
         // The sticks show the deadzone they play with.

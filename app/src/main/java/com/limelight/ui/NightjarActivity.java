@@ -59,12 +59,71 @@ public abstract class NightjarActivity extends AppCompatActivity {
         if (AppTheme.affectsAppearance(key)) refreshAppearance();
     };
 
+    private boolean finishingWithDepth = false;
+    private boolean pendingFinishAfterStart = false;
+    private boolean depthStartInFlight = false;
+    private boolean recreatedFromState = false;
+
+    public boolean isRecreatedFromState() {
+        return recreatedFromState;
+    }
+
     @Override
     protected void onCreate(Bundle state) {
+        recreatedFromState = (state != null);
         appearance = AppTheme.appearance(this);
         AppTheme.apply(this);
+        com.limelight.utils.UiHelper.disableAllActivityTransitions(this);
         super.onCreate(state);
         form = GlassForm.of(this);
+    }
+
+    @Override
+    public void startActivity(android.content.Intent intent, android.os.Bundle options) {
+        if (!PortalBackgroundHelper.isRobolectric() && intent != null && !isFinishing() && !isDestroyed()) {
+            android.content.ComponentName comp = intent.getComponent();
+            boolean isInternal = comp != null && getPackageName().equals(comp.getPackageName());
+            boolean isGame = comp != null && (comp.getClassName().endsWith(".Game")
+                    || comp.getClassName().endsWith(".GameSecondary"));
+            if (isInternal && !isGame) {
+                depthStartInFlight = true;
+                pendingFinishAfterStart = false;
+                PortalBackgroundHelper.startMenuActivityWithDepth(this, intent, () -> {
+                    depthStartInFlight = false;
+                    super.startActivity(intent, options);
+                    if (pendingFinishAfterStart) {
+                        pendingFinishAfterStart = false;
+                        finishingWithDepth = true;
+                        super.finish();
+                        com.limelight.utils.UiHelper.disableActivityTransition(NightjarActivity.this, true);
+                    }
+                });
+                return;
+            }
+            if (isGame) {
+                PortalBackgroundHelper.captureHandoff(this);
+                PortalBackgroundHelper.markReturningFromStream();
+                super.startActivity(intent, options);
+                com.limelight.utils.UiHelper.disableActivityTransition(this, false);
+                return;
+            }
+        }
+        super.startActivity(intent, options);
+    }
+
+    @Override
+    public void finish() {
+        if (depthStartInFlight) {
+            pendingFinishAfterStart = true;
+            return;
+        }
+        if (!PortalBackgroundHelper.isRobolectric() && !finishingWithDepth
+                && !recreatingForTheme && !recreatingForForm && !isDestroyed()) {
+            finishingWithDepth = true;
+            PortalBackgroundHelper.finishMenuWithDepth(this, super::finish);
+            return;
+        }
+        super.finish();
     }
 
     /** The form this screen was laid out for. */
@@ -78,6 +137,9 @@ public abstract class NightjarActivity extends AppCompatActivity {
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         followForm();
+        if (!recreatingForForm && !recreatingForTheme && !isFinishing() && !isDestroyed()) {
+            PortalBackgroundHelper.onConfigurationChanged(this);
+        }
     }
 
     /**
@@ -139,6 +201,7 @@ public abstract class NightjarActivity extends AppCompatActivity {
         followForm();
         hideBarsOnForcedTelevision();
         if (!(this instanceof PairLinkActivity)) LinkGate.showWaiting(this);
+        PortalBackgroundHelper.onResume(this);
     }
 
     /**
@@ -152,6 +215,7 @@ public abstract class NightjarActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        PortalBackgroundHelper.onPause(this);
         dpadEchoes.reset();
         resetTriggers();
         super.onPause();
@@ -210,9 +274,16 @@ public abstract class NightjarActivity extends AppCompatActivity {
         triggerAxis[1] = HELD_AXIS_LATCH[1];
     }
 
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent ev) {
+        PortalShaderView.markUserInteraction();
+        return super.dispatchTouchEvent(ev);
+    }
+
     /** A pad that reports its D-pad as keys and as a hat must not move the focus twice. */
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        PortalShaderView.markUserInteraction();
         return dpadEchoes.drop(event) || shoulderStep(event) || super.dispatchKeyEvent(event);
     }
 

@@ -679,6 +679,9 @@ final class GameKeyboardInput {
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
         }
+        if (game.prefConfig.ignoreSynthEvents && event.getDeviceId() <= 0) {
+            return false;
+        }
 
         // Handle mouse-synthesized Back/Forward events and composite mouse HID consumer keys.
         if (handleMouseNavigationKey(event, true)) {
@@ -775,6 +778,9 @@ final class GameKeyboardInput {
         if (handleStylusButtonKey(event, false)) return true;
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
+            return false;
+        }
+        if (game.prefConfig.ignoreSynthEvents && event.getDeviceId() <= 0) {
             return false;
         }
 

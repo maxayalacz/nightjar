@@ -80,16 +80,17 @@ public final class DesktopTrackpad extends View {
 
     private void resolveThemeColors() {
         Context ctx = getContext();
+        AppThemePalette palette = AppThemePalette.getCurrent(ctx);
         highContrast = AppTheme.isHighContrast(ctx);
         Context themed = highContrast ? StreamGlass.themed(ctx) : null;
         fillColor = highContrast ? MaterialColors.getColor(themed, R.attr.glassControlFill, 0)
-                : androidx.core.content.ContextCompat.getColor(ctx, R.color.nj_tint_group_fill);
-        activeRimColor = androidx.core.content.ContextCompat.getColor(ctx, R.color.nj_color_moon);
-        highContrastRimColor = highContrast ? MaterialColors.getColor(themed, R.attr.glassControlRim, 0) : 0;
-        rimTopColor = androidx.core.content.ContextCompat.getColor(ctx, R.color.nj_tint_group_rim_top);
-        rimMidColor = androidx.core.content.ContextCompat.getColor(ctx, R.color.nj_tint_group_rim_mid);
-        rimBottomColor = androidx.core.content.ContextCompat.getColor(ctx, R.color.nj_tint_group_rim_bottom);
-        hintColor = androidx.core.content.ContextCompat.getColor(ctx, R.color.nj_color_label_secondary);
+                : palette.getFrostedCardTint(0x52121826);
+        activeRimColor = palette.accent;
+        highContrastRimColor = highContrast ? MaterialColors.getColor(themed, R.attr.glassControlRim, 0) : palette.getCardRimColor();
+        rimTopColor = palette.getCardRimColor();
+        rimMidColor = palette.getCardRimColor();
+        rimBottomColor = palette.getCardRimColor();
+        hintColor = palette.getSecondaryTextColor();
         rim = null;
     }
 
@@ -116,7 +117,6 @@ public final class DesktopTrackpad extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
-        // A well in the stream's glass: the group tint and its lit rim; touched, the moon's ring.
         float corner = 14 * density;
         paint.setStyle(Paint.Style.FILL);
         paint.setShader(null);
@@ -124,17 +124,7 @@ public final class DesktopTrackpad extends View {
         canvas.drawRoundRect(bounds, corner, corner, paint);
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(active ? 2 * density : density);
-        if (active || highContrast) {
-            paint.setColor(active ? activeRimColor : highContrastRimColor);
-        } else {
-            if (rim == null || rimHeight != getHeight()) {
-                rimHeight = getHeight();
-                rim = new android.graphics.LinearGradient(0, 0, 0, rimHeight,
-                        new int[] {rimTopColor, rimMidColor, rimBottomColor},
-                        new float[] {0f, 0.45f, 1f}, android.graphics.Shader.TileMode.CLAMP);
-            }
-            paint.setShader(rim);
-        }
+        paint.setColor(active ? activeRimColor : highContrastRimColor);
         canvas.drawRoundRect(bounds, corner, corner, paint);
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);

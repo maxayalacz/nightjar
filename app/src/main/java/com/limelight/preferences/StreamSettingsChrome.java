@@ -204,10 +204,28 @@ final class StreamSettingsChrome {
                 chips.addView(chip);
             }
         }
+        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(activity);
+        com.limelight.ui.PortalShaderView psv = com.limelight.ui.PortalBackgroundHelper.getShaderView(activity);
+        int onAccent = androidx.core.graphics.ColorUtils.calculateLuminance(palette.accent) > 0.45
+                ? 0xFF0B0E14 : 0xFFFFFFFF;
         for (int i = 0; i < chips.getChildCount(); i++) {
             View chip = chips.getChildAt(i);
             boolean selected = chip.getTag().equals(activity.section);
             chip.setSelected(selected);
+            if (chip instanceof TextView) {
+                TextView tv = (TextView) chip;
+                if (selected) {
+                    android.graphics.drawable.GradientDrawable selBg = new android.graphics.drawable.GradientDrawable();
+                    selBg.setColor(palette.accent);
+                    selBg.setCornerRadius(com.limelight.utils.UiHelper.dpToPx(activity, 20f));
+                    tv.setBackground(selBg);
+                    tv.setTextColor(onAccent);
+                } else {
+                    com.limelight.ui.OneUiThemeApplier.applyFrostedCard(
+                            tv, psv, com.limelight.ui.FlowingAuroraView.CornerMode.ALL, 20f);
+                    tv.setTextColor(palette.getSecondaryTextColor());
+                }
+            }
             ViewCompat.setStateDescription(chip, selected ? activity.getString(R.string.shell_current_page) : null);
             if (selected) chip.post(() -> chip.requestRectangleOnScreen(new android.graphics.Rect(0, 0, chip.getWidth(), chip.getHeight()), true));
         }

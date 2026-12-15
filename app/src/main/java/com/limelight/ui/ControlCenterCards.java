@@ -102,17 +102,17 @@ final class ControlCenterCards {
             rimWidth = highContrast ? 2 * density : Math.max(1f, density);
             ringWidth = res.getDimension(highContrast ? R.dimen.nj_hc_focus_ring_width
                     : television(context) ? R.dimen.nj_focus_ring_width_tv : R.dimen.nj_focus_ring_width);
-            int moon = ContextCompat.getColor(context, highContrast ? R.color.nj_hc_color_moon : R.color.nj_color_moon);
+            AppThemePalette palette = AppThemePalette.getCurrent(context);
+            int moon = highContrast ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.accent;
             lift = ContextCompat.getColor(context, R.color.nj_focus_fill_lift);
             if (kind == Kind.PRIMARY) {
                 fillRest = fillOn = moon;
                 rimRest = rimOn = 0;
-                // The amber ring would vanish on the amber capsule.
-                ringColor = MaterialColors.getColor(StreamGlass.themed(context), R.attr.glassRingOnMoon, 0xFFFFFFFF);
+                ringColor = 0xFFFFFFFF;
             } else if (kind == Kind.TAB) {
                 fillRest = fillOn = rimRest = 0;
-                rimOn = ContextCompat.getColor(context, R.color.nj_color_on_selected);
-                ringColor = ContextCompat.getColor(context, R.color.nj_focus_ring_color);
+                rimOn = palette.highlight;
+                ringColor = palette.highlight;
             } else if (highContrast) {
                 fillRest = 0;
                 fillOn = (moon & 0x00FFFFFF) | 0x40000000;
@@ -120,11 +120,11 @@ final class ControlCenterCards {
                 rimOn = moon;
                 ringColor = ContextCompat.getColor(context, R.color.nj_focus_ring_color);
             } else {
-                fillRest = kind == Kind.RAIL ? 0 : ContextCompat.getColor(context, R.color.nj_surface_control_center_card_fill);
-                fillOn = ContextCompat.getColor(context, R.color.nj_surface_control_center_card_fill_on);
-                rimRest = kind == Kind.RAIL ? 0 : ContextCompat.getColor(context, R.color.nj_surface_control_center_card_rim);
-                rimOn = ContextCompat.getColor(context, R.color.nj_surface_control_center_card_rim_on);
-                ringColor = ContextCompat.getColor(context, R.color.nj_focus_ring_color);
+                fillRest = kind == Kind.RAIL ? 0 : palette.getFrostedCardTint(0x52121826);
+                fillOn = AppThemePalette.withAlphaInt(palette.accent, 0x48);
+                rimRest = kind == Kind.RAIL ? 0 : palette.getCardRimColor();
+                rimOn = palette.highlight;
+                ringColor = palette.highlight;
             }
         }
 

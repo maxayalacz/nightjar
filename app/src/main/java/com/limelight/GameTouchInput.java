@@ -400,22 +400,28 @@ final class GameTouchInput {
     }
 
     void setOnscreenControlsEnabled(boolean enabled) {
+        setOnscreenControlsEnabled(enabled, true);
+    }
+
+    void setOnscreenControlsEnabled(boolean enabled, boolean persist) {
         if (!game.conn.canSendInput()) {
             return;
         }
         game.prefConfig.onscreenController = enabled;
         if (enabled) {
             game.showOnscreenController();
-        } else {
-            if (game.modernController != null) {
-                game.modernController.finishEditing(false);
-                game.modernController.hide();
+            if (game.controllerHandler != null) {
+                game.controllerHandler.notifyOnscreenControllerShown();
             }
+        } else {
+            game.hideOnscreenControllers();
         }
         // The microphone button's default place follows the on-screen controller's top row.
         if (game.micButton != null) game.micButton.place();
         if (game.menuButton != null) game.menuButton.place();
-        DualScreen.saveSettings(game, editor -> editor.putBoolean("checkbox_show_onscreen_controls", enabled));
+        if (persist) {
+            DualScreen.saveSettings(game, editor -> editor.putBoolean("checkbox_show_onscreen_controls", enabled));
+        }
         // Hiding controls changes no layout by itself; ask for one so the overlay can move back.
         game.performanceOverlayScroll.requestLayout();
     }
@@ -605,6 +611,10 @@ final class GameTouchInput {
                                               float coordScale, float coordOffsetX, float coordOffsetY) {
         // Pass through mouse/touch/joystick input if we're not grabbing
         if (!game.grabbedInput || game.prefConfig == null) {
+            return false;
+        }
+
+        if (game.prefConfig.ignoreSynthEvents && event.getDeviceId() <= 0) {
             return false;
         }
 

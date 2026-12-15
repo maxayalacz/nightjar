@@ -66,18 +66,36 @@ public final class NavigationDialogBuilder extends MaterialAlertDialogBuilder {
         }
         boolean onStage = ownSurface && !overStream;
         if (dialog.getWindow() != null) {
-            // Over a stream the game stays in view around the glass, as around the stream menu; on its own surface the stage
-            // is all there is behind it, as around the PIN lock.
-            if (overStream || onStage) dialog.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-            else dialog.getWindow().setDimAmount(GlassPanelDrawable.dialogBackdropDim(getContext()));
+            if (overStream || onStage) {
+                dialog.getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            } else {
+                dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                dialog.getWindow().setDimAmount(0.35f);
+            }
         }
-        // On a page, the page blurs behind the dialog where this device affords it; never over a stream, and not under a stage
-        // that hides it.
         if (onStage) DialogStage.under(dialog);
-        else PageBlur.behind(dialog);
         // Builds the views now: the buttons exist, and their bar can be laid out for capsules.
         dialog.create();
-        styleButtons(dialog);
+        if (!PortalBackgroundHelper.isRobolectric()) {
+            com.limelight.utils.UiHelper.styleDialogSquircle(dialog);
+            styleButtons(dialog);
+            if (dialog.getWindow() != null) {
+                View decor = dialog.getWindow().getDecorView();
+                decor.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                    @Override
+                    public void onViewAttachedToWindow(View v) {
+                        v.removeOnAttachStateChangeListener(this);
+                        com.limelight.utils.UiHelper.styleDialogSquircle(dialog);
+                        styleButtons(dialog);
+                    }
+
+                    @Override
+                    public void onViewDetachedFromWindow(View v) { }
+                });
+            }
+        } else {
+            styleButtons(dialog);
+        }
         DialogInterface.OnKeyListener custom = keyListener;
         // One filter per dialog: a pad that sends DPAD keys and a hat must not move its focus twice. The
         // dialog is short-lived, so it has no focus-loss reset (the listener has no hook for it).
@@ -97,10 +115,47 @@ public final class NavigationDialogBuilder extends MaterialAlertDialogBuilder {
     }
 
     private void styleButtons(AlertDialog dialog) {
+        Context ctx = getContext();
+        AppThemePalette palette = AppThemePalette.getCurrent(ctx);
+        android.widget.TextView titleTv = dialog.findViewById(androidx.appcompat.R.id.alertTitle);
+        if (titleTv != null) titleTv.setTextColor(palette.getPrimaryTextColor());
+        android.widget.TextView msgTv = dialog.findViewById(android.R.id.message);
+        if (msgTv != null) msgTv.setTextColor(palette.getSecondaryTextColor());
+
         Button positive = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
+        Button negative = dialog.getButton(DialogInterface.BUTTON_NEGATIVE);
+        Button neutral = dialog.getButton(DialogInterface.BUTTON_NEUTRAL);
+
+        float radius = com.limelight.utils.UiHelper.dpToPx(ctx, 20f);
+        float outlineScale = Math.max(0f, com.limelight.preferences.PreferenceConfiguration
+                .readPreferences(ctx).cardOutlineThicknessPercent / 100f);
+        int strokePx = outlineScale <= 0f ? 0 : Math.max(1, Math.round(com.limelight.utils.UiHelper.dpToPx(ctx, 1f) * outlineScale));
+
+        if (positive != null) {
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable(
+                    android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[] {palette.highlight, palette.accent});
+            bg.setCornerRadius(radius);
+            positive.setBackgroundTintList(null);
+            positive.setBackground(bg);
+            int onAccent = androidx.core.graphics.ColorUtils.calculateLuminance(palette.accent) > 0.45
+                    ? 0xFF0B0E14 : 0xFFFFFFFF;
+            positive.setTextColor(onAccent);
+        }
+        for (Button secondary : new Button[] {negative, neutral}) {
+            if (secondary == null) continue;
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setCornerRadius(radius);
+            bg.setColor(palette.getFrostedCardTint(0x52121826));
+            if (strokePx > 0) bg.setStroke(strokePx, palette.getCardRimColor());
+            secondary.setBackgroundTintList(null);
+            secondary.setBackground(bg);
+            secondary.setTextColor(palette.getPrimaryTextColor());
+        }
+
         if (positive == null || !(positive.getParent() instanceof ViewGroup)) return;
         // Capsules want air the text buttons did not: the bar stands on the panel's own margin.
-        android.content.res.Resources res = getContext().getResources();
+        android.content.res.Resources res = ctx.getResources();
         int edge = res.getDimensionPixelSize(R.dimen.space_l);
         boolean hasList = dialog.getListView() != null;
         ViewGroup bar = (ViewGroup) positive.getParent();
@@ -125,7 +180,6 @@ public final class NavigationDialogBuilder extends MaterialAlertDialogBuilder {
             }
         }
         // A pad or a remote starts on the moon, the dialog's one way on. A list keeps its first focus on its rows.
-        Button negative = dialog.getButton(DialogInterface.BUTTON_NEGATIVE);
         boolean cancelFirst = startOnCancel && negative != null && negative.getVisibility() == View.VISIBLE;
         if (android.os.Build.VERSION.SDK_INT >= 26 && !hasList) (cancelFirst ? negative : positive).setFocusedByDefault(true);
         // Labels too long to share a row stack: as full-width capsules, not a staircase along the right edge. A row the

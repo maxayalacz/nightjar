@@ -288,11 +288,33 @@ public final class ActionSheet extends BottomSheetDialog {
         return pageBlur;
     }
 
+    private GlassPanelDrawable sheetGlass;
+    private android.view.View blurTarget;
+    private final android.view.ViewTreeObserver.OnPreDrawListener blurTracker = () -> {
+        placeBlur();
+        return true;
+    };
+
+    private void attachBlurTarget(android.view.View target) {
+        if (target == null) return;
+        if (sheetGlass != null) sheetGlass.setHostView(target);
+        if (blurTarget == target) return;
+        if (blurTarget != null && blurTarget.getViewTreeObserver().isAlive()) {
+            blurTarget.getViewTreeObserver().removeOnPreDrawListener(blurTracker);
+        }
+        blurTarget = target;
+        target.getViewTreeObserver().addOnPreDrawListener(blurTracker);
+    }
+
     private void placeBlur() {
+        if (sheetGlass != null) {
+            sheetGlass.invalidateSelf();
+        }
         if (blur == null) return;
         int[] at = new int[2];
-        body.getLocationOnScreen(at);
-        blur.cover(at[0], at[1], body.getWidth(), body.getHeight());
+        android.view.View target = blurTarget != null ? blurTarget : body;
+        target.getLocationOnScreen(at);
+        blur.cover(at[0], at[1], target.getWidth(), target.getHeight());
     }
 
     /** The sheet's title, for a page shown in place of the first one. */
@@ -619,11 +641,14 @@ public final class ActionSheet extends BottomSheetDialog {
             floatOnTelevision(sheet);
         } else if (sheet != null) {
             GlassPanelDrawable glass = GlassPanelDrawable.sheet(getContext());
+            sheetGlass = glass;
+            glass.setOverCrossWindowBlur(blur != null);
             sheet.setBackground(glass);
             // Material installs its surface during the first layout, replacing any other.
             sheet.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
                 if (view.getBackground() != glass) view.setBackground(glass);
             });
+            attachBlurTarget(sheet);
         }
         if (getWindow() != null) getWindow().setDimAmount(GlassPanelDrawable.backdropDim(getContext()));
         if (!content.isInTouchMode() && firstAction != null) firstAction.requestFocus();
@@ -648,8 +673,12 @@ public final class ActionSheet extends BottomSheetDialog {
         if (body.getLayoutParams() instanceof android.view.ViewGroup.MarginLayoutParams) {
             ((android.view.ViewGroup.MarginLayoutParams) body.getLayoutParams()).bottomMargin = gap;
         }
-        body.setBackground(GlassPanelDrawable.dialog(getContext()));
+        GlassPanelDrawable dialogGlass = GlassPanelDrawable.dialog(getContext());
+        sheetGlass = dialogGlass;
+        dialogGlass.setOverCrossWindowBlur(blur != null);
+        body.setBackground(dialogGlass);
         body.setClipToOutline(true);
+        attachBlurTarget(body);
         scroll.setVerticalFadingEdgeEnabled(true);
         scroll.setFadingEdgeLength(spacing * 3);
         sheet.requestLayout();
@@ -679,6 +708,7 @@ public final class ActionSheet extends BottomSheetDialog {
             });
             sheet.requestLayout();
         }
+        attachBlurTarget(body);
         if (!content.isInTouchMode() && firstAction != null) firstAction.requestFocus();
     }
 
@@ -689,11 +719,18 @@ public final class ActionSheet extends BottomSheetDialog {
 
     /** Removes the blur under the panel, if this sheet opened one, and returns the glass to its opaque surface. */
     private void closeBlur() {
+        if (blurTarget != null) {
+            if (blurTarget.getViewTreeObserver().isAlive()) {
+                blurTarget.getViewTreeObserver().removeOnPreDrawListener(blurTracker);
+            }
+            blurTarget = null;
+        }
         if (blur == null) return;
         MenuBlurWindow open = blur;
         blur = null;
         open.close();
         if (menuGlass != null) menuGlass.setOverBlur(false);
+        if (sheetGlass != null) sheetGlass.setOverCrossWindowBlur(false);
     }
 
     @Override

@@ -182,6 +182,7 @@ final class PreferenceReader {
 
         readStreamAndControlPrefs(context, prefs, config);
         readAdvancedAndDisplayPrefs(context, prefs, config);
+        PreferenceConfiguration.readPortalUiPreferences(context, prefs, config);
         PreferenceMigrations.retireUnusedPrefs(prefs);
         return config;
     }

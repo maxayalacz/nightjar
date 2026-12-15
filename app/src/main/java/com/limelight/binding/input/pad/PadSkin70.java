@@ -48,11 +48,15 @@ final class PadSkin70 {
     static final int SOCKET_WELL = 0x44000000;
 
     final float density, rimWidth, keyline;
-    final int fill, rim, label, pressedFill, pressedRim, shadow;
-    final int stickWell, cap, pressedCap;
+    int fill, rim, label, pressedFill, pressedRim, shadow;
+    int stickWell, cap, pressedCap;
     /** The hairline under a glyph ({@link #GLYPH_KEYLINE}). */
-    private final int outline;
+    private int outline;
     private float opacity = 1;
+    private PadLiveBlurHelper liveBlurHelper;
+    private android.view.View currentView;
+    private final Path blurClip = new Path();
+    private final RectF blurRect = new RectF();
     private final Paint body = new Paint(Paint.ANTI_ALIAS_FLAG), edge = new Paint(Paint.ANTI_ALIAS_FLAG),
             ink = new Paint(Paint.ANTI_ALIAS_FLAG), text = new Paint(Paint.ANTI_ALIAS_FLAG);
     /** The shape {@link #slab} last drew, sunk by its press; scratch for {@link #glowSlab} and callers otherwise. */
@@ -68,19 +72,7 @@ final class PadSkin70 {
         rimWidth = context.getResources().getDimension(R.dimen.nj_pad_skin_rim_width)
                 + (highContrast ? .5f * density : 0);
         keyline = KEYLINE_DP * density;
-        int base = ContextCompat.getColor(context, R.color.nj_pad_skin_fill);
-        fill = highContrast ? alpha(base, 1.45f) : base;
-        // The large unlabelled stick bases let the game show through between the cap and the rim.
-        stickWell = highContrast ? base : alpha(base, .46f);
-        rim = highContrast ? Color.WHITE : ContextCompat.getColor(context, R.color.nj_pad_skin_rim);
-        label = highContrast ? Color.WHITE : ContextCompat.getColor(context, R.color.nj_pad_skin_label);
-        pressedFill = alpha(ContextCompat.getColor(context, R.color.nj_pad_skin_pressed_fill), 1.5f);
-        // Keep the direction arc from bleeding through the grip. The control's own opacity still applies.
-        cap = ColorUtils.setAlphaComponent(fill, 255);
-        pressedCap = ColorUtils.setAlphaComponent(pressedFill, 255);
-        pressedRim = ContextCompat.getColor(context, R.color.nj_pad_skin_pressed_rim);
-        shadow = ContextCompat.getColor(context, R.color.nj_pad_skin_shadow);
-        outline = alpha(shadow, GLYPH_KEYLINE);
+        refreshTheme(context);
         edge.setStyle(Paint.Style.STROKE);
         edge.setStrokeCap(Paint.Cap.ROUND);
         edge.setStrokeJoin(Paint.Join.ROUND);
@@ -90,6 +82,30 @@ final class PadSkin70 {
         text.setTextAlign(Paint.Align.CENTER);
         text.setTypeface(AppTheme.uiTypeface(context, true, Typeface.create("sans-serif-medium", Typeface.NORMAL)));
         text.setStrokeJoin(Paint.Join.ROUND);
+    }
+
+    void refreshTheme(Context context) {
+        boolean highContrast = AppTheme.isHighContrast(context);
+        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
+        int base = palette.getFrostedCardTint(0x5A121826);
+        fill = highContrast ? alpha(base, 1.45f) : base;
+        stickWell = highContrast ? base : alpha(base, .72f);
+        rim = highContrast ? Color.WHITE : palette.getCardRimColor();
+        label = highContrast ? Color.WHITE : palette.getPrimaryTextColor();
+        pressedFill = ColorUtils.setAlphaComponent(palette.accent, 0x7A);
+        cap = ColorUtils.setAlphaComponent(fill, 255);
+        pressedCap = ColorUtils.setAlphaComponent(pressedFill, 255);
+        pressedRim = palette.accent;
+        shadow = ContextCompat.getColor(context, R.color.nj_pad_skin_shadow);
+        outline = alpha(shadow, GLYPH_KEYLINE);
+    }
+
+    void setLiveBlurHelper(PadLiveBlurHelper helper) {
+        this.liveBlurHelper = helper;
+    }
+
+    void setCurrentView(android.view.View view) {
+        this.currentView = view;
     }
 
     /** How visible everything drawn from now on is, 0 to 1; the caller sets it back to 1 when done. */
@@ -124,6 +140,12 @@ final class PadSkin70 {
         rx -= sunk + half;
         ry -= sunk + half;
         if (rx <= 0 || ry <= 0) return;
+        if (liveBlurHelper != null && currentView != null) {
+            blurRect.set(cx - rx, cy - ry, cx + rx, cy + ry);
+            blurClip.reset();
+            blurClip.addOval(blurRect, Path.Direction.CW);
+            liveBlurHelper.drawOscBlurForBounds(canvas, currentView, blurClip, blurRect, opacity);
+        }
         edge.setStrokeWidth(rimWidth + 2 * keyline);
         edge.setColor(tint(shadow));
         oval(canvas, cx, cy, rx, ry, edge);
@@ -149,6 +171,11 @@ final class PadSkin70 {
         float r = Math.max(0, radius - sunk - half);
         rect.set(inner);
         rect.inset(half, half);
+        if (liveBlurHelper != null && currentView != null) {
+            blurClip.reset();
+            blurClip.addRoundRect(rect, r, r, Path.Direction.CW);
+            liveBlurHelper.drawOscBlurForBounds(canvas, currentView, blurClip, rect, opacity);
+        }
         edge.setStrokeWidth(rimWidth + 2 * keyline);
         edge.setColor(tint(shadow));
         canvas.drawRoundRect(rect, r, r, edge);
@@ -161,6 +188,10 @@ final class PadSkin70 {
 
     /** A part of any outline at rest, as {@link #disc}: {@code outline} is the middle of its rim. */
     void shape(Canvas canvas, Path outline) {
+        if (liveBlurHelper != null && currentView != null) {
+            outline.computeBounds(blurRect, true);
+            liveBlurHelper.drawOscBlurForBounds(canvas, currentView, outline, blurRect, opacity);
+        }
         edge.setStrokeWidth(rimWidth + 2 * keyline);
         edge.setColor(tint(shadow));
         canvas.drawPath(outline, edge);

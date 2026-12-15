@@ -126,7 +126,7 @@ final class GameOnscreenControls {
     }
 
     /** Builds the on-screen controller without showing it, so its layout can be edited while a gamepad hides it. */
-    private void ensureModernController() {
+    void ensureModernController() {
         if (game.modernController != null) return;
         String profile = gameProfileKey();
         game.modernController = new ModernController(game,

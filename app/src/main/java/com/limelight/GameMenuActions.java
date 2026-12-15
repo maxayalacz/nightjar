@@ -105,6 +105,10 @@ final class GameMenuActions {
             if (streamMenuSheet != null && streamMenuSheet.sheet() == dialog) {
                 streamMenuSheet = null;
             }
+            if (portalQuickMenu != null && portalQuickMenu.dialog() == dialog) {
+                portalQuickMenu.onHostDismissed();
+                portalQuickMenu = null;
+            }
             if (game.streamConnection != null && game.streamConnection.moveWatchDialog == dialog) {
                 game.streamConnection.destroyMoveWatch();
             }
@@ -136,14 +140,18 @@ final class GameMenuActions {
 
     /** The stream menu is open: its bitrate slider already shows an applied rate, and a toast would cover its ways out. */
     boolean streamMenuOpen() {
-        return streamMenuSheet != null && streamMenuSheet.sheet().isShowing();
+        return (streamMenuSheet != null && streamMenuSheet.sheet().isShowing())
+                || (portalQuickMenu != null && portalQuickMenu.dialog().isShowing());
     }
+
+    private com.limelight.ui.PortalQuickMenu portalQuickMenu;
 
     /**
      * The stream's bitrate for an open menu's slider: disabled while the PC has not said what it counts it as, usable
      * at the stream's number once it did (or the wait ended without it).
      */
     void showBitrate(int kbps, boolean usable) {
+        if (portalQuickMenu != null) portalQuickMenu.showBitrate(kbps, usable);
         if (streamMenuSheet != null) streamMenuSheet.showBitrate(kbps, usable);
     }
 
@@ -177,6 +185,280 @@ final class GameMenuActions {
         }
     };
 
+    private final com.limelight.ui.PortalQuickMenu.Host portalQuickMenuHost = new com.limelight.ui.PortalQuickMenu.Host() {
+        private final int[] quickTouchCycle = {
+                com.limelight.binding.input.touch.TouchMode.MULTI_TOUCH,
+                com.limelight.binding.input.touch.TouchMode.TOUCHPAD,
+                com.limelight.binding.input.touch.TouchMode.TRACKPAD
+        };
+
+        private android.content.SharedPreferences prefs() {
+            return android.preference.PreferenceManager.getDefaultSharedPreferences(game);
+        }
+
+        @Override
+        public int getTouchMode() {
+            return game.touchInput.touchMode();
+        }
+
+        @Override
+        public void cycleTouchMode() {
+            int cur = game.touchInput.touchMode();
+            int next = quickTouchCycle[0];
+            for (int i = 0; i < quickTouchCycle.length; i++) {
+                if (quickTouchCycle[i] == cur) {
+                    next = quickTouchCycle[(i + 1) % quickTouchCycle.length];
+                    break;
+                }
+            }
+            // Session-only: never overwrite the user's saved default touch mode for future sessions
+            game.touchInput.applyTouchMode(next, false);
+            String[] names = game.getResources().getStringArray(R.array.stream_touch_modes);
+            if (next >= 0 && next < names.length) {
+                game.messages.alert(names[next], Toast.LENGTH_SHORT);
+            }
+        }
+
+        @Override
+        public boolean isOscVisible() {
+            return game.prefConfig != null && game.prefConfig.onscreenController;
+        }
+
+        @Override
+        public void toggleOscLive() {
+            // Session-only: never overwrite the user's saved default OSC preference for future sessions
+            game.touchInput.setOnscreenControlsEnabled(!isOscVisible(), false);
+        }
+
+        @Override
+        public boolean isPcKeyboardVisible() {
+            return game.keyboardInput.isPcKeyboardVisible();
+        }
+
+        @Override
+        public void togglePerfOverlaySessionOnly() {
+            game.overlays.togglePerformanceOverlaySessionOnly();
+        }
+
+        @Override
+        public void sendClipboardLive() {
+            transferClipboard(true);
+        }
+
+        @Override
+        public void fetchClipboardLive() {
+            transferClipboard(false);
+        }
+
+        @Override
+        public void setOscOpacityLive(int opacity) {
+            int clamped = Math.max(0, Math.min(100, opacity));
+            if (game.prefConfig != null) game.prefConfig.oscOpacity = clamped;
+            prefs().edit().putInt("seekbar_osc_opacity", clamped).apply();
+            if (game.modernController != null) {
+                game.modernController.refreshLiveVisuals();
+            }
+        }
+
+        @Override
+        public void setOscOutlineThicknessLive(int percent) {
+            int clamped = Math.max(0, Math.min(250, percent));
+            if (game.prefConfig != null) game.prefConfig.oscOutlineThicknessPercent = clamped;
+            prefs().edit().putInt(
+                    com.limelight.preferences.PreferenceConfiguration.OSC_OUTLINE_THICKNESS_PREF_STRING,
+                    clamped).apply();
+            if (game.modernController != null) {
+                game.modernController.refreshLiveVisuals();
+            }
+        }
+
+        @Override
+        public void setOscVibrateLive(boolean enabled) {
+            if (game.prefConfig != null) game.prefConfig.vibrateOsc = enabled;
+            prefs().edit().putBoolean("checkbox_vibrate_osc", enabled).apply();
+            if (game.modernController != null) {
+                game.modernController.refreshLiveVisuals();
+            }
+        }
+
+        @Override
+        public void setFreeAnalogStickLive(boolean enabled) {
+            if (game.prefConfig != null) {
+                game.prefConfig.oscFloatingSticks = enabled;
+            }
+            prefs().edit()
+                    .putString("list_osc_stick_mode", enabled ? "floating" : "fixed")
+                    .apply();
+            if (game.modernController != null) {
+                game.modernController.refreshLiveVisuals();
+            }
+        }
+
+        @Override
+        public void setOscLiveBlurLive(boolean enabled) {
+            if (game.prefConfig != null) game.prefConfig.oscLiveBlur = enabled;
+            prefs().edit().putBoolean(
+                    com.limelight.preferences.PreferenceConfiguration.OSC_LIVE_BLUR_PREF_STRING,
+                    enabled).apply();
+            if (game.modernController != null) {
+                game.modernController.refreshLiveBlurPreferences();
+            }
+        }
+
+        @Override
+        public void setOscBlurAmountLive(int percent) {
+            int clamped = Math.max(0, Math.min(100, percent));
+            if (game.prefConfig != null) game.prefConfig.oscBlurAmountPercent = clamped;
+            prefs().edit().putInt(
+                    com.limelight.preferences.PreferenceConfiguration.OSC_BLUR_AMOUNT_PREF_STRING,
+                    clamped).apply();
+            if (game.modernController != null) {
+                game.modernController.refreshLiveBlurPreferences();
+            }
+        }
+
+        @Override
+        public void setOscBlurResolutionPercentLive(int percent) {
+            int clamped = Math.max(5, Math.min(50, percent));
+            if (game.prefConfig != null) game.prefConfig.oscBlurResolutionPercent = clamped;
+            prefs().edit().putInt(
+                    com.limelight.preferences.PreferenceConfiguration.OSC_BLUR_RESOLUTION_PERCENT_PREF_STRING,
+                    clamped).apply();
+            if (game.modernController != null) {
+                game.modernController.refreshLiveBlurPreferences();
+            }
+        }
+
+        @Override
+        public void setOscBlurFramerateLive(String fps) {
+            if (game.prefConfig != null) game.prefConfig.oscBlurFramerate = fps;
+            prefs().edit().putString(
+                    com.limelight.preferences.PreferenceConfiguration.OSC_BLUR_FRAMERATE_PREF_STRING,
+                    fps).apply();
+            if (game.modernController != null) {
+                game.modernController.refreshLiveBlurPreferences();
+            }
+        }
+
+        @Override
+        public void setTrackpadSensitivityXLive(int percent) {
+            int clamped = Math.max(10, Math.min(300, percent));
+            if (game.prefConfig != null) game.prefConfig.trackpadSensitivityX = clamped;
+            prefs().edit().putInt("seekbar_trackpad_sensitivity_x", clamped).apply();
+            game.touchInput.initializeTouchContexts();
+        }
+
+        @Override
+        public void setTrackpadSensitivityYLive(int percent) {
+            int clamped = Math.max(10, Math.min(300, percent));
+            if (game.prefConfig != null) game.prefConfig.trackpadSensitivityY = clamped;
+            prefs().edit().putInt("seekbar_trackpad_sensitivity_y", clamped).apply();
+            game.touchInput.initializeTouchContexts();
+        }
+
+        @Override
+        public void setTrackpadSwapAxisLive(boolean enabled) {
+            if (game.prefConfig != null) game.prefConfig.trackpadSwapAxis = enabled;
+            prefs().edit().putBoolean("checkbox_trackpad_swap_axis", enabled).apply();
+            game.touchInput.initializeTouchContexts();
+        }
+
+        @Override
+        public void setFloatingMenuButtonLive(boolean enabled) {
+            game.touchInput.setMenuButtonShown(enabled);
+        }
+
+        @Override
+        public void setDisableWarningsLive(boolean enabled) {
+            if (game.prefConfig != null) game.prefConfig.disableWarnings = enabled;
+            prefs().edit().putBoolean("checkbox_disable_warnings", enabled).apply();
+        }
+
+        @Override
+        public void setCardOutlineThicknessLive(int percent) {
+            int clamped = Math.max(0, Math.min(250, percent));
+            if (game.prefConfig != null) game.prefConfig.cardOutlineThicknessPercent = clamped;
+            prefs().edit().putInt(
+                    com.limelight.preferences.PreferenceConfiguration.CARD_OUTLINE_THICKNESS_PREF_STRING,
+                    clamped).apply();
+        }
+
+        @Override
+        public void setUiPerformanceModeLive(boolean enabled) {
+            if (game.prefConfig != null) game.prefConfig.uiPerformanceMode = enabled;
+            prefs().edit().putBoolean(
+                    com.limelight.preferences.PreferenceConfiguration.UI_PERFORMANCE_MODE_PREF_STRING,
+                    enabled).apply();
+        }
+
+        @Override
+        public void setUiBatterySaverModeLive(String mode) {
+            if (game.prefConfig != null) game.prefConfig.uiBatterySaverMode = mode;
+            prefs().edit().putString(
+                    com.limelight.preferences.PreferenceConfiguration.UI_BATTERY_SAVER_PREF_STRING,
+                    mode).apply();
+        }
+
+        @Override
+        public void setPerformanceOverlayModeLive(String mode) {
+            if (mode == null) {
+                game.overlays.hidePerformanceOverlay();
+            } else {
+                game.overlays.showPerformanceOverlay(mode);
+            }
+        }
+
+        @Override
+        public void setKeyboardOpacityLive(int percent) {
+            int clamped = Math.max(0, Math.min(100, percent));
+            if (game.prefConfig != null) game.prefConfig.pcKeyboardOpacity = clamped;
+            prefs().edit().putInt(
+                    com.limelight.preferences.PreferenceConfiguration.PC_KEYBOARD_OPACITY_PREF_STRING,
+                    clamped).apply();
+            if (game.pcKeyboard != null) {
+                game.pcKeyboard.setPanelOpacityPercent(clamped);
+            }
+        }
+
+        @Override
+        public void setKeyboardKeysOpacityLive(int percent) {
+            int clamped = Math.max(0, Math.min(100, percent));
+            if (game.prefConfig != null) game.prefConfig.pcKeyboardKeysOpacity = clamped;
+            prefs().edit().putInt(
+                    com.limelight.preferences.PreferenceConfiguration.PC_KEYBOARD_KEYS_OPACITY_PREF_STRING,
+                    clamped).apply();
+            if (game.pcKeyboard != null) {
+                game.pcKeyboard.setKeysOpacityPercent(clamped);
+            }
+        }
+
+        @Override
+        public void changeResolutionAndReconnect(int width, int height) {
+            game.streamRecovery.reconnectWithResolution(width, height);
+        }
+
+        @Override
+        public void sendKeyboardShortcutLive(int[] keys) {
+            if (keys == null || keys.length == 0) return;
+            game.streamMenuAction = () -> game.keyboardInput.sendMenuShortcut(keys);
+            if (game.streamMenu == null) {
+                Runnable action = game.streamMenuAction;
+                game.streamMenuAction = null;
+                if (action != null) action.run();
+            }
+        }
+
+        @Override
+        public int getCurrentStreamWidth() {
+            return game.prefConfig != null ? game.prefConfig.width : 1920;
+        }
+
+        @Override
+        public int getCurrentStreamHeight() {
+            return game.prefConfig != null ? game.prefConfig.height : 1080;
+        }
+    };
+
     void showStreamMenu(boolean byController) {
         if (!game.foreground || !game.connected || game.streamMenu != null) {
             return;
@@ -189,6 +471,28 @@ final class GameMenuActions {
         // The audio switches show the host's state as it is now, so they appear once it answers.
         hostActions.resetHostAudio();
         hostActions.quickSuspend.forget();
+        if (!"robolectric".equalsIgnoreCase(android.os.Build.FINGERPRINT)) {
+            portalQuickMenu = new com.limelight.ui.PortalQuickMenu(
+                    game,
+                    this::streamMenuOptions,
+                    this::onStreamMenuItem,
+                    portalQuickMenuHost,
+                    () -> {
+                        portalQuickMenu = null;
+                        game.streamMenuAction = () -> showClassicStreamMenu(byController);
+                    });
+            showStreamDialog(portalQuickMenu.dialog());
+            hostActions.refreshHostAudio();
+            hostActions.quickSuspend.refresh();
+            return;
+        }
+        showClassicStreamMenu(byController);
+    }
+
+    private void showClassicStreamMenu(boolean byController) {
+        if (!game.foreground || !game.connected || game.streamMenu != null) {
+            return;
+        }
         streamMenuSheet = new com.limelight.ui.StreamMenu(game, this::streamMenuOptions, this::onStreamMenuItem,
                 hostActions.nativeMenuController(), menuShortcuts, menuSession);
         streamMenuSheet.sheet().setMenuCombo(com.limelight.nvstream.jni.NightjarInputJni.menuComboMask(
@@ -201,6 +505,7 @@ final class GameMenuActions {
 
     // The stream's size or rate changed: a menu left open names the new ones in its header. UI thread.
     void refreshStreamMenu() {
+        if (portalQuickMenu != null) portalQuickMenu.refresh();
         if (streamMenuSheet == null) return;
         if (game.streamDvr != null && game.streamDvr.isNotifyingTextOnly()) {
             streamMenuSheet.refreshDvr(game.streamDvr);

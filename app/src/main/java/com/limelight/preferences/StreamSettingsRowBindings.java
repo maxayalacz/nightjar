@@ -648,6 +648,20 @@ final class StreamSettingsRowBindings {
                 return true;
             });
         }
+        Preference themeStudioPref = fragment.findPreference("theme_studio");
+        if (themeStudioPref != null) {
+            themeStudioPref.setOnPreferenceClickListener(preference -> {
+                fragment.startActivity(new Intent(fragment.getActivity(), com.limelight.ui.ThemeStudioActivity.class));
+                return true;
+            });
+        }
+        Preference editNightjarOscPref = fragment.findPreference("edit_nightjar_osc_layout");
+        if (editNightjarOscPref != null) {
+            editNightjarOscPref.setOnPreferenceClickListener(preference -> {
+                fragment.startActivity(new Intent(fragment.getActivity(), com.limelight.NightjarOscEditorActivity.class));
+                return true;
+            });
+        }
         Preference hudCustomize = fragment.findPreference("performance_overlay_customize");
         if (hudCustomize != null) {
             hudCustomize.setOnPreferenceClickListener(preference -> {

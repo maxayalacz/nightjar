@@ -806,7 +806,8 @@ final class GameLifecycle {
      */
     boolean onBack(boolean byController) {
         if (game.modernController != null && game.modernController.isEditing()) {
-            game.modernController.requestCancelEditing();
+            // Editor only exits via its explicit Save / Exit controls inside the pill menu.
+            return true;
         } else if (game.gameTouchControls != null && game.gameTouchControls.isEditing()) {
             game.gameTouchControls.finishEditing(true);
         } else if (game.connected && game.keyboardInput.isKeyboardOverlayVisible()) {

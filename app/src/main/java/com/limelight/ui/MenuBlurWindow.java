@@ -60,7 +60,10 @@ final class MenuBlurWindow {
     static MenuBlurWindow openIfAllowed(Activity owner, int radius, Consumer<Boolean> onSwitch) {
         if (radius <= 0 || owner.isFinishing() || owner.isDestroyed()) return null;
         if (!allowed(Build.VERSION.SDK_INT, GlassTier.land(owner), systemSwitch(owner))) return null;
-        return new MenuBlurWindow(owner, radius, onSwitch, null);
+        if (!AppThemePalette.isLiveBlurEffective(owner)) return null;
+        if (com.limelight.preferences.PreferenceConfiguration.readPreferences(owner).blurAmountPercent <= 0) return null;
+        int clampedRadius = Math.max(1, Math.min(180, radius));
+        return new MenuBlurWindow(owner, clampedRadius, onSwitch, null);
     }
 
     /**
@@ -71,7 +74,10 @@ final class MenuBlurWindow {
      */
     static MenuBlurWindow open(Activity owner, int radius, float[] radii) {
         if (radius <= 0 || owner.isFinishing() || owner.isDestroyed() || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null;
-        return new MenuBlurWindow(owner, radius, null, radii);
+        if (!AppThemePalette.isLiveBlurEffective(owner)) return null;
+        if (com.limelight.preferences.PreferenceConfiguration.readPreferences(owner).blurAmountPercent <= 0) return null;
+        int clampedRadius = Math.max(1, Math.min(180, radius));
+        return new MenuBlurWindow(owner, clampedRadius, null, radii);
     }
 
     /**

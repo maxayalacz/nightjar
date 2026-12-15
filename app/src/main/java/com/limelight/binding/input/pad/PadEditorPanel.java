@@ -169,11 +169,15 @@ final class PadEditorPanel {
         // The app's 7.0 slider: a round thumb on the thin track, and a ring around it while a controller or a
         // keyboard has it, as wide as a finger's touch. Its value stands at the row's end, so none floats over it;
         // TalkBack reads the same text.
+        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
+        ColorStateList accentCsl = ColorStateList.valueOf(palette.accent);
+        ColorStateList haloCsl = ColorStateList.valueOf(ColorUtils.setAlphaComponent(palette.accent, 0x55));
         int thumb = context.getResources().getDimensionPixelSize(R.dimen.nj_size_slider_thumb);
         opacity.setThumbRadius(thumb / 2);
         opacity.setHaloRadius(Math.round(PadLayout.MIN_TOUCH_DP / 2 * density));
-        opacity.setHaloTintList(ColorStateList.valueOf(ColorUtils.setAlphaComponent(
-                ContextCompat.getColor(context, R.color.nj_color_moon), 0x55)));
+        opacity.setThumbTintList(accentCsl);
+        opacity.setTrackActiveTintList(accentCsl);
+        opacity.setHaloTintList(haloCsl);
         opacity.setLabelFormatter(value -> percent(Math.round(value)));
         opacity.addOnChangeListener((slider, value, fromUser) -> {
             opacityText.setText(percent(Math.round(value)));
@@ -182,13 +186,17 @@ final class PadEditorPanel {
         // The Touch area slider looks and reads as the opacity one.
         reach.setThumbRadius(thumb / 2);
         reach.setHaloRadius(Math.round(PadLayout.MIN_TOUCH_DP / 2 * density));
-        reach.setHaloTintList(ColorStateList.valueOf(ColorUtils.setAlphaComponent(
-                ContextCompat.getColor(context, R.color.nj_color_moon), 0x55)));
+        reach.setThumbTintList(accentCsl);
+        reach.setTrackActiveTintList(accentCsl);
+        reach.setHaloTintList(haloCsl);
         reach.setLabelFormatter(value -> percent(Math.round(value)));
         reach.addOnChangeListener((slider, value, fromUser) -> {
             reachText.setText(percent(Math.round(value)));
             if (fromUser && !settingReach) editor.setReach(Math.round(value));
         });
+        if (!com.limelight.ui.PortalBackgroundHelper.isRobolectric()) {
+            com.limelight.ui.OneUiThemeApplier.applyToViewTree(panel, palette);
+        }
     }
 
     private static String percent(int value) {

@@ -442,10 +442,8 @@ final class HomeChrome {
                         + res.getDimensionPixelSize(R.dimen.space_s) + 2 * res.getDimensionPixelSize(R.dimen.space_xl);
         list.setPadding(left + listInset, listTop, right + listInset, foot);
         fitSetupCard();
-        // Scrolled, the list fades out under the top row: a bright button never slides whole under the PC capsule.
         if (list instanceof HomeList) {
-            list.setVerticalFadingEdgeEnabled(true);
-            list.setFadingEdgeLength(rowTop + capsule + gap);
+            list.setVerticalFadingEdgeEnabled(false);
         }
         View fade = activity.findViewById(R.id.home_foot_fade);
         if (fade != null) {
@@ -500,7 +498,15 @@ final class HomeChrome {
         } else {
             params.bottomMargin = bottom + res.getDimensionPixelSize(R.dimen.space_s) + res.getDimensionPixelSize(R.dimen.nj_size_tab_bar_height)
                     + res.getDimensionPixelSize(R.dimen.space_s);
-            hints.setBackgroundResource(R.drawable.glass_chip_over_art);
+            if (!com.limelight.ui.PortalBackgroundHelper.isRobolectric()) {
+                com.limelight.ui.OneUiThemeApplier.applyFrostedCard(
+                        hints,
+                        com.limelight.ui.PortalBackgroundHelper.getShaderView(activity),
+                        com.limelight.ui.FlowingAuroraView.CornerMode.ALL,
+                        999f);
+            } else {
+                hints.setBackgroundResource(R.drawable.glass_chip_over_art);
+            }
         }
         hints.setLayoutParams(params);
     }

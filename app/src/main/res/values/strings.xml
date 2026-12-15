@@ -799,4 +799,39 @@
     <string name="decoder_cpu_warmup_balanced">Balanced</string>
     <string name="decoder_cpu_warmup_strong">Strong</string>
     <string name="decoder_cpu_warmup_sustained">Sustained (high battery use)</string>
+
+    <!-- Theme Studio, Portal Shader & One UI Glass -->
+    <string name="cancel">Cancel</string>
+    <string name="conn_cancel_hint">Press Back to cancel</string>
+    <string name="title_theme_studio">Theme Studio</string>
+    <string name="summary_theme_studio">Customize colors, One UI glass blur, Portal shader background, and stream animations</string>
+    <string name="custom_palette_start_preset">Start from Preset</string>
+    <string name="theme_studio_applied">Theme applied</string>
+    <string name="theme_studio_tint_perf_hint" formatted="false">0% = crystal-clear glass • 100% = fully opaque (automatically disables live blur to save performance)</string>
+    <string name="theme_studio_no_saved_themes">No saved custom themes yet. Tap Save Theme to store your current design or Import from clipboard.</string>
+    <string name="theme_studio_save_title">Save Custom Theme</string>
+    <string name="theme_studio_saved_fmt">Saved \"%1$s\"</string>
+    <string name="theme_studio_loaded_fmt">Loaded \"%1$s\" into preview</string>
+    <string name="theme_studio_updated_fmt">Updated \"%1$s\"</string>
+    <string name="theme_studio_exported_clipboard">Theme copied to clipboard</string>
+    <string name="theme_studio_clipboard_empty">Clipboard is empty</string>
+    <string name="theme_studio_import_invalid">Clipboard does not contain a valid theme JSON</string>
+    <string name="theme_studio_imported_fmt">Imported \"%1$s\" into preview</string>
+    <string name="title_ui_performance_mode">UI Performance Mode</string>
+    <string name="title_ui_battery_saver">UI Battery Saver Mode</string>
+    <string name="title_bg_resolution_percent">Background Resolution</string>
+    <string name="title_blur_resolution_percent">Live Blur Resolution</string>
+    <string name="title_ui_framerate">Background &amp; Blur Framerate</string>
+    <string name="title_portal_show_cover_backdrop">Game Cover Art Backdrop</string>
+    <string name="summary_portal_show_cover_backdrop">Blend Nightjar\'s blurred game cover art over the Portal starfield on Home &amp; Game Detail</string>
+
+    <!-- On-Screen Controller Layout Editor & Live Blur -->
+    <string name="title_edit_nightjar_osc_layout">Edit Nightjar controller layout</string>
+    <string name="summary_edit_nightjar_osc_layout">Customize Nightjar OSC buttons, split clusters, WASD, and touchpad</string>
+    <string name="pad_editor_collapsed_pill">Controls Editor</string>
+    <string name="title_osc_live_blur">On-screen controller live blur</string>
+    <string name="summary_osc_live_blur">Blur the live game stream behind on-screen controller buttons</string>
+
+    <string name="title_checkbox_ignore_synth_events">Ignore synthetic events</string>
+    <string name="summary_ignore_synth_events">Ignore synthetic events sent by the Android system. This may resolve issues where mouse clicks trigger other unexpected keys on certain devices.\nEnabling this option will cause the system\'s soft keyboard to stop working.</string>
 </resources>

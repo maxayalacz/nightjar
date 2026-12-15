@@ -3,14 +3,12 @@ package com.limelight.ui;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
-import android.graphics.LinearGradient;
 import android.graphics.Outline;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 
 import androidx.core.content.res.ResourcesCompat;
@@ -27,13 +25,10 @@ public final class GlassPanelDrawable extends Drawable {
     private GlassSpec spec;
     private final float[] radii;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint topHighlight = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint hairline = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path shape = new Path();
     private final Path rimShape = new Path();
-    private final Path innerRimShape = new Path();
     // Set only for the stream menu, whose recipe can change while it is open.
     private Context menuContext;
     // Over a stream: the menu's recipes, or the HUD's.
@@ -41,22 +36,24 @@ public final class GlassPanelDrawable extends Drawable {
     private int baseFill;
     /** The user's opacity for the fill, or below 0 for the recipe's own. */
     private float fillOpacity = -1f;
-    /** What the whole panel's alpha is scaled by: fill, sheen, rim and hairline (1 leaves the recipe as it is). */
-    private float opacityScale = 1f;
 
     private GlassPanelDrawable(Context context, float[] radii) {
         this.radii = radii;
-        AppTheme.Look look = AppTheme.look(context);
-        boolean day = isDay(context);
-        spec = GlassSpec.of(context, "panel", AppTheme.isHighContrast(context) ? GlassTier.SOLID : GlassTier.BAKED, day);
-        fill.setColor(fillOn(canvas(context, look), spec.fill));
         rim.setStyle(Paint.Style.STROKE);
-        rim.setStrokeWidth(spec.rimWidth);
-        topHighlight.setStyle(Paint.Style.STROKE);
-        topHighlight.setStrokeWidth(Math.max(1f, context.getResources().getDisplayMetrics().density * 0.75f));
         hairline.setStyle(Paint.Style.STROKE);
         hairline.setStrokeWidth(Math.max(1f, context.getResources().getDisplayMetrics().density * 0.5f));
+        refreshTheme(context);
+    }
+
+    void refreshTheme(Context context) {
+        this.panelContext = context;
+        boolean day = isDay(context);
+        spec = GlassSpec.of(context, "panel", AppTheme.isHighContrast(context) ? GlassTier.SOLID : GlassTier.BAKED, day);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        fill.setColor(palette.getDialogSurfaceColor(AppThemePalette.isLiveBlurEffective(context)));
+        rim.setStrokeWidth(spec.rimWidth);
         hairline.setColor(spec.hairline);
+        invalidateSelf();
     }
 
     private GlassPanelDrawable(Context context, float radius, boolean overBlur) {
@@ -65,20 +62,17 @@ public final class GlassPanelDrawable extends Drawable {
         overStream = true;
         useMenuRecipe(overBlur);
         rim.setStyle(Paint.Style.STROKE);
-        topHighlight.setStyle(Paint.Style.STROKE);
-        topHighlight.setStrokeWidth(Math.max(1f, context.getResources().getDisplayMetrics().density * 0.75f));
         hairline.setStyle(Paint.Style.STROKE);
     }
 
     private GlassPanelDrawable(Context context, float[] radii, GlassSpec spec) {
+        this.panelContext = context;
         this.radii = radii;
         this.spec = spec;
         overStream = true;
         setFill(spec.fill);
         rim.setStyle(Paint.Style.STROKE);
         rim.setStrokeWidth(spec.rimWidth);
-        topHighlight.setStyle(Paint.Style.STROKE);
-        topHighlight.setStrokeWidth(Math.max(1f, context.getResources().getDisplayMetrics().density * 0.75f));
         hairline.setStyle(Paint.Style.STROKE);
         hairline.setStrokeWidth(Math.max(1f, context.getResources().getDisplayMetrics().density * 0.5f));
         hairline.setColor(spec.hairline);
@@ -105,10 +99,8 @@ public final class GlassPanelDrawable extends Drawable {
     }
 
     /**
-     * A user's opacity setting for the panel (0 to 1): scales the recipe fill's own alpha so 1 keeps the recipe
-     * and lower values let more of the stream through while keeping its colour. High Contrast ({@link GlassTier#SOLID})
-     * ignores reductions so its solid panel never drops below its contrast floor. Only the fill: what stands on the
-     * panel keeps its own.
+     * A user's opacity setting for the panel (0 to 1): the fill's own alpha, so 1 is opaque and the recipe's colour stays.
+     * Only the fill: what stands on the panel keeps its own.
      */
     public void setFillOpacity(float opacity) {
         fillOpacity = Math.max(0f, Math.min(1f, opacity));
@@ -118,39 +110,7 @@ public final class GlassPanelDrawable extends Drawable {
 
     private void setFill(int color) {
         baseFill = color;
-        int shown = (fillOpacity < 0f || (spec != null && spec.solid)) ? color
-                : ColorUtils.setAlphaComponent(color, Math.round(android.graphics.Color.alpha(color) * fillOpacity));
-        fill.setColor(scaled(shown));
-    }
-
-    /**
-     * Scales the whole panel's alpha, its fill, sheen, rim and hairline, by {@code scale} (0 to 1), so a HUD the player keeps
-     * on can let more of the game through. 1 draws the recipe as it is. High Contrast ({@link GlassTier#SOLID}) ignores
-     * reductions so its solid panel never drops below its 7:1 contrast floor.
-     */
-    public void setOpacityScale(float scale) {
-        opacityScale = Math.max(0f, Math.min(1f, scale));
-        applyOpacityScale();
-        invalidateSelf();
-    }
-
-    private float effectiveOpacityScale() {
-        return spec != null && spec.solid ? 1f : opacityScale;
-    }
-
-    private void applyOpacityScale() {
-        setFill(baseFill);
-        int alpha = Math.round(255 * effectiveOpacityScale());
-        sheen.setAlpha(alpha);
-        topHighlight.setAlpha(alpha);
-        rim.setAlpha(alpha);
-        if (spec != null) hairline.setColor(scaled(spec.hairline));
-    }
-
-    private int scaled(int color) {
-        float effective = effectiveOpacityScale();
-        return effective >= 1f ? color
-                : ColorUtils.setAlphaComponent(color, Math.round(android.graphics.Color.alpha(color) * effective));
+        fill.setColor(fillOpacity < 0f ? color : ColorUtils.setAlphaComponent(color, Math.round(255 * fillOpacity)));
     }
 
     /**
@@ -170,21 +130,33 @@ public final class GlassPanelDrawable extends Drawable {
     }
 
     private void useMenuRecipe(boolean overBlur) {
-        spec = AppTheme.isHighContrast(menuContext) ? GlassSpec.of(menuContext, "menu", GlassTier.SOLID, false)
+        boolean hc = AppTheme.isHighContrast(menuContext);
+        spec = hc ? GlassSpec.of(menuContext, "menu", GlassTier.SOLID, false)
                 : overBlur ? GlassSpec.menuWindow(menuContext) : GlassSpec.of(menuContext, "menu", GlassTier.BAKED, false);
-        baseFill = spec.fill;
-        applyOpacityScale();
+        if (hc) {
+            setFill(spec.fill);
+        } else {
+            AppThemePalette palette = AppThemePalette.getCurrent(menuContext);
+            setFill(palette.getDialogSurfaceColor(overBlur || AppThemePalette.isLiveBlurEffective(menuContext)));
+        }
         rim.setStrokeWidth(spec.rimWidth);
+    }
+
+    private float opacityScale = 1f;
+
+    /** Scales panel opacity (0..1); high-contrast solid panels stay at full opacity. */
+    public void setOpacityScale(float scale) {
+        opacityScale = Math.max(0f, Math.min(1f, scale));
+        if (spec == null || !spec.solid) {
+            int alpha = Math.round(255f * opacityScale);
+            setAlpha(alpha);
+        }
+        invalidateSelf();
     }
 
     /** What the panel is filled with now. */
     int fillColor() {
         return fill.getColor();
-    }
-
-    /** The rim paint's alpha now. */
-    int rimAlpha() {
-        return rim.getAlpha();
     }
 
     /** All corners round: a dialog. */
@@ -233,6 +205,23 @@ public final class GlassPanelDrawable extends Drawable {
                 isDay(context) ? R.dimen.nj_day_sheet_backdrop_brightness : R.dimen.nj_sheet_backdrop_brightness);
     }
 
+    private Context panelContext;
+    private boolean overCrossWindowBlur;
+    private final Paint blurPaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+    private boolean portalTickRegistered;
+
+    /** Marks whether a live MenuBlurWindow is active behind this panel so fill uses frosted alpha. */
+    void setOverCrossWindowBlur(boolean active) {
+        if (overCrossWindowBlur == active) return;
+        overCrossWindowBlur = active;
+        Context ctx = panelContext != null ? panelContext : menuContext;
+        if (ctx != null) {
+            AppThemePalette palette = AppThemePalette.getCurrent(ctx);
+            fill.setColor(palette.getDialogSurfaceColor(active || AppThemePalette.isLiveBlurEffective(ctx)));
+        }
+        invalidateSelf();
+    }
+
     @Override
     protected void onBoundsChange(Rect bounds) {
         float inset = spec.rimWidth / 2f;
@@ -243,44 +232,70 @@ public final class GlassPanelDrawable extends Drawable {
         rimShape.reset();
         rimShape.addRoundRect(new RectF(bounds.left + inset, bounds.top + inset, bounds.right - inset, bounds.bottom - inset),
                 inner, Path.Direction.CW);
-        float innerInset = spec.rimWidth + Math.max(0.5f, topHighlight.getStrokeWidth() * 0.5f);
-        float[] innerHighlightRadii = new float[8];
-        for (int i = 0; i < 8; i++) innerHighlightRadii[i] = Math.max(0f, radii[i] - innerInset);
-        innerRimShape.reset();
-        if (bounds.width() > innerInset * 2f && bounds.height() > innerInset * 2f) {
-            innerRimShape.addRoundRect(new RectF(bounds.left + innerInset, bounds.top + innerInset,
-                    bounds.right - innerInset, bounds.bottom - innerInset), innerHighlightRadii, Path.Direction.CW);
-        }
-        int h = bounds.height();
-        if (h == 0) return;
-        boolean darkGlass = !spec.solid && spec.hairline == 0;
-        sheen.setShader(spec.sheenEnd <= 0f ? null : new LinearGradient(0, bounds.top, 0, bounds.bottom,
-                new int[] {darkGlass ? 0x22FFFFFF : spec.sheenTop, spec.sheenTop & 0xFFFFFF, spec.sheenTop & 0xFFFFFF},
-                new float[] {0f, darkGlass ? Math.max(0.28f, spec.sheenEnd) : spec.sheenEnd, 1f},
-                Shader.TileMode.CLAMP));
-        topHighlight.setShader(spec.solid ? null : new LinearGradient(0, bounds.top, 0, bounds.top + Math.max(1f, h * 0.24f),
-                new int[] {darkGlass ? 0x38FFFFFF : 0x55FFFFFF, 0x00FFFFFF}, new float[] {0f, 1f}, Shader.TileMode.CLAMP));
-        // Lit from above and slightly from the left, as the glass surfaces are.
-        double angle = Math.toRadians(168);
-        float dx = (float) Math.sin(angle);
-        float dy = (float) -Math.cos(angle);
-        float length = Math.abs(bounds.width() * dx) + Math.abs(h * dy);
-        float cx = bounds.exactCenterX();
-        float cy = bounds.exactCenterY();
-        int rTop = darkGlass ? 0x42FFFFFF : spec.rimTop;
-        int rMid = darkGlass ? 0x16FFFFFF : spec.rimMid;
-        int rBot = darkGlass ? 0x1EFFFFFF : spec.rimBottom;
-        rim.setShader(new LinearGradient(cx - dx * length / 2f, cy - dy * length / 2f, cx + dx * length / 2f, cy + dy * length / 2f,
-                new int[] {rTop, rMid, rMid, rBot}, new float[] {0f, 0.32f, 0.66f, 1f}, Shader.TileMode.CLAMP));
+        rim.setShader(null);
+    }
+
+    private java.lang.ref.WeakReference<android.view.View> hostViewRef;
+    private final int[] hostLoc = new int[2];
+    private final int[] psvLoc = new int[2];
+    private final Rect srcRect = new Rect();
+
+    public void setHostView(android.view.View host) {
+        this.hostViewRef = host == null ? null : new java.lang.ref.WeakReference<>(host);
     }
 
     @Override
     public void draw(Canvas canvas) {
+        Context ctx = panelContext != null ? panelContext : menuContext;
+        if (!overStream && !overCrossWindowBlur && ctx != null
+                && AppThemePalette.isLiveBlurEffective(ctx) && !PortalBackgroundHelper.isRobolectric()) {
+            android.app.Activity act = PortalBackgroundHelper.activityOf(ctx);
+            PortalShaderView psv = PortalBackgroundHelper.getShaderView(act);
+            if (psv != null && psv.getWidth() > 0 && psv.getHeight() > 0) {
+                if (!portalTickRegistered) {
+                    portalTickRegistered = true;
+                    psv.registerFrostedDrawable(this);
+                }
+                android.graphics.Bitmap bmp = psv.getBlurredBitmap();
+                if (bmp != null && !bmp.isRecycled()) {
+                    int satPct = com.limelight.preferences.PreferenceConfiguration
+                            .readPreferences(ctx).blurSaturationPercent;
+                    android.graphics.ColorMatrix cm = new android.graphics.ColorMatrix();
+                    cm.setSaturation(Math.max(0f, Math.min(3f, satPct / 100f)));
+                    blurPaint.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
+                    Rect bounds = getBounds();
+                    android.view.View host = hostViewRef != null ? hostViewRef.get() : null;
+                    canvas.save();
+                    canvas.clipPath(shape);
+                    if (host != null && host.isAttachedToWindow()) {
+                        host.getLocationOnScreen(hostLoc);
+                        psv.getLocationOnScreen(psvLoc);
+                        int relX = hostLoc[0] - psvLoc[0];
+                        int relY = hostLoc[1] - psvLoc[1];
+                        float sx = bmp.getWidth() / (float) psv.getWidth();
+                        float sy = bmp.getHeight() / (float) psv.getHeight();
+                        int sl = Math.max(0, Math.min(bmp.getWidth() - 1, Math.round(relX * sx)));
+                        int st = Math.max(0, Math.min(bmp.getHeight() - 1, Math.round(relY * sy)));
+                        int sr = Math.max(sl + 1, Math.min(bmp.getWidth(), Math.round((relX + bounds.width()) * sx)));
+                        int sb = Math.max(st + 1, Math.min(bmp.getHeight(), Math.round((relY + bounds.height()) * sy)));
+                        srcRect.set(sl, st, sr, sb);
+                        canvas.drawBitmap(bmp, srcRect, bounds, blurPaint);
+                    } else {
+                        canvas.drawBitmap(bmp, null, bounds, blurPaint);
+                    }
+                    canvas.restore();
+                }
+            }
+        }
         canvas.drawPath(shape, fill);
-        if (spec.sheenEnd > 0f) canvas.drawPath(shape, sheen);
-        if (!spec.solid && topHighlight.getShader() != null) canvas.drawPath(innerRimShape, topHighlight);
-        canvas.drawPath(rimShape, rim);
-        if (spec.hairline != 0) canvas.drawPath(shape, hairline);
+        if (spec.rimWidth > 0f) {
+            rim.setShader(null);
+            if (ctx != null) {
+                rim.setColor(AppThemePalette.getCurrent(ctx).getCardRimColor());
+            }
+            rim.setStrokeWidth(spec.rimWidth);
+            canvas.drawPath(rimShape, rim);
+        }
     }
 
     /** The rim keeps a black panel apart from a black page. */

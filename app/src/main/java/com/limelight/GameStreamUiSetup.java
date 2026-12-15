@@ -132,6 +132,7 @@ final class GameStreamUiSetup {
         game.getWindow().getDecorView().setOnSystemUiVisibilityChangeListener(game);
         game.setVolumeControlStream(AudioManager.STREAM_MUSIC);
         game.setContentView(R.layout.activity_game);
+        game.portalOverlay = game.findViewById(R.id.portalConnectionOverlay);
         game.spinner = conn.showConnecting(game.getString(R.string.conn_establishing_msg));
 
         StreamLayers.Network startNetwork = null;
@@ -153,6 +154,14 @@ final class GameStreamUiSetup {
                 game, game.getIntent().getStringExtra(Game.EXTRA_PC_UUID), cachedCaps,
                 AppStreamSettings.profileUuid(game.app), AppStreamSettings.profileId(game.app), startNetwork,
                 startNetwork == null ? null : StreamScreen.from(game.getIntent()));
+        int overrideW = game.getIntent().getIntExtra(GameRecovery.EXTRA_SESSION_WIDTH, 0);
+        int overrideH = game.getIntent().getIntExtra(GameRecovery.EXTRA_SESSION_HEIGHT, 0);
+        if (overrideW > 0 && overrideH > 0) {
+            game.prefConfig.width = overrideW;
+            game.prefConfig.height = overrideH;
+            game.prefConfig.resolutionFollowsScreen = false;
+            game.prefConfig.virtualDisplay = true;
+        }
         if (DualScreen.isSecond(game.getIntent())) {
             DualScreen.configureSecond(game.prefConfig, game.getWindowManager().getDefaultDisplay());
         }

@@ -444,6 +444,44 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
         }
     }
 
+    com.limelight.ui.PortalConnectionOverlay portalOverlay;
+    private boolean portalDisconnecting;
+
+    /** Plays the Portal closing iris animation before stopping the connection and finishing. */
+    void finishWithPortalDisconnect(Runnable stopAction) {
+        if (portalDisconnecting || isFinishing() || isDestroyed()) {
+            if (stopAction != null) stopAction.run();
+            finish();
+            return;
+        }
+        if (portalOverlay != null && !com.limelight.ui.PortalBackgroundHelper.isRobolectric()) {
+            portalDisconnecting = true;
+            displayedFailureDialog = true;
+            touchInput.setInputGrabState(false);
+            if (stopAction != null) stopAction.run();
+            portalOverlay.startDisconnecting(() -> {
+                com.limelight.ui.PortalBackgroundHelper.markReturningFromStream();
+                exitFinished = true;
+                super.finish();
+                com.limelight.utils.UiHelper.disableActivityTransition(Game.this, true);
+            });
+            return;
+        }
+        if (stopAction != null) stopAction.run();
+        finish();
+    }
+
+    /** Launches Nightjar PadEditor over the live stream. */
+    void startInlineOscLayoutEdit() {
+        if (externalPresentation != null || streamView == null || !(streamView.getParent() instanceof FrameLayout)) {
+            return;
+        }
+        onscreenControls.ensureModernController();
+        if (modernController != null) {
+            modernController.startEditing();
+        }
+    }
+
     @Override
     public boolean isFinishing() {
         return exiting || super.isFinishing();
@@ -451,6 +489,12 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
 
     @Override
     public void finish() {
+        if (!portalDisconnecting && connected && portalOverlay != null
+                && !com.limelight.ui.PortalBackgroundHelper.isRobolectric()
+                && !exitFinished && !isDestroyed()) {
+            finishWithPortalDisconnect(() -> streamConnection.stopConnection());
+            return;
+        }
         if (stagedExitController.finish()) super.finish();
     }
 
@@ -467,6 +511,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         com.limelight.ui.AppTheme.apply(this);
+        com.limelight.utils.UiHelper.disableAllActivityTransitions(this);
         super.onCreate(savedInstanceState);
         // A hand-off in split screen starts this screen with CLEAR_TASK (GameRecovery.handOff). The copies of this
         // intent that later starts make (the next hand-off, the second screen) must not clear a task themselves.

@@ -296,13 +296,22 @@ public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
         if (card) {
             size(parentView.findViewById(R.id.grid_card), R.dimen.tile_height);
             MaterialCardView cardView = parentView.findViewById(R.id.grid_card);
-            cardView.setCardBackgroundColor(StageView.groupFill(context));
-            // The panel's lit edge; high contrast draws it solid.
-            boolean solid = AppTheme.isHighContrast(context);
-            cardView.setStrokeColor(solid ? ContextCompat.getColor(context, R.color.nj_hc_color_rim)
-                    : MaterialColors.getColor(cardView, R.attr.glassGroupRim));
-            cardView.setStrokeWidth(solid ? context.getResources().getDimensionPixelSize(R.dimen.nj_glass_chrome_solid_rim_width)
-                    : Math.max(1, Math.round(context.getResources().getDisplayMetrics().density * .75f)));
+            com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
+            cardView.setCardBackgroundColor(android.graphics.Color.TRANSPARENT);
+            cardView.setCardElevation(0f);
+            if (AppTheme.isHighContrast(context)) {
+                cardView.setStrokeColor(ContextCompat.getColor(context, R.color.nj_hc_color_rim));
+                cardView.setStrokeWidth(context.getResources().getDimensionPixelSize(R.dimen.nj_glass_chrome_solid_rim_width));
+            } else {
+                float outlineScale = Math.max(0f, PreferenceConfiguration.readPreferences(context).cardOutlineThicknessPercent / 100f);
+                int strokePx = outlineScale <= 0f ? 0 : Math.max(1, Math.round(context.getResources().getDisplayMetrics().density * outlineScale));
+                cardView.setStrokeColor(palette.getCardRimColor());
+                cardView.setStrokeWidth(strokePx);
+            }
+            View cardSurface = parentView.findViewById(R.id.grid_card_surface);
+            if (cardSurface instanceof com.limelight.ui.PcCardSurface) {
+                ((com.limelight.ui.PcCardSurface) cardSurface).refreshTheme(null);
+            }
             tiles.show(face, obj.details.uuid, obj.runningGame, state, TileBackdrops.Cut.SCREEN);
         } else {
             bindRow((PcRow) parentView, obj, running);
@@ -454,8 +463,7 @@ public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
         boolean tv = GlassForm.of(context) == GlassForm.TELEVISION;
         int accent = hc
                 ? ContextCompat.getColor(context, R.color.nj_hc_color_moon)
-                : MaterialColors.getColor(updateView, androidx.appcompat.R.attr.colorPrimary,
-                        ContextCompat.getColor(context, R.color.nj_color_moon_ink));
+                : com.limelight.ui.AppThemePalette.getCurrent(context).accent;
         if (actionable) {
             updateView.setText(context.getString(R.string.host_update_pill, version));
             updateView.setTextColor(accent);

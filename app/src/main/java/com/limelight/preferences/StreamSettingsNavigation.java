@@ -179,6 +179,15 @@ final class StreamSettingsNavigation {
         if (activity.twoPane && sections != null) {
             sections.post(() -> { if (!activity.isFinishing() && !activity.isDestroyed()) markRail(); });
         }
+        View settingsContainer = activity.findViewById(R.id.stream_settings);
+        if (settingsContainer != null && !com.limelight.ui.PortalBackgroundHelper.isRobolectric()) {
+            settingsContainer.post(() -> {
+                if (activity.isFinishing() || activity.isDestroyed()) return;
+                com.limelight.ui.OneUiThemeApplier.applyToActivity(activity);
+                com.limelight.ui.GlassHost gh = activity.findViewById(R.id.glass_host);
+                if (gh != null) gh.refreshGlass();
+            });
+        }
     }
 
     /** The preference list of the fragment in a pane, or null while it has no view. */
@@ -219,6 +228,7 @@ final class StreamSettingsNavigation {
             ((StreamSettings.RootFragment) fragment).mark(row);
         }
         if (activity.rail != null) {
+            activity.rail.refreshTheme();
             ListView list = listOf(R.id.settings_sections);
             activity.rail.setList(list);
             activity.rail.mark(list == null ? -1 : StreamSettings.RootFragment.positionOf(list, row));
@@ -516,21 +526,18 @@ final class StreamSettingsNavigation {
         }
     }
 
-    /** A recreated activity gets back the fragments of the layout it had; the other layout has no place for them. */
+    /** A recreated activity gets back the fragments of the layout it had; clear them so reloadSettings() mounts fresh panes. */
     void dropMisplacedPanes() {
         android.app.FragmentManager fragments = activity.getFragmentManager();
         android.app.Fragment sections = fragments.findFragmentById(R.id.settings_sections);
         android.app.Fragment content = fragments.findFragmentById(R.id.stream_settings);
         android.app.FragmentTransaction transaction = fragments.beginTransaction();
         boolean changed = false;
-        if (!activity.twoPane && sections != null) {
+        if (sections != null) {
             transaction.remove(sections);
             changed = true;
         }
-        // A wide screen's section that nobody picked would open inside it on a narrow one; the list shows instead.
-        boolean unpicked = !activity.twoPane && activity.section == null && activity.searchQuery.isEmpty()
-                && content instanceof StreamSettings.SettingsFragment;
-        if (unpicked || (activity.twoPane && content instanceof StreamSettings.RootFragment)) {
+        if (content != null) {
             transaction.remove(content);
             changed = true;
         }

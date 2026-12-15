@@ -147,9 +147,16 @@ public class DesktopControlsPanel extends LinearLayout {
         if (!bankEnabled(bank)) bank = "typing";
         // The stream's glass for what stays up while the game plays: no blur, the keys carry their own fill. The opacity
         // setting is the panel fill's alpha, as before; the keys stay opaque.
-        GlassPanelDrawable background = GlassPanelDrawable.hud(getContext(), new float[] {dp(18), dp(18), dp(18), dp(18), 0, 0, 0, 0});
+        float corner = dp(18);
+        GlassPanelDrawable background = GlassPanelDrawable.hud(getContext(), new float[] {corner, corner, corner, corner, 0, 0, 0, 0});
         background.setFillOpacity(config.opacityPercent / 100f);
         setBackground(background);
+        if (!PortalBackgroundHelper.isRobolectric()) {
+            android.app.Activity hostActivity = PortalBackgroundHelper.activityOf(getContext());
+            if (hostActivity != null) {
+                com.limelight.utils.UiHelper.attachPanelBackdropBlur(hostActivity, this, corner);
+            }
+        }
         addHeader();
 
         LinearLayout body = new LinearLayout(getContext());
@@ -439,15 +446,14 @@ public class DesktopControlsPanel extends LinearLayout {
 
     private void selected(MaterialButton button, boolean selected) {
         button.setSelected(selected);
+        AppThemePalette palette = AppThemePalette.getCurrent(getContext());
         if (button.getBackground() instanceof GlassControlDrawable) {
-            // A key's own drawable shows it selected.
-            applyKeyLabelStyle(button, selected, Math.max(0f, Math.min(1f, config.opacityPercent / 100f)));
+            button.setTextColor(selected ? palette.highlight : palette.getPrimaryTextColor());
             return;
         }
         button.setBackgroundTintList(ColorStateList.valueOf(selected ?
-                color(com.google.android.material.R.attr.colorPrimaryContainer) : Color.TRANSPARENT));
-        button.setTextColor(color(selected ? com.google.android.material.R.attr.colorOnPrimaryContainer :
-                com.google.android.material.R.attr.colorOnSurface));
+                ((0x44 << 24) | (palette.accent & 0x00FFFFFF)) : Color.TRANSPARENT));
+        button.setTextColor(selected ? palette.highlight : palette.getPrimaryTextColor());
     }
 
     private LinearLayout createPad() {

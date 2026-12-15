@@ -627,6 +627,8 @@ public class PcView extends NightjarActivity implements AdapterFragmentCallbacks
         if (existingEntry.changedSinceDrawn() || pcGridAdapter.awaitsCover()) {
             pcGridAdapter.notifyDataSetChanged();
         }
+        com.limelight.ui.GlassHost gh = findViewById(R.id.glass_host);
+        if (gh != null) gh.refreshGlass();
         if (added) {
             // Remove the "Discovery in progress" view only now that the grid has been told of the new PC (a new PC is always
             // news): a grid given an empty adapter takes no focus until the adapter reports a change, and the first PC's

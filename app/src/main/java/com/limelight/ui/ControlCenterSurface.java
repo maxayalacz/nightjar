@@ -269,14 +269,17 @@ final class ControlCenterSurface {
 
         Glass(Context context) {
             android.content.res.Resources res = context.getResources();
-            blurredFill = ContextCompat.getColor(context, R.color.nj_surface_control_center_fill);
-            bakedFill = ContextCompat.getColor(context, R.color.nj_surface_control_center_baked_fill);
+            AppThemePalette palette = AppThemePalette.getCurrent(context);
+            blurredFill = palette.getDialogSurfaceColor(true);
+            bakedFill = palette.getDialogSurfaceColor(false);
             solidFill = ContextCompat.getColor(context, R.color.nj_surface_control_center_solid_fill);
-            rimTop = ContextCompat.getColor(context, R.color.nj_surface_control_center_rim_top);
-            rimBottom = ContextCompat.getColor(context, R.color.nj_surface_control_center_rim_bottom);
+            rimTop = palette.getCardRimColor();
+            rimBottom = palette.getCardRimColor();
             solidRim = ContextCompat.getColor(context, R.color.nj_hc_color_rim);
             float density = res.getDisplayMetrics().density;
-            rimWidth = Math.max(1f, density);
+            float outlineScale = Math.max(0f, com.limelight.preferences.PreferenceConfiguration
+                    .readPreferences(context).cardOutlineThicknessPercent / 100f);
+            rimWidth = outlineScale <= 0f ? 0f : Math.max(1f, density * outlineScale);
             solidRimWidth = 2 * density;
             rim.setStyle(Paint.Style.STROKE);
         }
