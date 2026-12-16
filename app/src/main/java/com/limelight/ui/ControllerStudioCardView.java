@@ -296,25 +296,19 @@ public final class ControllerStudioCardView extends View {
     private void resolveThemeColors() {
         Context ctx = getContext();
         highContrast = AppTheme.isHighContrast(ctx);
-        inkColor = highContrast
-                ? 0xFFFFFFFF
-                : MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurface, 0xFFF5F7FA);
-        mutedColor = highContrast
-                ? 0xFFFFFFFF
-                : MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant, 0xFFB8C0CC);
-        moonColor = highContrast
-                ? ContextCompat.getColor(ctx, R.color.nj_hc_color_moon)
-                : MaterialColors.getColor(this, androidx.appcompat.R.attr.colorPrimary,
-                        ContextCompat.getColor(ctx, R.color.nj_color_moon));
-        onMoonColor = resolvePrimaryButtonInk(
-                MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnPrimary, 0xFF111318),
-                moonColor);
-        int surface = MaterialColors.getColor(this, com.google.android.material.R.attr.colorSurfaceContainerHigh, 0xFF171B24);
+        AppThemePalette palette = AppThemePalette.getCurrent(ctx);
+        inkColor = highContrast ? 0xFFFFFFFF : palette.getPrimaryTextColor();
+        mutedColor = highContrast ? 0xFFFFFFFF : palette.getSecondaryTextColor();
+        moonColor = highContrast ? ContextCompat.getColor(ctx, R.color.nj_hc_color_moon) : palette.accent;
+        int onAccent = ColorUtils.calculateLuminance(palette.accent) > 0.45 ? 0xFF0B0E14 : 0xFFFFFFFF;
+        onMoonColor = resolvePrimaryButtonInk(onAccent, moonColor);
         rimColor = highContrast
                 ? ContextCompat.getColor(ctx, R.color.nj_hc_color_rim)
-                : MaterialColors.getColor(this, R.attr.glassGroupRim, ColorUtils.setAlphaComponent(inkColor, 0x24));
-        cardFillColor = highContrast ? 0xFF000000 : ColorUtils.setAlphaComponent(surface, 0xEB);
-        accentInkColor = resolveAccentInk(moonColor, cardFillColor, inkColor, highContrast);
+                : palette.getCardRimColor();
+        cardFillColor = highContrast ? 0xFF000000 : palette.getFrostedCardTint(0x66121826);
+        accentInkColor = highContrast
+                ? resolveAccentInk(moonColor, cardFillColor, inkColor, true)
+                : palette.highlight;
         fontScale = Math.max(1f, getResources().getConfiguration().fontScale);
     }
 

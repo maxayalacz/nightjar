@@ -30,7 +30,7 @@ public final class OverlaySnapGuideView extends View {
     public OverlaySnapGuideView(Context context, AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
         float density = context.getResources().getDisplayMetrics().density;
-        guidePaint.setColor(0xDDFF7596);
+        guidePaint.setColor(AppThemePalette.withAlphaInt(AppThemePalette.getCurrent(context).highlight, 0xDD));
         guidePaint.setStyle(Paint.Style.STROKE);
         guidePaint.setStrokeWidth(Math.max(1.5f, 1.5f * density));
         guidePaint.setPathEffect(new DashPathEffect(new float[] { 8f * density, 5f * density }, 0f));

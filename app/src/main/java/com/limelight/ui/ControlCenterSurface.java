@@ -105,7 +105,12 @@ final class ControlCenterSurface {
                 // A stream whose window is going takes no new window: the baked panel needs none.
                 blur = null;
             }
-            if (blur == null) wanted = ControlCenterModel.BAKED;
+            if (blur == null && (PortalBackgroundHelper.isRobolectric() || !AppThemePalette.isLiveBlurEffective(owner))) {
+                wanted = ControlCenterModel.BAKED;
+            }
+        } else if (!PortalBackgroundHelper.isRobolectric() && !AppTheme.isHighContrast(owner)
+                && AppThemePalette.isLiveBlurEffective(owner)) {
+            wanted = ControlCenterModel.BLURRED;
         }
         kind = wanted;
         glass.show(kind);

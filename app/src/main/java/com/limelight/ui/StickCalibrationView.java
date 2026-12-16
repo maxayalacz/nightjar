@@ -51,29 +51,30 @@ public final class StickCalibrationView extends View {
         surfacePaint.setColor(0xFF141720);
         surfacePaint.setStyle(Paint.Style.FILL);
 
-        ringPaint.setColor(0xFF474E63);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        ringPaint.setColor(palette.getCardRimColor());
         ringPaint.setStyle(Paint.Style.STROKE);
         ringPaint.setStrokeWidth(1.5f * density);
 
-        guidePaint.setColor(0x55757D96);
+        guidePaint.setColor(AppThemePalette.withAlphaInt(palette.secondaryText, 0x55));
         guidePaint.setStyle(Paint.Style.STROKE);
         guidePaint.setStrokeWidth(density);
 
-        envelopeFillPaint.setColor(0x33CE1E49);
+        envelopeFillPaint.setColor(AppThemePalette.withAlphaInt(palette.accent, 0x33));
         envelopeFillPaint.setStyle(Paint.Style.FILL);
 
-        envelopeStrokePaint.setColor(0xAAFF7596);
+        envelopeStrokePaint.setColor(AppThemePalette.withAlphaInt(palette.highlight, 0xAA));
         envelopeStrokePaint.setStyle(Paint.Style.STROKE);
         envelopeStrokePaint.setStrokeWidth(1.5f * density);
 
-        centerMarkPaint.setColor(0xCCF5F7FA);
+        centerMarkPaint.setColor(AppThemePalette.withAlphaInt(palette.getPrimaryTextColor(), 0xCC));
         centerMarkPaint.setStyle(Paint.Style.STROKE);
         centerMarkPaint.setStrokeWidth(1.5f * density);
 
-        rawDotPaint.setColor(0xFF8B92A6);
+        rawDotPaint.setColor(palette.getSecondaryTextColor());
         rawDotPaint.setStyle(Paint.Style.FILL);
 
-        calibratedDotPaint.setColor(0xFFFF4D76);
+        calibratedDotPaint.setColor(palette.accent);
         calibratedDotPaint.setStyle(Paint.Style.FILL);
 
         pinpointPaint.setColor(0xFFFFFFFF);

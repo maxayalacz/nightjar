@@ -226,6 +226,10 @@ public class StageView extends View {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        if (!PortalBackgroundHelper.isRobolectric()
+                && PortalBackgroundHelper.getShaderView(PortalBackgroundHelper.activityOf(getContext())) != null) {
+            return;
+        }
         int w = getWidth();
         int h = getHeight();
         if (w != shadedW || h != shadedH) {

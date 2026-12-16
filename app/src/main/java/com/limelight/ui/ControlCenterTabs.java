@@ -70,8 +70,9 @@ final class ControlCenterTabs {
             track.setColor(0xFF000000);
             track.setStroke(Math.round(2 * density), ContextCompat.getColor(context, R.color.nj_hc_color_rim));
         } else if (television) {
-            track.setColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_rail_fill));
-            track.setStroke(Math.max(1, Math.round(density)), ContextCompat.getColor(context, R.color.nj_glass_chrome_live_rim_top));
+            AppThemePalette trackPalette = AppThemePalette.getCurrent(context);
+            track.setColor(trackPalette.getFrostedCardTint(0x44121826));
+            track.setStroke(Math.max(1, Math.round(density)), trackPalette.getCardRimColor());
         } else {
             track.setColor(android.graphics.Color.TRANSPARENT);
         }

@@ -66,26 +66,37 @@ public class SettingsPreviewCard extends LinearLayout {
         applyLook();
     }
 
-    /** The card's colours for its look, and for the Obsidian Ruby selected container while it is the chosen one. */
+    public void refreshTheme() {
+        applyLook();
+    }
+
+    /** The card's colours for its look, and for the active theme selected container while it is the chosen one. */
     private void applyLook() {
         Context context = getContext();
         AppTheme.Look look = AppTheme.look(context);
-        int label = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, 0xFFF5F7FA);
-        int secondary = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, 0xFFC7CDD9);
-        int onChosen = MaterialColors.getColor(context, R.attr.glassOnSelected, label);
+        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
+        int label = palette.getPrimaryTextColor();
+        int secondary = palette.getSecondaryTextColor();
         inks.linesOnly = look == AppTheme.Look.HIGH_CONTRAST;
         if (chosen) {
-            // On the ruby selected container the picture draws in its own crisp ink.
-            inks.accent = onChosen;
-            inks.neutral = inks.linesOnly ? onChosen : secondary;
+            inks.accent = inks.linesOnly ? label : palette.highlight;
+            inks.neutral = inks.linesOnly ? label : secondary;
         } else {
-            inks.accent = ResourcesCompat.getColor(getResources(), look == AppTheme.Look.DAY ? R.color.nj_day_color_moon_ink
-                    : inks.linesOnly ? R.color.nj_hc_color_moon : R.color.nj_color_on_selected, null);
+            inks.accent = inks.linesOnly
+                    ? ResourcesCompat.getColor(getResources(), R.color.nj_hc_color_moon, null)
+                    : palette.accent;
             inks.neutral = inks.linesOnly ? label : secondary;
         }
-        fillColor = MaterialColors.getColor(context, chosen ? R.attr.glassSelectedFill : R.attr.glassControlFill, 0x14FFFFFF);
-        rimColor = MaterialColors.getColor(context, chosen ? R.attr.glassSelectedRim : R.attr.glassControlRim, 0x29FFFFFF);
-        ringColor = MaterialColors.getColor(context, R.attr.glassRing, label);
+        if (inks.linesOnly) {
+            fillColor = MaterialColors.getColor(context, chosen ? R.attr.glassSelectedFill : R.attr.glassControlFill, 0x14FFFFFF);
+            rimColor = MaterialColors.getColor(context, chosen ? R.attr.glassSelectedRim : R.attr.glassControlRim, 0x29FFFFFF);
+        } else {
+            fillColor = chosen
+                    ? com.limelight.ui.AppThemePalette.withAlphaInt(palette.accent, 0x42)
+                    : palette.getFrostedCardTint(0x40121826);
+            rimColor = chosen ? palette.highlight : palette.getCardRimColor();
+        }
+        ringColor = inks.linesOnly ? label : palette.highlight;
         invalidate();
     }
 

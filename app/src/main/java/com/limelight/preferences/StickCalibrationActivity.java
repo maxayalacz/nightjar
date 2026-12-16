@@ -139,7 +139,7 @@ public class StickCalibrationActivity extends NightjarActivity
 
         stepBadgeView = new TextView(this);
         stepBadgeView.setTextAppearance(this, R.style.TextAppearance_Nightjar_Label);
-        stepBadgeView.setTextColor(0xFFFF7596);
+        stepBadgeView.setTextColor(com.limelight.ui.AppThemePalette.getCurrent(this).highlight);
         stepBadgeView.setPadding(0, 0, 0, gap / 3);
         root.addView(stepBadgeView);
 

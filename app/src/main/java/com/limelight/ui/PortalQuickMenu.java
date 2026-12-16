@@ -875,10 +875,16 @@ public final class PortalQuickMenu {
                 host::setDisableWarningsLive);
 
         if (onOpenFullMenu != null) {
-            addDrawerActionButton(overlayContent, ctx, "More Nightjar Options…", () -> {
+            LinearLayout ccWrap = new LinearLayout(ctx);
+            ccWrap.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            wrapLp.topMargin = dp(8f);
+            addDrawerActionButton(ccWrap, ctx, "Nightjar Control Center…", () -> {
                 dismiss();
                 onOpenFullMenu.run();
             });
+            body.addView(ccWrap, wrapLp);
         }
 
         scrollView.addView(body, new FrameLayout.LayoutParams(

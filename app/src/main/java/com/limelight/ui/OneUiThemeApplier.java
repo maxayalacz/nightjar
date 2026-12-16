@@ -177,6 +177,32 @@ public final class OneUiThemeApplier {
                     new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
                     new int[]{palette.accent, palette.secondaryText});
             cb.setButtonTintList(tint);
+        } else if (view instanceof com.google.android.material.progressindicator.BaseProgressIndicator<?>) {
+            com.google.android.material.progressindicator.BaseProgressIndicator<?> pi =
+                    (com.google.android.material.progressindicator.BaseProgressIndicator<?>) view;
+            pi.setIndicatorColor(palette.accent);
+            pi.setTrackColor(AppThemePalette.withAlphaInt(palette.secondaryText, 0x38));
+        } else if (view instanceof com.google.android.material.slider.Slider) {
+            com.google.android.material.slider.Slider slider = (com.google.android.material.slider.Slider) view;
+            ColorStateList accentCsl = ColorStateList.valueOf(palette.accent);
+            slider.setThumbTintList(ColorStateList.valueOf(palette.highlight));
+            slider.setTrackActiveTintList(accentCsl);
+            slider.setTrackInactiveTintList(ColorStateList.valueOf(AppThemePalette.withAlphaInt(palette.secondaryText, 0x44)));
+            slider.setHaloTintList(ColorStateList.valueOf(AppThemePalette.withAlphaInt(palette.accent, 0x44)));
+        } else if (view instanceof com.google.android.material.textfield.TextInputLayout) {
+            com.google.android.material.textfield.TextInputLayout til =
+                    (com.google.android.material.textfield.TextInputLayout) view;
+            int[][] boxStates = new int[][]{
+                    new int[]{android.R.attr.state_focused},
+                    new int[]{android.R.attr.state_hovered},
+                    new int[]{}
+            };
+            ColorStateList boxColors = new ColorStateList(boxStates, new int[]{
+                    palette.accent, palette.highlight, palette.getCardRimColor()
+            });
+            til.setBoxStrokeColorStateList(boxColors);
+            til.setHintTextColor(ColorStateList.valueOf(palette.highlight));
+            til.setDefaultHintTextColor(ColorStateList.valueOf(palette.getSecondaryTextColor()));
         } else if (view instanceof SeekBar) {
             SeekBar sb = (SeekBar) view;
             sb.setProgressTintList(ColorStateList.valueOf(palette.accent));
@@ -186,6 +212,12 @@ public final class OneUiThemeApplier {
             ProgressBar pb = (ProgressBar) view;
             pb.setIndeterminateTintList(ColorStateList.valueOf(palette.accent));
             pb.setProgressTintList(ColorStateList.valueOf(palette.accent));
+            pb.setProgressBackgroundTintList(ColorStateList.valueOf(AppThemePalette.withAlphaInt(palette.secondaryText, 0x38)));
+        }
+        if (view instanceof com.limelight.preferences.SettingsPreviewCard) {
+            ((com.limelight.preferences.SettingsPreviewCard) view).refreshTheme();
+        } else if (view instanceof ControllerStudioCardView) {
+            ((ControllerStudioCardView) view).invalidate();
         }
 
         // Theme TextViews (preserve destructive red text & GlassButton moon contrast)

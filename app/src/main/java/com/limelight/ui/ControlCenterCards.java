@@ -261,14 +261,15 @@ final class ControlCenterCards {
         }
     }
 
-    /** The label ink: crisp white at rest, Rubylight Ruby text-on-dark (#FF7596) for active icons/tabs. */
+    /** The label ink: primary text at rest, active theme highlight for active icons/tabs. */
     private static ColorStateList ink(Context context, boolean rubyWhenOn) {
-        int label = ContextCompat.getColor(context, R.color.nj_surface_control_center_label);
-        int ruby = ContextCompat.getColor(context,
-                AppTheme.isHighContrast(context) ? R.color.nj_hc_color_moon : R.color.nj_color_moon_ink);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int label = palette.getPrimaryTextColor();
+        int accent = AppTheme.isHighContrast(context)
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.highlight;
         return new ColorStateList(new int[][] {new int[] {android.R.attr.state_checked},
                 new int[] {android.R.attr.state_selected}, new int[] {}},
-                new int[] {rubyWhenOn ? ruby : label, rubyWhenOn ? ruby : label, label});
+                new int[] {rubyWhenOn ? accent : label, rubyWhenOn ? accent : label, label});
     }
 
     /** The cards of a page, two to a row. */
@@ -389,10 +390,11 @@ final class ControlCenterCards {
             text.append(state);
             text.setSpan(new android.text.style.TextAppearanceSpan(context, R.style.TextAppearance_Nightjar_TileDetail),
                     start, text.length(), 0);
+            AppThemePalette palette = AppThemePalette.getCurrent(context);
             int stateColor = card.isChecked()
-                    ? ContextCompat.getColor(context, AppTheme.isHighContrast(context)
-                            ? R.color.nj_hc_color_moon : R.color.nj_color_moon_ink)
-                    : ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary);
+                    ? (AppTheme.isHighContrast(context)
+                            ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.highlight)
+                    : palette.getSecondaryTextColor();
             text.setSpan(new android.text.style.ForegroundColorSpan(stateColor), start, text.length(), 0);
             card.setText(text);
         }
@@ -507,19 +509,20 @@ final class ControlCenterCards {
     /** A quiet line on a page: something the stream says, with nothing to press. A screen reader reads it in its place. */
     static TextView notice(Context context, LinearLayout content, int icon, CharSequence text) {
         Resources res = context.getResources();
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
         int gap = res.getDimensionPixelSize(R.dimen.control_center_gap);
         TextView notice = new TextView(context);
         notice.setText(text);
         notice.setTextAppearance(context, television(context)
                 ? R.style.TextAppearance_Nightjar_Supporting : R.style.TextAppearance_Nightjar_Caption);
-        notice.setTextColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary));
+        notice.setTextColor(palette.getSecondaryTextColor());
         notice.setGravity(Gravity.CENTER_VERTICAL);
         Drawable mark = androidx.appcompat.content.res.AppCompatResources.getDrawable(context, icon);
         if (mark != null) {
             int size = res.getDimensionPixelSize(R.dimen.stream_menu_footer_icon);
             mark = mark.mutate();
             mark.setBounds(0, 0, size, size);
-            mark.setTint(ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary));
+            mark.setTint(palette.getSecondaryTextColor());
             notice.setCompoundDrawablesRelative(mark, null, null, null);
             notice.setCompoundDrawablePadding(gap);
         }
@@ -527,16 +530,15 @@ final class ControlCenterCards {
         float density = res.getDisplayMetrics().density;
         android.graphics.drawable.GradientDrawable fill = new android.graphics.drawable.GradientDrawable();
         fill.setCornerRadius(res.getDimension(R.dimen.nj_radius_tile));
-        fill.setColor(highContrast ? 0 : ContextCompat.getColor(context, R.color.nj_surface_control_center_rail_fill));
+        fill.setColor(highContrast ? 0 : palette.getFrostedCardTint(0x42121826));
         if (highContrast) {
             fill.setStroke(Math.round(2 * density), ContextCompat.getColor(context, R.color.nj_hc_color_rim));
             notice.setBackground(fill);
         } else {
-            fill.setStroke(Math.max(1, Math.round(density)),
-                    ContextCompat.getColor(context, R.color.nj_surface_control_center_card_rim));
+            fill.setStroke(Math.max(1, Math.round(density)), palette.getCardRimColor());
             android.graphics.drawable.GradientDrawable bar = new android.graphics.drawable.GradientDrawable();
             bar.setCornerRadius(2 * density);
-            bar.setColor(ContextCompat.getColor(context, R.color.nj_color_moon));
+            bar.setColor(palette.accent);
             android.graphics.drawable.LayerDrawable layered = new android.graphics.drawable.LayerDrawable(
                     new Drawable[] {fill, bar});
             int insetV = Math.round(8 * density);
@@ -573,10 +575,10 @@ final class ControlCenterCards {
         if (!tv) {
             button.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13.5f);
         }
-        int titleInk = ContextCompat.getColor(context, R.color.nj_surface_control_center_label);
-        int accentInk = ContextCompat.getColor(context, hc ? R.color.nj_hc_color_moon : R.color.nj_color_moon_ink);
-        int detailInk = ContextCompat.getColor(context,
-                hc ? R.color.nj_surface_control_center_label : R.color.nj_surface_control_center_label_secondary);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int titleInk = palette.getPrimaryTextColor();
+        int accentInk = hc ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.highlight;
+        int detailInk = hc ? titleInk : palette.getSecondaryTextColor();
         android.text.SpannableStringBuilder text = new android.text.SpannableStringBuilder(label);
         if (detail != null && detail.length() > 0) {
             text.append('\n');
@@ -625,7 +627,10 @@ final class ControlCenterCards {
     static MaterialButton primary(Context context, CharSequence label, String back) {
         Resources res = context.getResources();
         MaterialButton button = new MaterialButton(context, null, androidx.appcompat.R.attr.borderlessButtonStyle);
-        int ink = ContextCompat.getColor(context, AppTheme.isHighContrast(context) ? android.R.color.black : R.color.nj_color_on_moon);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int ink = AppTheme.isHighContrast(context)
+                ? android.graphics.Color.BLACK
+                : (androidx.core.graphics.ColorUtils.calculateLuminance(palette.accent) > 0.45 ? 0xFF0B0E14 : 0xFFFFFFFF);
         button.setText(label);
         button.setAllCaps(false);
         button.setTextAppearance(context, R.style.TextAppearance_Nightjar_Label);

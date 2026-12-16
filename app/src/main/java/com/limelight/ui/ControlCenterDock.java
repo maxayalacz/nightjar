@@ -48,7 +48,8 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
     private final Context context;
     private final boolean television;
     private final int spacing;
-    private final LinearLayout panel, column, footer;
+    private final android.widget.FrameLayout panel;
+    private final LinearLayout panelContent, column, footer;
     private final ActionSheet.FooterBar exits;
     private final ActionSheetRows.HeaderViews header;
     private final ControlCenterTabs tabs;
@@ -105,10 +106,11 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
         }
 
         glass = new ControlCenterSurface.Glass(context);
-        panel = new LinearLayout(context);
-        panel.setOrientation(LinearLayout.VERTICAL);
+        panel = new android.widget.FrameLayout(context);
         panel.setBackground(glass);
         panel.setClipToOutline(true);
+        panelContent = new LinearLayout(context);
+        panelContent.setOrientation(LinearLayout.VERTICAL);
         ViewCompat.setAccessibilityPaneTitle(panel, title);
         column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
@@ -116,13 +118,13 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
                 () -> { if (backHandler != null) backHandler.run(); }, this::dismiss);
         // Return to stream stands under every page: the header needs no close of its own.
         header.panelClose.setVisibility(View.GONE);
-        int label = ContextCompat.getColor(context, R.color.nj_surface_control_center_label);
-        header.heading.setTextColor(label);
-        header.subtitle.setTextColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary));
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        header.heading.setTextColor(palette.getPrimaryTextColor());
+        header.subtitle.setTextColor(palette.getSecondaryTextColor());
         if (!television) {
             header.heading.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16f);
             header.subtitle.setTextAppearance(context, R.style.TextAppearance_Nightjar_Caption);
-            header.subtitle.setTextColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary));
+            header.subtitle.setTextColor(palette.getSecondaryTextColor());
         }
         column.addView(header.header);
         tabs = new ControlCenterTabs(context, spacing, edge, padVendor);
@@ -187,7 +189,8 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
         boolean sheet = isSheet();
         boolean low = ControlCenterCards.isLowWindow(context, windowHeightDp);
         panel.removeAllViews();
-        panel.setOrientation(LinearLayout.VERTICAL);
+        panelContent.removeAllViews();
+        panelContent.setOrientation(LinearLayout.VERTICAL);
         float r = res.getDimension(sheet ? R.dimen.nj_radius_sheet : R.dimen.nj_radius_panel);
         float[] radii = sheet ? new float[] {r, r, r, r, 0, 0, 0, 0} : new float[] {r, r, r, r, r, r, r, r};
         glass.setRadii(radii);
@@ -202,8 +205,13 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
         int footerTop = low ? Math.round(4 * density) : television ? Math.round(4 * density) : spacing;
         int footerBottom = low ? Math.round(6 * density) : television ? Math.round(8 * density) : edge;
         footer.setPadding(edge, footerTop, edge, footerBottom);
-        if (sheet) ActionSheetRows.addGrabber(panel, context, spacing);
-        panel.addView(column, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        if (sheet) ActionSheetRows.addGrabber(panelContent, context, spacing);
+        panelContent.addView(column, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        panel.addView(panelContent, new android.widget.FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (!PortalBackgroundHelper.isRobolectric() && AppThemePalette.isLiveBlurEffective(owner)) {
+            com.limelight.utils.UiHelper.attachPanelBackdropBlur(owner, panel, r);
+        }
         placeActions();
         frame.place(sheet, compact, television, radii, page.scroll());
     }

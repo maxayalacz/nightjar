@@ -78,45 +78,46 @@ public final class RadialQuickWheelView extends View {
     public RadialQuickWheelView(Context context, AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
         float density = context.getResources().getDisplayMetrics().density;
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
 
         scrimPaint.setColor(0x7A090B10);
         scrimPaint.setStyle(Paint.Style.FILL);
 
-        sectorFillPaint.setColor(0xDE161922);
+        sectorFillPaint.setColor(palette.getFrostedCardTint(0xDE161922));
         sectorFillPaint.setStyle(Paint.Style.FILL);
 
-        sectorSelectedFillPaint.setColor(0xEBCE1E49);
+        sectorSelectedFillPaint.setColor(AppThemePalette.withAlphaInt(palette.accent, 0xEB));
         sectorSelectedFillPaint.setStyle(Paint.Style.FILL);
 
         sectorDangerSelectedFillPaint.setColor(0xEBB51936);
         sectorDangerSelectedFillPaint.setStyle(Paint.Style.FILL);
 
-        sectorStrokePaint.setColor(0x7043495E);
+        sectorStrokePaint.setColor(palette.getCardRimColor());
         sectorStrokePaint.setStyle(Paint.Style.STROKE);
         sectorStrokePaint.setStrokeWidth(Math.max(1f, 1.25f * density));
 
-        sectorAccentArcPaint.setColor(0xFFFF7596);
+        sectorAccentArcPaint.setColor(palette.highlight);
         sectorAccentArcPaint.setStyle(Paint.Style.STROKE);
         sectorAccentArcPaint.setStrokeWidth(Math.max(2f, 3f * density));
         sectorAccentArcPaint.setStrokeCap(Paint.Cap.ROUND);
 
-        hubFillPaint.setColor(0xEE101219);
+        hubFillPaint.setColor(palette.getFrostedCardTint(0xEE101219));
         hubFillPaint.setStyle(Paint.Style.FILL);
 
-        hubStrokePaint.setColor(0x99F5F7FA);
+        hubStrokePaint.setColor(palette.getCardRimColor());
         hubStrokePaint.setStyle(Paint.Style.STROKE);
         hubStrokePaint.setStrokeWidth(Math.max(1.5f, 1.8f * density));
 
-        countdownTrackPaint.setColor(0x44FF7596);
+        countdownTrackPaint.setColor(AppThemePalette.withAlphaInt(palette.highlight, 0x44));
         countdownTrackPaint.setStyle(Paint.Style.STROKE);
         countdownTrackPaint.setStrokeWidth(Math.max(3f, 4.5f * density));
 
-        countdownArcPaint.setColor(0xFFFF4F73);
+        countdownArcPaint.setColor(palette.accent);
         countdownArcPaint.setStyle(Paint.Style.STROKE);
         countdownArcPaint.setStrokeWidth(Math.max(3f, 4.5f * density));
         countdownArcPaint.setStrokeCap(Paint.Cap.ROUND);
 
-        labelPaint.setColor(0xFFDDE2F0);
+        labelPaint.setColor(palette.getPrimaryTextColor());
         labelPaint.setTextAlign(Paint.Align.CENTER);
         labelPaint.setTypeface(Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL));
 
