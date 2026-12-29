@@ -468,6 +468,8 @@ public class SettingsKeysTest {
         reads.put("checkbox_frame_warp", new Read(false, true, c -> c.frameWarp));
         reads.put("checkbox_motion_cover", new Read(false, true, c -> c.motionCover));
         reads.put("list_frame_generation", new Read("off", "chip", c -> c.frameGeneration.value));
+        reads.put("checkbox_ignore_synth_events", new Read(false, true, c -> c.ignoreSynthEvents));
+        reads.put("checkbox_osc_live_blur", new Read(false, true, c -> c.oscLiveBlur));
         return reads;
     }
 

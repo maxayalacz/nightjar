@@ -2,7 +2,7 @@
 <!-- What a search on Home finds, on the plain canvas under the field: a chip for each store, then the covers. -->
 <merge xmlns:android="http://schemas.android.com/apk/res/android">
     <View android:id="@+id/home_search_sky" android:layout_width="match_parent" android:layout_height="match_parent"
-        android:background="?attr/glassCanvas" android:visibility="gone" android:clickable="true" android:focusable="false"
+        android:background="@android:color/transparent" android:visibility="gone" android:clickable="true" android:focusable="false"
         android:importantForAccessibility="no" />
     <com.limelight.console.SearchResultsView android:id="@+id/home_search_results"
         android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone"

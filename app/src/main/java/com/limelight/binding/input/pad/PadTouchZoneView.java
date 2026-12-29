@@ -189,12 +189,12 @@ final class PadTouchZoneView extends View {
         float h = getHeight();
         if (w <= 0f || h <= 0f) return;
         try {
-            if (effectiveBoxOpacity > 0f) {
+            if (effectiveBoxOpacity > 0f && skin.rimWidth > 0f) {
                 skin.setOpacity(effectiveBoxOpacity);
                 float inset = 2f * density;
                 rect.set(inset, inset, w - inset, h - inset);
                 float radius = 12f * density;
-                Paint border = skin.line(PadSkin70.alpha(skin.rim, 0.35f), density);
+                Paint border = skin.line(PadSkin70.alpha(skin.rim, 0.35f), skin.scaledStroke(density));
                 canvas.drawRoundRect(rect, radius, radius, border);
             }
             if (!handler.isActive() || effectiveIndicatorOpacity <= 0f) return;
@@ -231,19 +231,24 @@ final class PadTouchZoneView extends View {
         skin.disc(canvas, ox, oy, travel, travel, skin.fill, socketRim, 0f);
         float wellR = travel * 0.85f;
         canvas.drawCircle(ox, oy, wellR, skin.fill(PadSkin70.SOCKET_WELL));
-        canvas.drawCircle(ox, oy, wellR, skin.line(
-                sprinting ? PadSkin70.alpha(skin.pressedRim, 0.65f) : PadSkin70.alpha(skin.rim, 0.36f),
-                1.2f * density));
-        canvas.drawCircle(ox, oy, travel * 0.56f, skin.line(PadSkin70.alpha(skin.rim, 0.18f), density));
+        if (skin.rimWidth > 0f) {
+            canvas.drawCircle(ox, oy, wellR, skin.line(
+                    sprinting ? PadSkin70.alpha(skin.pressedRim, 0.65f) : PadSkin70.alpha(skin.rim, 0.36f),
+                    skin.scaledStroke(1.2f * density)));
+            canvas.drawCircle(ox, oy, travel * 0.56f,
+                    skin.line(PadSkin70.alpha(skin.rim, 0.18f), skin.scaledStroke(density)));
+        }
 
         // Auto-sprint forward outer rim guide + active sprint highlight.
-        if (wasd && zone.autoSprint) {
+        if (wasd && zone.autoSprint && (skin.rimWidth > 0f || sprinting)) {
             float sprintR = travel + 4.5f * density;
             float arcHalf = PadTouchZoneHandler.SPRINT_ENGAGE_ARC_DEG;
             rect.set(ox - sprintR, oy - sprintR, ox + sprintR, oy + sprintR);
             int sprintColor = sprinting ? skin.pressedRim : PadSkin70.alpha(skin.rim, 0.40f);
-            canvas.drawArc(rect, -90f - arcHalf, arcHalf * 2f, false,
-                    skin.line(sprintColor, (sprinting ? 2.6f : 1.3f) * density));
+            float sprintW = sprinting
+                    ? Math.max(2f * density, skin.scaledStroke(2.6f * density))
+                    : skin.scaledStroke(1.3f * density);
+            canvas.drawArc(rect, -90f - arcHalf, arcHalf * 2f, false, skin.line(sprintColor, sprintW));
         }
 
         // Directional W/A/S/D markers (MOVE_WASD) or 4 crisp compass ticks (MOVE_STICK).
@@ -269,9 +274,12 @@ final class PadTouchZoneView extends View {
             float angle = (float) Math.toDegrees(Math.atan2(-sy, sx));
             float sweep = 34f + 52f * mag;
             float ringR = travel - skin.rimWidth * 0.5f;
+            float arcW = skin.rimWidth > 0f
+                    ? skin.rimWidth + (1f + 1.8f * mag) * density
+                    : (1f + 1.8f * mag) * density;
             rect.set(ox - ringR, oy - ringR, ox + ringR, oy + ringR);
             canvas.drawArc(rect, angle - sweep * 0.5f, sweep, false,
-                    skin.line(skin.pressedRim, skin.rimWidth + (1f + 1.8f * mag) * density));
+                    skin.line(skin.pressedRim, arcW));
         }
 
         // Clamped thumbstick cap matching PadPainter's concave dish aesthetic.
@@ -290,8 +298,10 @@ final class PadTouchZoneView extends View {
         int capRim = sprinting || mag > 0.05f ? skin.pressedRim : skin.rim;
         skin.disc(canvas, kx, ky, knobR, knobR, capBody, capRim, 0f);
         canvas.drawCircle(kx, ky, knobR * 0.64f, skin.fill(PadSkin70.SOCKET_WELL));
-        canvas.drawCircle(kx, ky, knobR * 0.64f,
-                skin.line(PadSkin70.alpha(capRim, 0.62f), 1.25f * density));
+        if (skin.rimWidth > 0f) {
+            canvas.drawCircle(kx, ky, knobR * 0.64f,
+                    skin.line(PadSkin70.alpha(capRim, 0.62f), skin.scaledStroke(1.25f * density)));
+        }
         canvas.drawCircle(kx, ky, Math.max(2f * density, knobR * 0.11f), skin.fill(capRim));
     }
 
@@ -301,8 +311,11 @@ final class PadTouchZoneView extends View {
         if (active) {
             canvas.drawRoundRect(rect, corner, corner, skin.fill(PadSkin70.alpha(skin.pressedFill, 0.85f)));
         }
-        canvas.drawRoundRect(rect, corner, corner,
-                skin.line(active ? skin.pressedRim : PadSkin70.alpha(skin.rim, 0.42f), density));
+        if (skin.rimWidth > 0f) {
+            canvas.drawRoundRect(rect, corner, corner,
+                    skin.line(active ? skin.pressedRim : PadSkin70.alpha(skin.rim, 0.42f),
+                            skin.scaledStroke(density)));
+        }
         skin.text(canvas, letter, cx, cy, half * 1.18f);
     }
 

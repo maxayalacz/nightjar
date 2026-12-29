@@ -192,30 +192,39 @@ public final class RadialQuickWheelView extends View {
             hubTitlePaint.setColor(Color.WHITE);
             hubSubPaint.setColor(Color.WHITE);
         } else {
-            int ink = ContextCompat.getColor(ctx, R.color.nj_surface_control_center_label);
-            int moonInk = ContextCompat.getColor(ctx, R.color.nj_color_moon_ink);
-            scrimPaint.setColor(ContextCompat.getColor(ctx, R.color.nj_surface_control_center_scrim));
-            sectorFillPaint.setColor(ContextCompat.getColor(ctx, R.color.nj_surface_control_center_fill));
-            sectorDisabledFillPaint.setColor(ContextCompat.getColor(ctx, R.color.nj_surface_control_center_rail_fill));
-            sectorSelectedFillPaint.setColor(ContextCompat.getColor(ctx, R.color.nj_color_moon));
+            AppThemePalette palette = AppThemePalette.getCurrent(ctx);
+            int ink = palette.getPrimaryTextColor();
+            int onAccent = androidx.core.graphics.ColorUtils.calculateLuminance(palette.accent) > 0.45
+                    ? 0xFF0B0E14 : 0xFFFFFFFF;
+            scrimPaint.setColor(AppThemePalette.withAlphaInt(palette.background, 0x80));
+            sectorFillPaint.setColor(palette.getFrostedCardTint(0xCC121826));
+            sectorDisabledFillPaint.setColor(AppThemePalette.withAlphaInt(palette.surface, 0x88));
+            sectorSelectedFillPaint.setColor(AppThemePalette.withAlphaInt(palette.accent, 0xEB));
             sectorDangerSelectedFillPaint.setColor(ContextCompat.getColor(ctx, R.color.nj_color_danger_fill));
-            sectorStrokePaint.setColor(ContextCompat.getColor(ctx, R.color.nj_surface_control_center_rim_top));
+            sectorStrokePaint.setColor(palette.getCardRimColor());
             sectorStrokePaint.setStrokeWidth(Math.max(1f, density));
-            sectorAccentArcPaint.setColor(moonInk);
+            sectorAccentArcPaint.setColor(palette.highlight);
             sectorAccentArcPaint.setStrokeWidth(Math.max(2f, 3f * density));
-            hubFillPaint.setColor(ContextCompat.getColor(ctx, R.color.nj_surface_control_center_fill));
+            hubFillPaint.setColor(palette.getFrostedCardTint(0xE0121826));
+            hubStrokePaint.setColor(palette.getCardRimColor());
             hubStrokePaint.setStrokeWidth(Math.max(1.5f, 2f * density));
-            countdownTrackPaint.setColor(ContextCompat.getColor(ctx, R.color.nj_surface_control_center_card_fill));
+            countdownTrackPaint.setColor(AppThemePalette.withAlphaInt(palette.highlight, 0x44));
             countdownTrackPaint.setStrokeWidth(Math.max(3f, 4.5f * density));
-            countdownArcPaint.setColor(moonInk);
+            countdownArcPaint.setColor(palette.accent);
             countdownArcPaint.setStrokeWidth(Math.max(3f, 4.5f * density));
             labelPaint.setColor(ink);
             disabledLabelPaint.setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(ink, Math.round(255 * DISABLED)));
-            selectedLabelPaint.setColor(ContextCompat.getColor(ctx, R.color.nj_color_on_moon));
+            selectedLabelPaint.setColor(onAccent);
             dangerSelectedLabelPaint.setColor(ContextCompat.getColor(ctx, R.color.nj_color_on_danger_fill));
             hubTitlePaint.setColor(ink);
-            hubSubPaint.setColor(ContextCompat.getColor(ctx, R.color.nj_surface_control_center_label_secondary));
+            hubSubPaint.setColor(palette.getSecondaryTextColor());
         }
+    }
+
+    /** Re-reads all wheel paints from the active {@link AppThemePalette}. */
+    public void refreshTheme() {
+        applyThemeColors();
+        invalidate();
     }
 
     @Override
@@ -469,8 +478,9 @@ public final class RadialQuickWheelView extends View {
                     centerX, centerY + hubSubPaint.getTextSize() * 0.95f, hubTextMaxWidth, 2, hubSubPaint, 8.5f * density);
         } else {
             if (!highContrast) {
-                hubStrokePaint.setColor(ContextCompat.getColor(getContext(), selectedSector == StartRadialWheelState.SECTOR_NONE
-                        ? R.color.nj_color_moon_ink : R.color.nj_surface_control_center_card_fill));
+                AppThemePalette palette = AppThemePalette.getCurrent(getContext());
+                hubStrokePaint.setColor(selectedSector == StartRadialWheelState.SECTOR_NONE
+                        ? palette.accent : palette.getCardRimColor());
             }
             canvas.drawCircle(centerX, centerY, hubRadius, hubStrokePaint);
             String title = selectedSector >= 0 && selectedSector < labels.length

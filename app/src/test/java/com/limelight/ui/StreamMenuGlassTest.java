@@ -114,7 +114,8 @@ public class StreamMenuGlassTest {
             assertEquals(ControlCenterModel.BAKED, menu.sheet().surface().kind());
             assertFalse("without a blur there is nothing to listen for", menu.sheet().surface().listening());
             int fill = menu.sheet().surface().glass().fillColor();
-            assertEquals(androidx.core.content.ContextCompat.getColor(controller.get(), R.color.nj_surface_control_center_baked_fill), fill);
+            int expectedBaked = AppThemePalette.getCurrent(controller.get()).getDialogSurfaceColor(false);
+            assertEquals(expectedBaked & 0x00FFFFFF, fill & 0x00FFFFFF);
             assertTrue("opaque enough to read over any game", Color.alpha(fill) >= 0xE0);
             menu.sheet().dismiss();
         }

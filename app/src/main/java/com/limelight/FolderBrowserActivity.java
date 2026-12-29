@@ -165,6 +165,7 @@ public final class FolderBrowserActivity extends NightjarActivity {
             transferText = text(R.style.TextAppearance_Nightjar_Supporting, "");
             transferBar = new LinearProgressIndicator(this);
             transferBar.setMax(1000);
+            tintProgress(transferBar);
             content.addView(transferBar);
             showProgress(work.transfer);
             if (!work.waiting.isEmpty()) {
@@ -175,6 +176,7 @@ public final class FolderBrowserActivity extends NightjarActivity {
             text(R.style.TextAppearance_Nightjar_Supporting, getString(R.string.folders_loading));
             LinearProgressIndicator bar = new LinearProgressIndicator(this);
             bar.setIndeterminate(true);
+            tintProgress(bar);
             content.addView(bar);
         }
         if (work.error != null) {
@@ -237,6 +239,12 @@ public final class FolderBrowserActivity extends NightjarActivity {
                 Formatter.formatShortFileSize(this, done), Formatter.formatShortFileSize(this, Math.max(total, done))));
         transferBar.setIndeterminate(total <= 0);
         if (total > 0) transferBar.setProgressCompat((int) (Math.min(done, total) * 1000 / total), false);
+    }
+
+    private void tintProgress(LinearProgressIndicator bar) {
+        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(this);
+        bar.setIndicatorColor(palette.accent);
+        bar.setTrackColor(com.limelight.ui.AppThemePalette.withAlphaInt(palette.secondaryText, 0x38));
     }
 
     private void entry(SharedFolders.Entry entry, boolean busy) {

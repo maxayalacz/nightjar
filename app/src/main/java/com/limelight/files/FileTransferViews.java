@@ -323,7 +323,11 @@ final class FileTransferViews {
         views.title = line.findViewById(android.R.id.title);
         views.detail = line.findViewById(android.R.id.summary);
         if (row.state == FileRow.State.RUNNING) {
-            views.bar = new LinearProgressIndicator(context);
+            LinearProgressIndicator indicator = new LinearProgressIndicator(context);
+            com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
+            indicator.setIndicatorColor(palette.accent);
+            indicator.setTrackColor(com.limelight.ui.AppThemePalette.withAlphaInt(palette.secondaryText, 0x38));
+            views.bar = indicator;
             views.bar.setMax(100);
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             int inset = context.getResources().getDimensionPixelSize(R.dimen.settings_row_inset);

@@ -631,6 +631,14 @@ public final class ConnectingScreen {
         TextView result = dialog.findViewById(R.id.conn_test_result);
         View test = dialog.findViewById(R.id.conn_test);
         View working = dialog.findViewById(R.id.conn_test_working);
+        if (working instanceof com.google.android.material.progressindicator.CircularProgressIndicator) {
+            AppThemePalette palette = AppThemePalette.getCurrent(activity);
+            com.google.android.material.progressindicator.CircularProgressIndicator cpi =
+                    (com.google.android.material.progressindicator.CircularProgressIndicator) working;
+            cpi.setIndicatorColor(palette.accent);
+            cpi.setTrackColor(AppThemePalette.withAlphaInt(palette.secondaryText, 0x38));
+        }
+        ring.refreshTheme();
         test.setOnClickListener(v -> {
             // Stays enabled, a disabled row would hand a remote's focus to the row above it.
             if (dismissed || !dialog.isShowing() || testingNetwork) return;

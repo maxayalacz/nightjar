@@ -3,7 +3,6 @@ package com.limelight.binding.input.pad;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.text.TextUtils;
 import android.util.TypedValue;
@@ -21,6 +20,7 @@ import androidx.core.view.ViewCompat;
 
 import com.limelight.R;
 import com.limelight.ui.AppTheme;
+import com.limelight.ui.AppThemePalette;
 import com.limelight.ui.Haptics;
 import com.limelight.ui.NavigationDialogBuilder;
 
@@ -96,6 +96,7 @@ final class PadStylePickers {
         PadHapticStyle initial = current == null ? PadHapticStyle.INHERIT : current;
         final PadHapticStyle.Mode[] chosenMode = {initial.mode};
         final int[] chosenStrength = {initial.strength};
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
         float d = Math.max(1f, context.getResources().getDisplayMetrics().density);
         int pad = Math.round(14 * d);
         int gap = Math.round(6 * d);
@@ -116,11 +117,11 @@ final class PadStylePickers {
         strengthHeader.setOrientation(LinearLayout.HORIZONTAL);
         TextView strengthTitle = new TextView(context);
         strengthTitle.setText(R.string.pad_haptic_strength);
-        strengthTitle.setTextColor(Color.WHITE);
+        strengthTitle.setTextColor(palette.getPrimaryTextColor());
         strengthTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         strengthHeader.addView(strengthTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView strengthVal = new TextView(context);
-        strengthVal.setTextColor(Color.argb(210, 255, 255, 255));
+        strengthVal.setTextColor(palette.getSecondaryTextColor());
         strengthVal.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         strengthHeader.addView(strengthVal);
         strengthContainer.addView(strengthHeader, marginLp(0, Math.round(10 * d), 0, 0));
@@ -129,6 +130,10 @@ final class PadStylePickers {
         PadCustomInspector.describe(strengthBar, strengthTitle.getText(), strengthVal);
         strengthBar.setMax(PadHapticStyle.MAX_STRENGTH);
         strengthBar.setMinimumHeight(Math.round(48 * d));
+        ColorStateList accentCsl = ColorStateList.valueOf(palette.accent);
+        strengthBar.setProgressTintList(accentCsl);
+        strengthBar.setThumbTintList(accentCsl);
+        strengthBar.setProgressBackgroundTintList(ColorStateList.valueOf(palette.getDividerColor()));
         strengthContainer.addView(strengthBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -247,9 +252,11 @@ final class PadStylePickers {
             caption.setEllipsize(TextUtils.TruncateAt.END);
             caption.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             boolean hc = AppTheme.isHighContrast(context);
+            AppThemePalette iconPalette = AppThemePalette.getCurrent(context);
             int textCol = isSelected
-                    ? ContextCompat.getColor(context, hc ? R.color.nj_hc_color_moon : R.color.nj_color_moon_ink)
-                    : ContextCompat.getColor(context, R.color.nj_surface_control_center_label);
+                    ? (hc ? ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                            : (iconPalette.isLight ? iconPalette.accent : iconPalette.accentLight))
+                    : iconPalette.getPrimaryTextColor();
             caption.setTextColor(textCol);
             tile.addView(caption);
 
@@ -316,9 +323,11 @@ final class PadStylePickers {
         chip.setSelected(selected);
         chip.setBackground(PadCustomInspector.chipBackground(context, d, selected));
         boolean hc = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
         int textCol = selected
-                ? ContextCompat.getColor(context, hc ? R.color.nj_hc_color_moon : R.color.nj_color_moon_ink)
-                : ContextCompat.getColor(context, R.color.nj_surface_control_center_label);
+                ? (hc ? ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                        : (palette.isLight ? palette.accent : palette.accentLight))
+                : palette.getPrimaryTextColor();
         chip.setTextColor(ColorStateList.valueOf(textCol));
         ViewCompat.setStateDescription(chip, context.getString(selected
                 ? R.string.stream_choice_selected : R.string.stream_choice_not_selected));

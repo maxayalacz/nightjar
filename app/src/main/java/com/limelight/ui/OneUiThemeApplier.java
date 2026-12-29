@@ -104,11 +104,37 @@ public final class OneUiThemeApplier {
         if (view instanceof PcCardSurface) {
             ((PcCardSurface) view).refreshTheme(psv);
         }
+        if (view instanceof PcRow) {
+            ((PcRow) view).refreshTheme(psv);
+        }
+        if (view instanceof ScanPulseView) {
+            ((ScanPulseView) view).refreshTheme();
+        }
+        if (view instanceof ConnectingRing) {
+            ((ConnectingRing) view).refreshTheme();
+        }
+        if (view instanceof RadialQuickWheelView) {
+            ((RadialQuickWheelView) view).refreshTheme();
+        }
+        if (view instanceof ShellFrame && !PortalBackgroundHelper.isRobolectric()) {
+            view.setBackgroundColor(Color.TRANSPARENT);
+        }
         int viewId = view.getId();
-        if (viewId == R.id.home_setup_card && !(view instanceof GlassSurface)) {
+        if (viewId == R.id.shell_bottom && !PortalBackgroundHelper.isRobolectric()) {
+            applyFrostedCard(view, psv, FlowingAuroraView.CornerMode.TOP, 22f);
+        } else if (viewId == R.id.home_setup_card && !(view instanceof GlassSurface)) {
             applyFrostedCard(view, psv, FlowingAuroraView.CornerMode.ALL, 20f);
-        } else if (viewId == R.id.detail_profile) {
-            applyFrostedCard(view, psv, FlowingAuroraView.CornerMode.ALL, 22f);
+        } else if (viewId == R.id.pin_panel && view.getBackground() instanceof GlassPanelDrawable) {
+            ((GlassPanelDrawable) view.getBackground()).setHostView(view);
+            ((GlassPanelDrawable) view.getBackground()).refreshTheme(view.getContext());
+        } else if (viewId == R.id.hdr_cal_hud) {
+            GradientDrawable hudBg = new GradientDrawable();
+            hudBg.setShape(GradientDrawable.RECTANGLE);
+            hudBg.setCornerRadius(UiHelper.dpToPx(view.getContext(), 20f));
+            hudBg.setColor(AppThemePalette.withAlphaInt(palette.surface, 0xE6));
+            int strokePx = Math.round(UiHelper.getCardOutlineWidthPx(view.getContext(), 1f));
+            if (strokePx > 0) hudBg.setStroke(strokePx, palette.getCardRimColor());
+            view.setBackground(hudBg);
         } else if (view instanceof androidx.appcompat.widget.SearchView
                 && (viewId == R.id.settings_search)) {
             applyFrostedCard(view, psv, FlowingAuroraView.CornerMode.ALL, 18f);
@@ -203,6 +229,11 @@ public final class OneUiThemeApplier {
         } else if (view instanceof ProgressBar) {
             ProgressBar pb = (ProgressBar) view;
             pb.setIndeterminateTintList(ColorStateList.valueOf(palette.accent));
+            if (pb.getIndeterminateDrawable() != null) {
+                Drawable d = androidx.core.graphics.drawable.DrawableCompat.wrap(pb.getIndeterminateDrawable().mutate());
+                androidx.core.graphics.drawable.DrawableCompat.setTint(d, palette.accent);
+                pb.setIndeterminateDrawable(d);
+            }
             pb.setProgressTintList(ColorStateList.valueOf(palette.accent));
             pb.setProgressBackgroundTintList(ColorStateList.valueOf(AppThemePalette.withAlphaInt(palette.secondaryText, 0x38)));
         }

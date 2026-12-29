@@ -27,6 +27,8 @@ public class ModernControllerEditorTest extends ModernControllerHarness {
         assertEquals(View.GONE, controller.view(PadLayout.Control.WASD).getVisibility());
         controller.startEditing();
         PadEditor editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
+        editor.setPanelCollapsed(false);
+        settle();
         assertTrue("Add opens the tray of tiles", editor.findViewById(com.limelight.R.id.pad_studio_add).performClick());
         View tile = editor.tile(PadLayout.Control.WASD);
         assertNotNull("Left out, it has an Add tile", tile);
@@ -78,8 +80,9 @@ public class ModernControllerEditorTest extends ModernControllerHarness {
     }
 
     /**
-     * The picked control's corner handles size its width and height independently, the opposite corner staying put,
-     * and the editor's Done keeps the shape.
+     * The single themed corner dot handle scales symmetrically from center: triggers and bumpers
+     * ({@code LT/RT/LB/RB}) stretch width and height independently, while all other controls
+     * preserve their aspect ratio.
      */
     @Test public void aCornerHandleSizesWidthAndHeightIndependently() {
         ModernController controller = controller(GAME);
@@ -89,49 +92,56 @@ public class ModernControllerEditorTest extends ModernControllerHarness {
         View surface = editor.getChildAt(0);
         float density = frame.getContext().getResources().getDisplayMetrics().density;
         float outline = PadEditorSurface.OUTLINE_DP * density;
-        // A sized edge lands on the grid, or on a line worth sharing within the snap distance.
-        float snap = frame.getResources().getDimension(com.limelight.R.dimen.nj_pad_studio_snap_distance) + .5f;
+
+        // Trigger (LT): move away from the left screen edge so symmetric widening is not clamped at x = 0.
+        editor.draft().moveTo(PadLayout.Control.LT, 400, 200, surface.getWidth(), surface.getHeight(), density);
+        editor.select(PadLayout.Control.LT);
+        float[] before = editor.draft().bounds(PadLayout.Control.LT, surface.getWidth(), surface.getHeight(), density,
+                new float[4]);
+        float cx = before[0] + before[2] / 2f;
+        float cy = before[1] + before[3] / 2f;
+        float hx = before[0] + before[2] + outline;
+        float hy = before[1] + before[3] + outline;
+
+        drag(surface, hx, hy, hx + 60, hy);
+        assertEquals("The pick stays", PadLayout.Control.LT, editor.selected());
+        float[] wide = editor.draft().bounds(PadLayout.Control.LT, surface.getWidth(), surface.getHeight(), density,
+                new float[4]);
+        assertEquals("Scaled symmetrically around center X", cx, wide[0] + wide[2] / 2f, 1f);
+        assertEquals("Scaled symmetrically around center Y", cy, wide[1] + wide[3] / 2f, 1f);
+        assertEquals("Width grew by 2 * 60 px", before[2] + 120, wide[2], 1f);
+        assertEquals("Height unchanged when dragged horizontally", before[3], wide[3], 0.5f);
+        PadLayout.Spec ltSpec = editor.draft().spec(PadLayout.Control.LT);
+        assertTrue(ltSpec.widthScale + " x " + ltSpec.heightScale, ltSpec.widthScale > ltSpec.heightScale + 0.3f);
+
+        float widthScale = ltSpec.widthScale;
+        drag(surface, wide[0] + wide[2] + outline, wide[1] + wide[3] + outline,
+                wide[0] + wide[2] + outline, wide[1] + wide[3] + outline + 40);
+        float[] tall = editor.draft().bounds(PadLayout.Control.LT, surface.getWidth(), surface.getHeight(), density,
+                new float[4]);
+        assertEquals(widthScale, ltSpec.widthScale, 1e-4);
+        assertEquals("Height grew by 2 * 40 px", wide[3] + 80, tall[3], 1f);
+
+        // Non-trigger/bumper (FACE): preserves aspect ratio symmetrically from center.
         editor.select(PadLayout.Control.FACE);
-        float[] before = editor.draft().bounds(PadLayout.Control.FACE, surface.getWidth(), surface.getHeight(), density,
+        float[] faceBefore = editor.draft().bounds(PadLayout.Control.FACE, surface.getWidth(), surface.getHeight(), density,
                 new float[4]);
+        float fcx = faceBefore[0] + faceBefore[2] / 2f;
+        float fcy = faceBefore[1] + faceBefore[3] / 2f;
+        float fhx = faceBefore[0] + faceBefore[2] + outline;
+        float fhy = faceBefore[1] + faceBefore[3] + outline;
+        drag(surface, fhx, fhy, fhx + 80, fhy);
+        float[] faceAfter = editor.draft().bounds(PadLayout.Control.FACE, surface.getWidth(), surface.getHeight(), density,
+                new float[4]);
+        PadLayout.Spec faceSpec = editor.draft().spec(PadLayout.Control.FACE);
+        assertEquals("FACE preserves aspect ratio", faceSpec.widthScale, faceSpec.heightScale, 1e-3);
+        assertEquals("FACE stays centered X", fcx, faceAfter[0] + faceAfter[2] / 2f, 1f);
+        assertEquals("FACE stays centered Y", fcy, faceAfter[1] + faceAfter[3] / 2f, 1f);
 
-        // The top-left handle, dragged 200 px to the left: wider, as tall as before, the bottom-right corner kept.
-        drag(surface, before[0] - outline, before[1] - outline, before[0] - outline - 200, before[1] - outline);
-        assertEquals("The pick stays", PadLayout.Control.FACE, editor.selected());
-        float[] wide = editor.draft().bounds(PadLayout.Control.FACE, surface.getWidth(), surface.getHeight(), density,
-                new float[4]);
-        assertEquals("The right edge stays", before[0] + before[2], wide[0] + wide[2], .5f);
-        assertEquals("The bottom edge stays", before[1] + before[3], wide[1] + wide[3], .5f);
-        assertEquals("200 px wider, give or take a snap", before[2] + 200, wide[2], snap);
-        assertEquals("As tall to the pixel: the finger never moved up or down", before[3], wide[3], .05f);
-        PadLayout.Spec spec = editor.draft().spec(PadLayout.Control.FACE);
-        assertTrue(spec.widthScale + " x " + spec.heightScale, spec.widthScale > spec.heightScale + .5f);
-
-        // The same handle dragged down: only the height changes.
-        float widthScale = spec.widthScale;
-        drag(surface, wide[0] - outline, wide[1] - outline, wide[0] - outline, wide[1] - outline + 100);
-        float[] low = editor.draft().bounds(PadLayout.Control.FACE, surface.getWidth(), surface.getHeight(), density,
-                new float[4]);
-        assertEquals(widthScale, spec.widthScale, 1e-4);
-        assertEquals(wide[3] - 100, low[3], snap);
-        assertEquals("The bottom edge still stays", before[1] + before[3], low[1] + low[3], .5f);
-
-        // A handle cannot shrink a control below a full touch, nor drag it past the surface.
-        drag(surface, low[0] - outline, low[1] - outline, low[0] + 2000, low[1] + 2000);
-        float[] least = editor.draft().bounds(PadLayout.Control.FACE, surface.getWidth(), surface.getHeight(), density,
-                new float[4]);
-        assertTrue(least[2] >= PadLayout.MIN_TOUCH_DP * density - .5f && least[3] >= PadLayout.MIN_TOUCH_DP * density - .5f);
-        drag(surface, least[0] - outline, least[1] - outline, -500, -500);
-        float[] most = editor.draft().bounds(PadLayout.Control.FACE, surface.getWidth(), surface.getHeight(), density,
-                new float[4]);
-        assertEquals("Up to the surface's corner", 0, most[0], .5f);
-        assertEquals(0, most[1], .5f);
-        assertEquals(before[0] + before[2], most[0] + most[2], .5f);
-
-        PadLayout.Spec kept = new PadLayout().spec(PadLayout.Control.FACE);
-        kept.copyFrom(spec);
+        PadLayout.Spec kept = new PadLayout().spec(PadLayout.Control.LT);
+        kept.copyFrom(ltSpec);
         controller.finishEditing(true);
-        PadLayout.Spec saved = controller(GAME).layout().spec(PadLayout.Control.FACE);
+        PadLayout.Spec saved = controller(GAME).layout().spec(PadLayout.Control.LT);
         assertEquals(kept.widthScale, saved.widthScale, 1e-3);
         assertEquals(kept.heightScale, saved.heightScale, 1e-3);
     }
@@ -199,19 +209,20 @@ public class ModernControllerEditorTest extends ModernControllerHarness {
         View grip = editor.findViewById(com.limelight.R.id.pad_editor_grip);
         assertEquals(frame.getContext().getString(com.limelight.R.string.pad_edit_move_panel), grip.getContentDescription());
         float x = panel.getX(), y = panel.getY();
-        assertTrue("The panel laid out in the middle", panel.getWidth() > 0 && x >= 300);
+        assertTrue("The panel laid out at top-center", panel.getWidth() > 0 && x >= 300);
+        assertEquals(Math.round(12 * frame.getResources().getDisplayMetrics().density), y, 1);
 
-        drag(grip, 100, 10, 100 - 300, 10 - 200);
-        assertEquals(x - 300, panel.getX(), 1);
-        assertEquals(y - 200, panel.getY(), 1);
+        drag(grip, 100, 10, 100 - 250, 10 + 180);
+        assertEquals(x - 250, panel.getX(), 1);
+        assertEquals(y + 180, panel.getY(), 1);
         settle();
-        assertEquals("Laid out again, it stays", x - 300, panel.getX(), 1);
-        assertEquals(y - 200, panel.getY(), 1);
-        // Picked, the left stick shows in the dock's tray, which reaches over it now; the placed panel is left alone.
+        assertEquals("Laid out again, it stays", x - 250, panel.getX(), 1);
+        assertEquals(y + 180, panel.getY(), 1);
+        // Expanded and picked, the left stick shows in the dock's tray; the placed panel is left alone.
+        editor.setPanelCollapsed(false);
         editor.select(PadLayout.Control.LEFT_STICK);
         settle();
-        assertEquals(x - 300, panel.getX(), 1);
-        assertEquals(y - 200, panel.getY(), 1);
+        assertEquals(y + 180, panel.getY(), 1);
         float[] stick = editor.draft().bounds(PadLayout.Control.LEFT_STICK, frame.getWidth(), frame.getHeight(),
                 frame.getResources().getDisplayMetrics().density, new float[4]);
         assertTrue("over the stick", panel.getY() + panel.getHeight() > stick[1] && panel.getX() < stick[0] + stick[2]);
@@ -235,8 +246,9 @@ public class ModernControllerEditorTest extends ModernControllerHarness {
         assertEquals(leftX, again.panel().getX(), 1);
         assertEquals(leftY, again.panel().getY(), 1);
 
-        // Put at the bottom edge, the dock is shown whole while a picked control makes it taller, and stands where
-        // it was put again once the control is let go.
+        // Put at the bottom edge, the expanded dock stays whole while a picked control makes it taller.
+        again.setPanelCollapsed(false);
+        settle();
         View dock = again.panel();
         drag(again.findViewById(com.limelight.R.id.pad_editor_grip), 100, 10, 100, 10 + 5000);
         settle();
@@ -258,6 +270,8 @@ public class ModernControllerEditorTest extends ModernControllerHarness {
         controller.startEditing();
         settle();
         PadEditor editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
+        editor.setPanelCollapsed(false);
+        settle();
         View bar = editor.findViewById(com.limelight.R.id.pad_editor_mode_capsule);
         View grip = editor.findViewById(com.limelight.R.id.pad_editor_bar_grip);
         float x = bar.getX(), y = bar.getY(), dock = editor.panel().getX();
@@ -272,6 +286,8 @@ public class ModernControllerEditorTest extends ModernControllerHarness {
         controller.startEditing();
         settle();
         editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
+        editor.setPanelCollapsed(false);
+        settle();
         bar = editor.findViewById(com.limelight.R.id.pad_editor_mode_capsule);
         assertEquals(x - 200, bar.getX(), 1);
         assertEquals(y - 300, bar.getY(), 1);
@@ -370,6 +386,7 @@ public class ModernControllerEditorTest extends ModernControllerHarness {
             frame.layout(0, 0, 720, 1600);
         }
         PadEditor editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
+        editor.setPanelCollapsed(false);
         editor.select(PadLayout.Control.DPAD);
         // The picked control's tray opens: laid out once more.
         for (int pass = 0; pass < 2; pass++) {
@@ -408,6 +425,8 @@ public class ModernControllerEditorTest extends ModernControllerHarness {
         assertEquals(View.GONE, controller.view(PadLayout.Control.POINTER_PAD).getVisibility());
         controller.startEditing();
         PadEditor editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
+        editor.setPanelCollapsed(false);
+        settle();
         View tile = editor.tile(PadLayout.Control.POINTER_PAD);
         assertNotNull(tile);
         assertEquals(PadEditor.KEYBOARD_MOUSE, PadEditor.addGroup(PadLayout.Control.POINTER_PAD));
@@ -442,6 +461,8 @@ public class ModernControllerEditorTest extends ModernControllerHarness {
         controller.startEditing();
         settle();
         PadEditor editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
+        editor.setPanelCollapsed(false);
+        settle();
         android.widget.TextView hint = editor.findViewById(com.limelight.R.id.pad_editor_hint);
         assertEquals("A phone held sideways leaves the line out", View.GONE, hint.getVisibility());
         editor.addTouchpad();
@@ -517,6 +538,7 @@ public class ModernControllerEditorTest extends ModernControllerHarness {
                 new float[4]);
         float fromX = right[0] + right[2] / 2, fromY = right[1] + right[3] / 2;
         float toX = fromX - 40, toY = left[1] + left[3] / 2 + 3;
+        editor.select(PadLayout.Control.RIGHT_STICK);
         long now = android.os.SystemClock.uptimeMillis();
         MotionEvent down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, fromX, fromY, 0);
         surface.dispatchTouchEvent(down);
@@ -545,6 +567,8 @@ public class ModernControllerEditorTest extends ModernControllerHarness {
         controller.startEditing();
         settle();
         PadEditor editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
+        editor.setPanelCollapsed(false);
+        settle();
         for (PadLayout.Control control : new PadLayout.Control[] {PadLayout.Control.L3, PadLayout.Control.R3,
                 PadLayout.Control.HOME, PadLayout.Control.SELECT, PadLayout.Control.START, PadLayout.Control.LB,
                 PadLayout.Control.RB, PadLayout.Control.LEFT_PAD, PadLayout.Control.RIGHT_PAD, PadLayout.Control.L4,

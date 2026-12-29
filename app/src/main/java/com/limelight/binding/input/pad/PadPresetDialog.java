@@ -20,6 +20,7 @@ import androidx.core.view.ViewCompat;
 
 import com.limelight.R;
 import com.limelight.ui.AppTheme;
+import com.limelight.ui.AppThemePalette;
 import com.limelight.ui.NavigationDialogBuilder;
 
 import java.text.DateFormat;
@@ -96,6 +97,7 @@ public final class PadPresetDialog {
                                              float d, AlertDialog[] holder) {
         container.removeAllViews();
         SharedPreferences store = editor.store();
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
         int gap = Math.round(6 * d);
         PadNamedPresets.DeletedEntry deleted = PadNamedPresets.lastDeleted(store);
         if (deleted != null) {
@@ -115,12 +117,16 @@ public final class PadPresetDialog {
             TextView empty = new TextView(context);
             empty.setText(R.string.pad_preset_empty);
             empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            empty.setTextColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary));
+            empty.setTextColor(palette.getSecondaryTextColor());
             empty.setPadding(Math.round(4 * d), Math.round(6 * d), Math.round(4 * d), Math.round(6 * d));
             container.addView(empty);
             return;
         }
         String boundId = editor.boundGamePresetId();
+        boolean hc = AppTheme.isHighContrast(context);
+        int selectedText = hc
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                : (palette.isLight ? palette.accent : palette.accentLight);
         for (PadNamedPresets.Entry entry : entries) {
             boolean isBound = entry.id.equals(boundId);
             LinearLayout card = new LinearLayout(context);
@@ -139,10 +145,7 @@ public final class PadPresetDialog {
             title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             title.setMaxLines(1);
             title.setEllipsize(TextUtils.TruncateAt.END);
-            boolean hc = AppTheme.isHighContrast(context);
-            title.setTextColor(ContextCompat.getColor(context, isBound
-                    ? (hc ? R.color.nj_hc_color_moon : R.color.nj_color_moon_ink)
-                    : R.color.nj_surface_control_center_label));
+            title.setTextColor(isBound ? selectedText : palette.getPrimaryTextColor());
             header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             card.addView(header, marginLp(0, 0, 0, gap));
 
@@ -210,8 +213,12 @@ public final class PadPresetDialog {
 
     private static void showSaveAsPrompt(Context context, PadEditor editor) {
         float d = Math.max(1f, context.getResources().getDisplayMetrics().density);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
         EditText input = new EditText(context);
         input.setHint(R.string.pad_preset_name_hint);
+        input.setTextColor(palette.getPrimaryTextColor());
+        input.setHintTextColor(palette.getSecondaryTextColor());
+        input.setBackgroundTintList(ColorStateList.valueOf(palette.accent));
         input.setSingleLine(true);
         input.setMinHeight(Math.round(48 * d));
         input.setFilters(new InputFilter[] {new InputFilter.LengthFilter(PadNamedPresets.MAX_NAME_LENGTH)});
@@ -293,8 +300,12 @@ public final class PadPresetDialog {
 
     private static void showRenamePrompt(Context context, PadEditor editor, PadNamedPresets.Entry entry) {
         float d = Math.max(1f, context.getResources().getDisplayMetrics().density);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
         EditText input = new EditText(context);
         input.setHint(R.string.pad_preset_name_hint);
+        input.setTextColor(palette.getPrimaryTextColor());
+        input.setHintTextColor(palette.getSecondaryTextColor());
+        input.setBackgroundTintList(ColorStateList.valueOf(palette.accent));
         input.setSingleLine(true);
         input.setMinHeight(Math.round(48 * d));
         input.setFilters(new InputFilter[] {new InputFilter.LengthFilter(PadNamedPresets.MAX_NAME_LENGTH)});
@@ -371,7 +382,7 @@ public final class PadPresetDialog {
         tv.setText(text);
         tv.setTypeface(AppTheme.boldFace(context));
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        tv.setTextColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary));
+        tv.setTextColor(AppThemePalette.getCurrent(context).getSecondaryTextColor());
         tv.setPadding(0, Math.round(6 * d), 0, Math.round(4 * d));
         ViewCompat.setAccessibilityHeading(tv, true);
         return tv;
@@ -392,9 +403,11 @@ public final class PadPresetDialog {
         chip.setSelected(selected);
         chip.setBackground(PadCustomInspector.chipBackground(context, d, selected));
         boolean hc = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
         int textCol = selected
-                ? ContextCompat.getColor(context, hc ? R.color.nj_hc_color_moon : R.color.nj_color_moon_ink)
-                : ContextCompat.getColor(context, R.color.nj_surface_control_center_label);
+                ? (hc ? ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                        : (palette.isLight ? palette.accent : palette.accentLight))
+                : palette.getPrimaryTextColor();
         chip.setTextColor(ColorStateList.valueOf(textCol));
         return chip;
     }

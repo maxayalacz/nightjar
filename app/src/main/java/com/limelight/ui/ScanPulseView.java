@@ -37,7 +37,7 @@ public class ScanPulseView extends View {
     private final Paint dot = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Drawable bird;
     private final boolean highContrast;
-    private final int line, ruby, green, canvasColor;
+    private int line, ruby, green, canvasColor;
     private final float density;
     private ValueAnimator loop;
     private boolean scanning;
@@ -55,12 +55,27 @@ public class ScanPulseView extends View {
         density = getResources().getDisplayMetrics().density;
         highContrast = AppTheme.look(context) == AppTheme.Look.HIGH_CONTRAST;
         bird = context.getDrawable(R.drawable.ic_home_nightjar).mutate();
-        line = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOutlineVariant, Color.GRAY);
-        ruby = MaterialColors.getColor(context, androidx.appcompat.R.attr.colorPrimary, Color.RED);
-        green = MaterialColors.getColor(context, R.attr.glassOk, Color.GREEN);
-        canvasColor = MaterialColors.getColor(context, R.attr.glassCanvas, Color.BLACK);
         ring.setStyle(Paint.Style.STROKE);
+        refreshTheme();
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+
+    /** Re-reads scan ring and accent colors from the active {@link AppThemePalette}. */
+    public void refreshTheme() {
+        Context context = getContext();
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        if (highContrast) {
+            line = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOutlineVariant, Color.GRAY);
+            ruby = MaterialColors.getColor(context, androidx.appcompat.R.attr.colorPrimary, palette.accent);
+            green = MaterialColors.getColor(context, R.attr.glassOk, palette.highlight);
+            canvasColor = MaterialColors.getColor(context, R.attr.glassCanvas, palette.background | 0xFF000000);
+        } else {
+            line = AppThemePalette.withAlphaInt(palette.secondaryText, 0x55);
+            ruby = palette.accent;
+            green = palette.highlight;
+            canvasColor = palette.background | 0xFF000000;
+        }
+        invalidate();
     }
 
     /** How much of a ring shows, {@code along} its way out: 0 at the bird, 1 at the last ring. */

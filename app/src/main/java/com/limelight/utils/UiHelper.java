@@ -482,15 +482,8 @@ public class UiHelper {
             });
         }
 
-        // Theme any custom views, EditTexts, SeekBars, StepSliders, CheckBoxes, RadioButtons inside the dialog
-        View customPanel = decorView.findViewById(androidx.appcompat.R.id.customPanel);
-        if (customPanel != null) {
-            tintDialogChildrenRecursive(customPanel, palette);
-        }
-        View contentPanel = decorView.findViewById(androidx.appcompat.R.id.contentPanel);
-        if (contentPanel != null) {
-            tintDialogChildrenRecursive(contentPanel, palette);
-        }
+        // Theme any custom views, EditTexts, SeekBars, StepSliders, CheckBoxes, RadioButtons, Chips, and ProgressIndicators inside the dialog
+        tintDialogChildrenRecursive(decorView, palette);
         View edit = decorView.findViewById(android.R.id.edit);
         if (edit instanceof android.widget.EditText) {
             android.widget.EditText et = (android.widget.EditText) edit;
@@ -525,7 +518,7 @@ public class UiHelper {
     }
 
     private static void tintDialogChildrenRecursive(View view, com.limelight.ui.AppThemePalette palette) {
-        if (view == null) return;
+        if (view == null || "oneui_dialog_blur_backdrop".equals(view.getTag())) return;
         int primaryText = palette.getPrimaryTextColor();
         int secondaryText = palette.getSecondaryTextColor();
         int accent = palette.getNeonAccent();
@@ -545,7 +538,27 @@ public class UiHelper {
                 },
                 new int[]{palette.highlight, palette.highlight, primaryText});
 
-        if (view instanceof android.widget.CheckedTextView) {
+        if (view instanceof com.google.android.material.chip.Chip) {
+            com.limelight.ui.OneUiThemeApplier.styleChip((com.google.android.material.chip.Chip) view, palette);
+        } else if (view instanceof com.google.android.material.progressindicator.BaseProgressIndicator<?>) {
+            com.google.android.material.progressindicator.BaseProgressIndicator<?> pi =
+                    (com.google.android.material.progressindicator.BaseProgressIndicator<?>) view;
+            pi.setIndicatorColor(palette.accent);
+            pi.setTrackColor(com.limelight.ui.AppThemePalette.withAlphaInt(palette.secondaryText, 0x38));
+        } else if (view instanceof android.widget.ProgressBar && !(view instanceof android.widget.SeekBar)) {
+            android.widget.ProgressBar pb = (android.widget.ProgressBar) view;
+            android.content.res.ColorStateList accentCsl = android.content.res.ColorStateList.valueOf(palette.accent);
+            pb.setIndeterminateTintList(accentCsl);
+            if (pb.getIndeterminateDrawable() != null) {
+                android.graphics.drawable.Drawable d = androidx.core.graphics.drawable.DrawableCompat.wrap(
+                        pb.getIndeterminateDrawable().mutate());
+                androidx.core.graphics.drawable.DrawableCompat.setTint(d, palette.accent);
+                pb.setIndeterminateDrawable(d);
+            }
+            pb.setProgressTintList(accentCsl);
+            pb.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                    com.limelight.ui.AppThemePalette.withAlphaInt(palette.secondaryText, 0x38)));
+        } else if (view instanceof android.widget.CheckedTextView) {
             android.widget.CheckedTextView ctv = (android.widget.CheckedTextView) view;
             ctv.setTextColor(checkedTextTint);
             ctv.setCheckMarkTintMode(android.graphics.PorterDuff.Mode.SRC_IN);
@@ -646,14 +659,17 @@ public class UiHelper {
         }
     }
 
+    private static final int TAG_DIALOG_BACKDROP_ACTIVE = 0x7F0A1203;
+
     private static void attachDialogBackdropBlur(final android.app.Dialog dialog, final View decorView) {
         if (!(decorView instanceof android.view.ViewGroup)) return;
         final Activity activity = findActivity(dialog.getContext());
         if (activity == null || activity.isFinishing() || activity.getWindow() == null) return;
-        if (decorView.getTag(TAG_DIALOG_BACKDROP_BLUR) != null) return;
+        if (Boolean.TRUE.equals(decorView.getTag(TAG_DIALOG_BACKDROP_ACTIVE))) return;
         decorView.setTag(TAG_DIALOG_BACKDROP_BLUR, Boolean.TRUE);
+        decorView.setTag(TAG_DIALOG_BACKDROP_ACTIVE, Boolean.TRUE);
 
-        final Runnable captureAndApply = () -> captureDialogBackdrop(activity, decorView);
+        final Runnable captureAndApply = () -> captureDialogBackdrop(activity, decorView, null, true);
         if (decorView.getWidth() > 0 && decorView.getHeight() > 0) {
             decorView.post(captureAndApply);
         } else {
@@ -670,21 +686,66 @@ public class UiHelper {
         }
     }
 
-    /** Public hook so ActionSheet panels over a stream can also use the exact same live stream backdrop blur. */
+    /** Public hook so ActionSheet and overlay panels can use live stream or Portal backdrop blur with uniform corner radius. */
     public static void attachPanelBackdropBlur(Activity activity, View panelRoot, float cornerRadiusPx) {
+        attachPanelBackdropBlur(activity, panelRoot, new float[] {
+                cornerRadiusPx, cornerRadiusPx, cornerRadiusPx, cornerRadiusPx,
+                cornerRadiusPx, cornerRadiusPx, cornerRadiusPx, cornerRadiusPx
+        });
+    }
+
+    /**
+     * Public hook supporting 8-float per-corner radii (top-left, top-right, bottom-right, bottom-left pairs)
+     * and surviving removeAllViews() / detach+re-attach lifecycles.
+     */
+    public static void attachPanelBackdropBlur(Activity activity, View panelRoot, float[] cornerRadiiPx) {
         if (activity == null || panelRoot == null || com.limelight.ui.PortalBackgroundHelper.isRobolectric()) return;
         if (!(panelRoot instanceof android.view.ViewGroup)) return;
-        if (panelRoot.getTag(TAG_DIALOG_BACKDROP_BLUR) != null) return;
-        panelRoot.setTag(TAG_DIALOG_BACKDROP_BLUR, Boolean.TRUE);
+        final float[] radii = (cornerRadiiPx != null && cornerRadiiPx.length == 8)
+                ? cornerRadiiPx.clone() : null;
         panelRoot.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            private final android.graphics.Path path = new android.graphics.Path();
+
             @Override
             public void getOutline(View view, android.graphics.Outline outline) {
-                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cornerRadiusPx);
+                int w = view.getWidth();
+                int h = view.getHeight();
+                if (w <= 0 || h <= 0) return;
+                if (radii != null) {
+                    boolean uniform = true;
+                    for (int i = 1; i < 8; i++) {
+                        if (Math.abs(radii[i] - radii[0]) > 0.5f) {
+                            uniform = false;
+                            break;
+                        }
+                    }
+                    if (uniform) {
+                        outline.setRoundRect(0, 0, w, h, radii[0]);
+                    } else {
+                        path.reset();
+                        path.addRoundRect(0f, 0f, w, h, radii, android.graphics.Path.Direction.CW);
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            outline.setPath(path);
+                        } else {
+                            //noinspection deprecation
+                            outline.setConvexPath(path);
+                        }
+                    }
+                } else {
+                    outline.setRoundRect(0, 0, w, h, dpToPx(view.getContext(), ONEUI_DIALOG_SQUIRCLE_RADIUS_DP));
+                }
             }
         });
         panelRoot.setClipToOutline(true);
-        Runnable start = () -> captureDialogBackdrop(activity, panelRoot);
-        if (panelRoot.getWidth() > 0 && panelRoot.getHeight() > 0) {
+
+        boolean active = Boolean.TRUE.equals(panelRoot.getTag(TAG_DIALOG_BACKDROP_ACTIVE));
+        boolean hasBackdrop = panelRoot.findViewWithTag("oneui_dialog_blur_backdrop") != null;
+        if (active && hasBackdrop && panelRoot.isAttachedToWindow()) return;
+
+        panelRoot.setTag(TAG_DIALOG_BACKDROP_BLUR, Boolean.TRUE);
+        panelRoot.setTag(TAG_DIALOG_BACKDROP_ACTIVE, Boolean.TRUE);
+        Runnable start = () -> captureDialogBackdrop(activity, panelRoot, radii, false);
+        if (panelRoot.getWidth() > 0 && panelRoot.getHeight() > 0 && panelRoot.isAttachedToWindow()) {
             panelRoot.post(start);
         } else {
             panelRoot.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
@@ -699,9 +760,16 @@ public class UiHelper {
         }
     }
 
-    private static void captureDialogBackdrop(final Activity activity, final View decorView) {
-        if (activity.isFinishing() || !decorView.isAttachedToWindow()) return;
-        if (!com.limelight.ui.AppThemePalette.isLiveBlurEffective(activity)) return;
+    private static void captureDialogBackdrop(final Activity activity, final View decorView,
+                                              final float[] cornerRadiiPx, final boolean allowCrossWindowBlur) {
+        if (activity.isFinishing() || !decorView.isAttachedToWindow()) {
+            decorView.setTag(TAG_DIALOG_BACKDROP_ACTIVE, Boolean.FALSE);
+            return;
+        }
+        if (!com.limelight.ui.AppThemePalette.isLiveBlurEffective(activity)) {
+            decorView.setTag(TAG_DIALOG_BACKDROP_ACTIVE, Boolean.FALSE);
+            return;
+        }
 
         final android.view.SurfaceView surfaceView = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
                 ? findStreamSurfaceView(activity) : null;
@@ -796,7 +864,7 @@ public class UiHelper {
                                     (interBottom - dialogLoc[1]) * captureScale);
                             new android.graphics.Canvas(target).drawBitmap(full, srcR, dstR, null);
                             full.recycle();
-                            applyBitmapToDialogBackdrop(decorView, target, blurPct);
+                            applyBitmapToDialogBackdrop(decorView, target, blurPct, cornerRadiiPx);
                             bufferIndex[0] = 1 - idx;
                         }
                     } catch (Throwable ignored) { }
@@ -843,7 +911,7 @@ public class UiHelper {
                                         new android.graphics.Canvas(target).drawBitmap(copyDest, dstLeft, dstTop, null);
                                         copyDest.recycle();
                                     }
-                                    applyBitmapToDialogBackdrop(decorView, target, blurPct);
+                                    applyBitmapToDialogBackdrop(decorView, target, blurPct, cornerRadiiPx);
                                     bufferIndex[0] = 1 - idx;
                                 } else if (!fullCoverage) {
                                     copyDest.recycle();
@@ -863,6 +931,7 @@ public class UiHelper {
                 @Override
                 public void onViewDetachedFromWindow(View v) {
                     stopped[0] = true;
+                    decorView.setTag(TAG_DIALOG_BACKDROP_ACTIVE, Boolean.FALSE);
                     mainHandler.removeCallbacks(tickHolder[0]);
                     android.widget.ImageView backdrop = decorView.findViewWithTag("oneui_dialog_blur_backdrop");
                     if (backdrop != null) backdrop.setImageDrawable(null);
@@ -873,17 +942,18 @@ public class UiHelper {
             return;
         }
 
-        // Menu screens: when API 31+ cross-window blur is active (or blurPct == 0), let SurfaceFlinger
+        // Dialog windows on menu screens: when API 31+ cross-window blur is active (or blurPct == 0), let SurfaceFlinger
         // composite the live themed PortalShaderView + foreground UI directly through the translucent squircle window.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        // In-window panels (allowCrossWindowBlur == false) do not receive cross-window blur, so they always composite below.
+        if (allowCrossWindowBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             WindowManager wm = activity.getSystemService(WindowManager.class);
             if (blurPct == 0 || (wm != null && wm.isCrossWindowBlurEnabled())) {
                 return;
             }
         }
 
-        // Fallback for devices where cross-window blur is disabled or API < 31:
-        // composite PortalShaderView blurred backdrop + menu foreground UI into the dialog card!
+        // Fallback for devices where cross-window blur is disabled, API < 31, or in-window panels:
+        // composite PortalShaderView blurred backdrop + menu foreground UI into the card!
         final View activityDecor = activity.getWindow().getDecorView();
         final Runnable captureActivityFrame = () -> {
             if (stopped[0] || activity.isFinishing() || !decorView.isAttachedToWindow()) return;
@@ -920,17 +990,20 @@ public class UiHelper {
                     }
                 }
             }
-            View fgView = getMenuForegroundView(activity);
-            if (fgView != null && fgView.getVisibility() == View.VISIBLE) {
-                int[] fgLoc = new int[2];
-                fgView.getLocationOnScreen(fgLoc);
-                canvas.save();
-                canvas.scale(captureScale, captureScale);
-                canvas.translate(fgLoc[0] - dialogLoc[0], fgLoc[1] - dialogLoc[1]);
-                fgView.draw(canvas);
-                canvas.restore();
+            // Only draw foreground UI for dialogs or when no PortalShaderView covers it, avoiding self-recursion for in-window panels.
+            if (allowCrossWindowBlur) {
+                View fgView = getMenuForegroundView(activity);
+                if (fgView != null && fgView.getVisibility() == View.VISIBLE) {
+                    int[] fgLoc = new int[2];
+                    fgView.getLocationOnScreen(fgLoc);
+                    canvas.save();
+                    canvas.scale(captureScale, captureScale);
+                    canvas.translate(fgLoc[0] - dialogLoc[0], fgLoc[1] - dialogLoc[1]);
+                    fgView.draw(canvas);
+                    canvas.restore();
+                }
             }
-            applyBitmapToDialogBackdrop(decorView, target, blurPct);
+            applyBitmapToDialogBackdrop(decorView, target, blurPct, cornerRadiiPx);
             bufferIndex[0] = 1 - idx;
             lastCaptureMs[0] = android.os.SystemClock.uptimeMillis();
         };
@@ -958,6 +1031,7 @@ public class UiHelper {
             @Override
             public void onViewDetachedFromWindow(View v) {
                 stopped[0] = true;
+                decorView.setTag(TAG_DIALOG_BACKDROP_ACTIVE, Boolean.FALSE);
                 if (activityDecor.getViewTreeObserver().isAlive()) {
                     activityDecor.getViewTreeObserver().removeOnPreDrawListener(preDrawListener);
                 }
@@ -969,8 +1043,9 @@ public class UiHelper {
         captureActivityFrame.run();
     }
 
-    private static void applyBitmapToDialogBackdrop(View decorView, android.graphics.Bitmap bitmap, int blurPct) {
-        if (!(decorView instanceof android.view.ViewGroup)) return;
+    private static void applyBitmapToDialogBackdrop(View decorView, android.graphics.Bitmap bitmap,
+                                                    int blurPct, float[] cornerRadiiPx) {
+        if (!(decorView instanceof android.view.ViewGroup) || bitmap == null || bitmap.isRecycled()) return;
         android.view.ViewGroup group = (android.view.ViewGroup) decorView;
         Context ctx = decorView.getContext();
         com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(ctx);
@@ -1011,7 +1086,11 @@ public class UiHelper {
                     android.graphics.drawable.GradientDrawable border = new android.graphics.drawable.GradientDrawable();
                     border.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
                     border.setColor(Color.TRANSPARENT);
-                    border.setCornerRadius(dpToPx(ctx, ONEUI_DIALOG_SQUIRCLE_RADIUS_DP));
+                    if (cornerRadiiPx != null && cornerRadiiPx.length == 8) {
+                        border.setCornerRadii(cornerRadiiPx);
+                    } else {
+                        border.setCornerRadius(dpToPx(ctx, ONEUI_DIALOG_SQUIRCLE_RADIUS_DP));
+                    }
                     border.setStroke(dialogStroke, palette.getCardRimColor());
                     decorView.setForeground(border);
                 } else {

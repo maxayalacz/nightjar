@@ -131,6 +131,7 @@ public class ThemeStudioActivity extends AppCompatActivity {
     private TextView previewCardSub;
     private TextView previewCardPill;
     private LinearLayout previewPopupCard;
+    private FlowingAuroraView.FrostedCardDrawable previewPopupDrawable;
     private TextView previewPopupTitle;
     private TextView previewPopupSub;
     private TextView previewBlurStatusBadge;
@@ -477,6 +478,10 @@ public class ThemeStudioActivity extends AppCompatActivity {
         previewPopupCard = new LinearLayout(this);
         previewPopupCard.setOrientation(LinearLayout.VERTICAL);
         previewPopupCard.setPadding(dp(12f), dp(11f), dp(12f), dp(11f));
+        previewPopupDrawable = new FlowingAuroraView.FrostedCardDrawable(
+                previewPopupCard, null, previewPortal,
+                FlowingAuroraView.CornerMode.ALL, dp(18f), 0x52121826, dp(1f));
+        previewPopupCard.setBackground(previewPopupDrawable);
 
         previewPopupTitle = new TextView(this);
         previewPopupTitle.setText("Pop-Up Menu");
@@ -1648,15 +1653,14 @@ public class ThemeStudioActivity extends AppCompatActivity {
                 : (bundle.blurAmountPercent <= 0 ? "Clear Glass" : ("Blur " + bundle.blurAmountPercent + "%")));
         previewBlurStatusBadge.setTextColor(blurOff ? p.getSecondaryTextColor() : p.getNeonAccent());
 
-        // Live preview Pop-Up Menu
-        GradientDrawable popBg = new GradientDrawable();
-        popBg.setShape(GradientDrawable.RECTANGLE);
-        popBg.setCornerRadius(dp(18f));
-        popBg.setColor(p.getDialogSurfaceColor(!blurOff));
-        if (strokePx > 0) {
-            popBg.setStroke(strokePx, p.getCardRimColor());
+        // Live preview Pop-Up Menu (FrostedCardDrawable sampling full-screen previewPortal)
+        if (previewPopupDrawable != null) {
+            previewPopupDrawable.updateStyle(
+                    FlowingAuroraView.CornerMode.ALL, dp(18f),
+                    p.getDialogSurfaceColor(!blurOff), null, previewPortal);
+            previewPopupDrawable.setStrokeWidthPx(strokePx);
+            previewPopupDrawable.setRimColor(p.getCardRimColor());
         }
-        previewPopupCard.setBackground(popBg);
         previewPopupTitle.setTextColor(p.getPrimaryTextColor());
         previewPopupSub.setTextColor(p.getSecondaryTextColor());
 

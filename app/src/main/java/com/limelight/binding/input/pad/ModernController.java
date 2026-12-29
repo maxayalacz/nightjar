@@ -597,18 +597,50 @@ public final class ModernController {
     }
 
     void invalidateBlurTargets() {
-        refreshLiveVisuals();
-    }
-
-    public void refreshLiveVisuals() {
         for (PadControlView view : views.values()) {
             view.invalidate();
             if (view.knobLayer() != null) {
                 view.knobLayer().invalidate();
             }
         }
+        for (PadCustomButtonView bv : overlay.buttonViews()) {
+            bv.invalidate();
+        }
+        for (PadTouchZoneView zv : overlay.zoneViews()) {
+            zv.invalidate();
+        }
         if (editor != null) {
-            editor.invalidate();
+            editor.invalidateVisuals();
+        }
+    }
+
+    public void refreshLiveVisuals() {
+        painter.refreshTheme(context);
+        float baseOpacity = prefs.oscOpacity / 100f;
+        for (PadControlView view : views.values()) {
+            if (view.control.shape == PadLayout.Shape.STICK) {
+                view.configureStick(prefs.oscFloatingSticks, prefs.oscStickDeadzone / 100f);
+            }
+            view.setHaptics(prefs.vibrateOsc);
+            view.setRestingAlpha(baseOpacity * layout.spec(view.control).opacity / 100f);
+            view.invalidate();
+            if (view.knobLayer() != null) {
+                view.knobLayer().invalidate();
+            }
+            view.haloLayer().invalidate();
+        }
+        overlay.setHaptics(prefs.vibrateOsc);
+        for (PadCustomButtonView bv : overlay.buttonViews()) {
+            bv.setRestingAlpha(baseOpacity * bv.button.opacity / 100f);
+            bv.invalidate();
+            bv.haloLayer().invalidate();
+        }
+        for (PadTouchZoneView zv : overlay.zoneViews()) {
+            zv.setBaseOpacity(baseOpacity);
+            zv.invalidate();
+        }
+        if (editor != null) {
+            editor.refreshTheme();
         }
     }
 

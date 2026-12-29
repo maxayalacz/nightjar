@@ -63,6 +63,7 @@ final class ControlCenterSurface {
     private final int[] at = new int[2];
     private Signals signals;
     private MenuBlurWindow blur;
+    private StreamPanelBlur streamBlur;
     private String kind;
     private boolean listening;
     private boolean trackingPreDraw;
@@ -89,6 +90,11 @@ final class ControlCenterSurface {
         return blur;
     }
 
+    /** The single-pass frosted stream blur controller active on real devices; null in Robolectric or high contrast. */
+    StreamPanelBlur streamBlur() {
+        return streamBlur;
+    }
+
     /** Whether it listens to the device now: only while a blur stands under the panel. */
     boolean listening() {
         return listening;
@@ -101,6 +107,29 @@ final class ControlCenterSurface {
     /** Before the Control Center's own window shows, so the blur stands under it: it blurs the game, not the panel. */
     void open() {
         if (kind != null) return;
+        if (!PortalBackgroundHelper.isRobolectric()) {
+            if (AppTheme.isHighContrast(owner)) {
+                kind = ControlCenterModel.SOLID;
+                glass.setStreamBlur(null, null);
+                glass.refreshAppearance(owner);
+                glass.show(kind);
+                return;
+            }
+            // Disable MenuBlurWindow when our live frosted backdrop owns the panel so there is zero dual-blur overhead.
+            streamBlur = new StreamPanelBlur(owner);
+            glass.setStreamBlur(streamBlur, panel);
+            glass.refreshAppearance(owner);
+            boolean active = streamBlur.isBlurActive();
+            kind = active ? ControlCenterModel.BLURRED : ControlCenterModel.BAKED;
+            glass.show(kind);
+            if (active) {
+                streamBlur.start();
+                signals = signalsForTest != null ? signalsForTest.apply(owner) : new SystemSignals(owner);
+                listening = true;
+                signals.listen(this::changed);
+            }
+            return;
+        }
         signals = signalsForTest != null ? signalsForTest.apply(owner) : new SystemSignals(owner);
         String wanted = decide();
         if (ControlCenterModel.BLURRED.equals(wanted)) {
@@ -110,12 +139,9 @@ final class ControlCenterSurface {
                 // A stream whose window is going takes no new window: the baked panel needs none.
                 blur = null;
             }
-            if (blur == null && (PortalBackgroundHelper.isRobolectric() || !AppThemePalette.isLiveBlurEffective(owner))) {
+            if (blur == null) {
                 wanted = ControlCenterModel.BAKED;
             }
-        } else if (!PortalBackgroundHelper.isRobolectric() && !AppTheme.isHighContrast(owner)
-                && AppThemePalette.isLiveBlurEffective(owner)) {
-            wanted = ControlCenterModel.BLURRED;
         }
         kind = wanted;
         glass.show(kind);
@@ -150,6 +176,10 @@ final class ControlCenterSurface {
 
     // The system's switch, battery saver or heat changed while a blur stands under the panel.
     private void changed() {
+        if (streamBlur != null) {
+            refreshAppearance();
+            return;
+        }
         if (blur == null || signals == null) return;
         String now = decide();
         if (ControlCenterModel.BLURRED.equals(now)) return;
@@ -160,11 +190,35 @@ final class ControlCenterSurface {
         stopListening();
     }
 
+    /** Re-evaluates palette, outline thickness, and battery saver state while open. */
+    void refreshAppearance() {
+        glass.refreshAppearance(owner);
+        if (streamBlur != null) {
+            streamBlur.onBatterySaverChanged();
+            boolean active = streamBlur.isBlurActive();
+            kind = AppTheme.isHighContrast(owner)
+                    ? ControlCenterModel.SOLID
+                    : (active ? ControlCenterModel.BLURRED : ControlCenterModel.BAKED);
+            glass.show(kind);
+        }
+        panel.invalidate();
+    }
+
+    /** Notifies live blur backdrop after panel geometry or dock side changes. */
+    void onGeometryChanged() {
+        if (streamBlur != null) {
+            streamBlur.onGeometryChanged();
+        }
+    }
+
     /**
-     * Drops to the baked panel until the Control Center closes: its shape changed (the screen turned), and the blur
-     * window keeps the shape it was opened with.
+     * Drops MenuBlurWindow to the baked panel on shape change; StreamPanelBlur survives resize/orientation cleanly.
      */
     void bake() {
+        if (streamBlur != null) {
+            streamBlur.onGeometryChanged();
+            return;
+        }
         if (blur == null) return;
         kind = ControlCenterModel.BAKED;
         glass.show(kind);
@@ -174,6 +228,10 @@ final class ControlCenterSurface {
 
     /** Lays the blur under the panel where it is now; a page that changes its height moves it. */
     void place() {
+        if (streamBlur != null) {
+            panel.invalidate();
+            return;
+        }
         if (blur == null) return;
         panel.getLocationOnScreen(at);
         blur.cover(at[0], at[1], panel.getWidth(), panel.getHeight());
@@ -193,10 +251,15 @@ final class ControlCenterSurface {
         if (signals != null) signals.unlisten();
     }
 
-    /** Removes the blur window, not hides it, and stops listening: a stream with the Control Center closed carries nothing. */
+    /** Removes the blur window / stops stream blur worker and stops listening: closed Control Center carries nothing. */
     void close() {
         stopListening();
         removeBlur();
+        if (streamBlur != null) {
+            streamBlur.stop();
+            streamBlur = null;
+        }
+        glass.setStreamBlur(null, null);
         signals = null;
         kind = null;
     }
@@ -285,32 +348,55 @@ final class ControlCenterSurface {
      * {@code surface.controlCenter.*} tokens, never the theme's.
      */
     static final class Glass extends Drawable {
-        private final int blurredFill, bakedFill, solidFill, rimTop, solidRim;
-        private final float rimWidth, solidRimWidth;
+        private int blurredFill, bakedFill, solidFill, rimTop, solidRim;
+        private float rimWidth, solidRimWidth;
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path path = new Path();
         private final RectF rect = new RectF();
         private float[] radii = new float[8];
         private String kind = ControlCenterModel.BAKED;
+        private StreamPanelBlur streamBlur;
+        private View hostView;
+        private Context lastContext;
 
         Glass(Context context) {
+            rim.setStyle(Paint.Style.STROKE);
+            refreshAppearance(context);
+        }
+
+        void setStreamBlur(StreamPanelBlur streamBlur, View hostView) {
+            if (this.streamBlur != null && this.hostView != null) {
+                this.streamBlur.unregisterTarget(this.hostView);
+            }
+            this.streamBlur = streamBlur;
+            this.hostView = hostView;
+            if (this.streamBlur != null && this.hostView != null) {
+                this.streamBlur.registerTarget(this.hostView);
+            }
+            invalidateSelf();
+        }
+
+        void refreshAppearance(Context context) {
+            lastContext = context;
             android.content.res.Resources res = context.getResources();
             AppThemePalette palette = AppThemePalette.getCurrent(context);
             blurredFill = palette.getDialogSurfaceColor(true);
-            bakedFill = palette.getDialogSurfaceColor(false);
+            int rawBaked = palette.getDialogSurfaceColor(false);
+            bakedFill = android.graphics.Color.alpha(rawBaked) < 0xE0
+                    ? androidx.core.graphics.ColorUtils.setAlphaComponent(rawBaked, 0xE6)
+                    : rawBaked;
             solidFill = ContextCompat.getColor(context, R.color.nj_surface_control_center_solid_fill);
             rimTop = palette.getCardRimColor();
             solidRim = ContextCompat.getColor(context, R.color.nj_hc_color_rim);
             float density = res.getDisplayMetrics().density;
-            float outlineScale = Math.max(0f, com.limelight.preferences.PreferenceConfiguration
-                    .readPreferences(context).cardOutlineThicknessPercent / 100f);
-            rimWidth = outlineScale <= 0f ? 0f : Math.max(1f, density * outlineScale);
+            rimWidth = com.limelight.utils.UiHelper.getCardOutlineWidthPx(context, 1.0f);
             solidRimWidth = 2 * density;
-            rim.setStyle(Paint.Style.STROKE);
+            onBoundsChange(getBounds());
+            invalidateSelf();
         }
 
-        /** The corners, as {@link Path#addRoundRect} takes them, all alike. */
+        /** The corners, as {@link Path#addRoundRect} takes them. */
         void setRadii(float[] radii) {
             this.radii = radii.clone();
             onBoundsChange(getBounds());
@@ -357,22 +443,32 @@ final class ControlCenterSurface {
         @Override
         public void draw(Canvas canvas) {
             rect.set(getBounds());
+            if (streamBlur != null && lastContext != null) {
+                streamBlur.drawBackdrop(canvas, hostView, lastContext, rect, radii, true,
+                        ControlCenterModel.SOLID.equals(kind));
+                return;
+            }
             path.rewind();
             path.addRoundRect(rect, radii, Path.Direction.CW);
             fill.setColor(fillColor());
             canvas.drawPath(path, fill);
-            float inset = rimWidth() / 2f;
-            rect.inset(inset, inset);
-            float[] inner = new float[8];
-            for (int i = 0; i < 8; i++) inner[i] = Math.max(0f, radii[i] - inset);
-            path.rewind();
-            path.addRoundRect(rect, inner, Path.Direction.CW);
-            canvas.drawPath(path, rim);
+            float w = rimWidth();
+            if (w > 0.1f) {
+                float inset = w / 2f;
+                rect.inset(inset, inset);
+                float[] inner = new float[8];
+                for (int i = 0; i < 8; i++) inner[i] = Math.max(0f, radii[i] - inset);
+                path.rewind();
+                path.addRoundRect(rect, inner, Path.Direction.CW);
+                rim.setStrokeWidth(w);
+                rim.setColor(rimTopColor());
+                canvas.drawPath(path, rim);
+            }
         }
 
         @Override
         public void getOutline(Outline outline) {
-            outline.setRoundRect(getBounds(), radii[0]);
+            StreamPanelBlur.applyOutline(outline, getBounds(), radii);
         }
 
         @Override

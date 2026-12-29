@@ -35,6 +35,8 @@ final class ActionSheetRows {
 
     static HeaderViews buildHeader(Context context, CharSequence title, boolean panel, int spacing, int edge,
                                    Runnable onBack, Runnable onDismiss) {
+        int primaryInk = primaryInk(context);
+        int secondaryInk = secondaryInk(context);
         LinearLayout header = new LinearLayout(context);
         header.setClipChildren(false);
         header.setClipToPadding(false);
@@ -46,12 +48,12 @@ final class ActionSheetRows {
         heading.setText(title);
         heading.setMaxLines(panel ? 1 : 2);
         heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        heading.setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, 0));
+        heading.setTextColor(primaryInk);
         heading.setPadding(0, panel ? 0 : spacing, spacing, panel ? 0 : spacing);
         ViewCompat.setAccessibilityHeading(heading, true);
         TextView subtitle = new TextView(context);
         subtitle.setTextAppearance(context, R.style.TextAppearance_Nightjar_Supporting);
-        subtitle.setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, 0));
+        subtitle.setTextColor(secondaryInk);
         subtitle.setSingleLine(true);
         subtitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         subtitle.setPadding(0, panel ? spacing / 4 : 0, spacing, panel ? 0 : spacing);
@@ -60,8 +62,7 @@ final class ActionSheetRows {
         ImageButton back = new androidx.appcompat.widget.AppCompatImageButton(context, null, 0);
         back.setId(R.id.action_sheet_back);
         back.setImageResource(R.drawable.ic_arrow_back);
-        back.setImageTintList(android.content.res.ColorStateList.valueOf(
-                MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, 0)));
+        back.setImageTintList(android.content.res.ColorStateList.valueOf(secondaryInk));
         back.setPadding(spacing * 3 / 2, spacing * 3 / 2, spacing * 3 / 2, spacing * 3 / 2);
         back.setBackgroundResource(R.drawable.button_quiet);
         back.setContentDescription(context.getString(R.string.sheet_back));
@@ -83,8 +84,7 @@ final class ActionSheetRows {
         ImageButton close = new androidx.appcompat.widget.AppCompatImageButton(context, null, 0);
         close.setId(R.id.action_sheet_close);
         close.setImageResource(R.drawable.ic_close);
-        close.setImageTintList(android.content.res.ColorStateList.valueOf(
-                MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, 0)));
+        close.setImageTintList(android.content.res.ColorStateList.valueOf(secondaryInk));
         close.setPadding(spacing * 3 / 2, spacing * 3 / 2, spacing * 3 / 2, spacing * 3 / 2);
         close.setBackgroundResource(R.drawable.button_quiet);
         close.setContentDescription(context.getString(R.string.sheet_close));
@@ -100,8 +100,7 @@ final class ActionSheetRows {
             panelClose.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
             panelClose.setIconPadding(0);
             panelClose.setIconSize(spacing * 5 / 2);
-            panelClose.setIconTint(android.content.res.ColorStateList.valueOf(
-                    MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, 0)));
+            panelClose.setIconTint(android.content.res.ColorStateList.valueOf(primaryInk));
             panelClose.setInsetTop(0);
             panelClose.setInsetBottom(0);
             panelClose.setMinWidth(0);
@@ -120,9 +119,25 @@ final class ActionSheetRows {
         return new HeaderViews(header, heading, subtitle, back);
     }
 
+    static int primaryInk(Context context) {
+        return AppTheme.isHighContrast(context)
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_label)
+                : AppThemePalette.getCurrent(context).getPrimaryTextColor();
+    }
+
+    static int secondaryInk(Context context) {
+        return AppTheme.isHighContrast(context)
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_label_secondary)
+                : AppThemePalette.getCurrent(context).getSecondaryTextColor();
+    }
+
     static void addGrabber(LinearLayout body, Context context, int spacing) {
         android.view.View grabber = new android.view.View(context);
-        grabber.setBackgroundResource(R.drawable.glass_grabber);
+        android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
+        pill.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        pill.setCornerRadius(spacing / 4f);
+        pill.setColor(AppThemePalette.withAlphaInt(secondaryInk(context), 0x66));
+        grabber.setBackground(pill);
         LinearLayout.LayoutParams grabberParams = new LinearLayout.LayoutParams(spacing * 9 / 2, spacing / 2);
         grabberParams.gravity = Gravity.CENTER_HORIZONTAL;
         grabberParams.topMargin = spacing;
@@ -164,7 +179,7 @@ final class ActionSheetRows {
         // The icon sits above the label, so the label can use nearly the whole width of its share.
         int side = compact ? spacing * 3 / 2 : spacing, top = compact ? spacing * 5 / 4 : spacing * 3 / 2;
         button.setPaddingRelative(side, top, side, top);
-        int ink = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, 0);
+        int ink = primaryInk(context);
         button.setTextColor(ink);
         button.setIconTint(android.content.res.ColorStateList.valueOf(ink));
         button.setBackground(new GlassControlDrawable(context, GlassControlDrawable.Kind.CONTROL,
@@ -178,8 +193,9 @@ final class ActionSheetRows {
                                           boolean destructive, String hotkey, int spacing, boolean capsShown, boolean television) {
         android.content.res.Resources res = context.getResources();
         TileGrid.Tile button = new TileGrid.Tile(context, androidx.appcompat.R.attr.borderlessButtonStyle);
-        int ink = MaterialColors.getColor(StreamGlass.themed(context),
-                destructive ? R.attr.nightjarDangerText : com.google.android.material.R.attr.colorOnSurface, 0);
+        int ink = destructive
+                ? MaterialColors.getColor(StreamGlass.themed(context), R.attr.nightjarDangerText, 0)
+                : primaryInk(context);
         button.setText(label);
         button.setAllCaps(false);
         button.setTextAppearance(context, R.style.TextAppearance_Nightjar_Label);
@@ -228,11 +244,26 @@ final class ActionSheetRows {
     static com.google.android.material.materialswitch.MaterialSwitch addSwitchRow(Context context, LinearLayout group,
                                                                                  CharSequence label, boolean checked) {
         android.content.res.Resources res = context.getResources();
+        boolean contrast = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
         com.google.android.material.materialswitch.MaterialSwitch row =
                 new com.google.android.material.materialswitch.MaterialSwitch(context);
         row.setText(label);
         row.setTextAppearance(R.style.TextAppearance_Nightjar_RowName);
-        row.setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, 0));
+        row.setTextColor(primaryInk(context));
+        int onTrack = contrast
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                : palette.accent;
+        int offTrack = contrast
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_night)
+                : AppThemePalette.withAlphaInt(palette.cardOutline, palette.isLight ? 0x38 : 0x30);
+        int onThumb = contrast
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_on_moon)
+                : 0xFFFFFFFF;
+        int offThumb = secondaryInk(context);
+        int[][] states = new int[][] { new int[] { android.R.attr.state_checked }, new int[] {} };
+        row.setTrackTintList(new android.content.res.ColorStateList(states, new int[] { onTrack, offTrack }));
+        row.setThumbTintList(new android.content.res.ColorStateList(states, new int[] { onThumb, offThumb }));
         row.setMaxLines(2);
         row.setEllipsize(android.text.TextUtils.TruncateAt.END);
         row.setMinimumHeight(res.getDimensionPixelSize(R.dimen.stream_menu_row_height));
@@ -271,14 +302,16 @@ final class ActionSheetRows {
         TextView name = new TextView(context);
         name.setText(label);
         name.setTextAppearance(context, R.style.TextAppearance_Nightjar_RowName);
-        name.setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, 0));
+        name.setTextColor(primaryInk(context));
         name.setMaxLines(2);
         name.setEllipsize(android.text.TextUtils.TruncateAt.END);
         TextView shown = new TextView(context);
         shown.setText(value);
         shown.setTextAppearance(context, R.style.TextAppearance_Nightjar_Supporting);
         shown.setFontFeatureSettings("tnum");
-        shown.setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, 0));
+        shown.setTextColor(AppTheme.isHighContrast(context)
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                : AppThemePalette.getCurrent(context).highlight);
         shown.setGravity(Gravity.END);
         shown.setSingleLine(true);
         // Label flexes and wraps up to 2 lines so the live numeric value never crushes under German or 2.0x text.
@@ -318,6 +351,7 @@ final class ActionSheetRows {
                 android.widget.FrameLayout.LayoutParams.MATCH_PARENT, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT));
         android.widget.ImageView chevron = new android.widget.ImageView(context);
         chevron.setImageResource(R.drawable.settings_chevron);
+        chevron.setImageTintList(android.content.res.ColorStateList.valueOf(secondaryInk(context)));
         chevron.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         android.widget.FrameLayout.LayoutParams chevronParams = new android.widget.FrameLayout.LayoutParams(
                 spacing * 3, spacing * 3, Gravity.END | Gravity.CENTER_VERTICAL);
@@ -358,7 +392,7 @@ final class ActionSheetRows {
         TextView heading = new TextView(context);
         heading.setText(title);
         heading.setTextAppearance(context, R.style.TextAppearance_Nightjar_Name);
-        heading.setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, 0));
+        heading.setTextColor(secondaryInk(context));
         heading.setPadding(spacing, compact ? spacing / 2 : spacing * 2, spacing, compact ? spacing / 2 : spacing);
         ViewCompat.setAccessibilityHeading(heading, true);
         return heading;
@@ -377,8 +411,9 @@ final class ActionSheetRows {
         TextView note = new TextView(context);
         note.setText(text);
         note.setTextAppearance(context, R.style.TextAppearance_Nightjar_Supporting);
-        note.setTextColor(MaterialColors.getColor(context, error ?
-                androidx.appcompat.R.attr.colorError : com.google.android.material.R.attr.colorOnSurfaceVariant, 0));
+        note.setTextColor(error
+                ? MaterialColors.getColor(context, androidx.appcompat.R.attr.colorError, 0xFFFF6B6B)
+                : secondaryInk(context));
         note.setPadding(spacing, 0, spacing, spacing);
         parent.addView(note, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -392,12 +427,12 @@ final class ActionSheetRows {
         TextView name = new TextView(context);
         name.setText(label);
         name.setTextAppearance(context, R.style.TextAppearance_Nightjar_Supporting);
-        name.setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, 0));
+        name.setTextColor(secondaryInk(context));
         TextView text = new TextView(context);
         text.setText(value);
         text.setTextAppearance(context, R.style.TextAppearance_Nightjar_Name);
         text.setFontFeatureSettings("tnum");
-        text.setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, 0));
+        text.setTextColor(primaryInk(context));
         text.setGravity(Gravity.END);
         row.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         LinearLayout.LayoutParams valueParams = new LinearLayout.LayoutParams(
@@ -422,8 +457,7 @@ final class ActionSheetRows {
         text.append(note);
         text.setSpan(new android.text.style.TextAppearanceSpan(context, R.style.TextAppearance_Nightjar_Supporting),
                 start, text.length(), 0);
-        text.setSpan(new android.text.style.ForegroundColorSpan(MaterialColors.getColor(context,
-                com.google.android.material.R.attr.colorOnSurfaceVariant, 0)), start, text.length(), 0);
+        text.setSpan(new android.text.style.ForegroundColorSpan(secondaryInk(context)), start, text.length(), 0);
         return text;
     }
 
@@ -432,7 +466,17 @@ final class ActionSheetRows {
         MaterialButton button = new ChoiceButton(context, null, androidx.appcompat.R.attr.borderlessButtonStyle);
         button.setText(label);
         button.setTextAppearance(context, R.style.TextAppearance_Nightjar_RowName);
-        button.setTextColor(MaterialColors.getColor(context, textColor, 0));
+        int fg = textColor == com.google.android.material.R.attr.colorOnSurface
+                ? primaryInk(context)
+                : (textColor == com.google.android.material.R.attr.colorOnSurfaceVariant
+                        ? secondaryInk(context)
+                        : MaterialColors.getColor(context, textColor, 0));
+        int ic = iconColor == com.google.android.material.R.attr.colorOnSurface
+                ? primaryInk(context)
+                : (iconColor == com.google.android.material.R.attr.colorOnSurfaceVariant
+                        ? secondaryInk(context)
+                        : MaterialColors.getColor(context, iconColor, 0));
+        button.setTextColor(fg);
         button.setAllCaps(false);
         button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         button.setMinHeight(context.getResources().getDimensionPixelSize(
@@ -443,7 +487,7 @@ final class ActionSheetRows {
         button.setSingleLine(false);
         button.setPaddingRelative(spacing, spacing, spacing, spacing);
         button.setIconResource(icon);
-        button.setIconTint(android.content.res.ColorStateList.valueOf(MaterialColors.getColor(context, iconColor, 0)));
+        button.setIconTint(android.content.res.ColorStateList.valueOf(ic));
         button.setIconPadding(spacing * 2);
         button.setIconSize(spacing * 11 / 4);
         parent.addView(button, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
@@ -455,6 +499,9 @@ final class ActionSheetRows {
     static void addDivider(LinearLayout content, Context context, int spacing) {
         com.google.android.material.divider.MaterialDivider divider =
                 new com.google.android.material.divider.MaterialDivider(context);
+        divider.setDividerColor(AppTheme.isHighContrast(context)
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_rim)
+                : AppThemePalette.getCurrent(context).getDividerColor());
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         params.setMargins(spacing, spacing, spacing, spacing);

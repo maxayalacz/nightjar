@@ -54,6 +54,8 @@ public class DesktopControlsPanel extends LinearLayout {
     private DesktopControlsConfig config;
     private Mode mode;
     private String bank;
+    private final android.widget.FrameLayout glassRoot;
+    private final LinearLayout content;
     private LinearLayout header;
     private HeaderPicker headerPicker = HeaderPicker.NONE;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -88,9 +90,17 @@ public class DesktopControlsPanel extends LinearLayout {
         setClickable(true);
         setFocusable(false);
         setMotionEventSplittingEnabled(true);
-        setPadding(dp(4), dp(3), dp(4), dp(3));
         setElevation(dp(12));
         setContentDescription(context.getString(R.string.desktop_controls_title));
+        glassRoot = new android.widget.FrameLayout(context);
+        glassRoot.setMotionEventSplittingEnabled(true);
+        content = new LinearLayout(context);
+        content.setOrientation(VERTICAL);
+        content.setMotionEventSplittingEnabled(true);
+        content.setPadding(dp(4), dp(3), dp(4), dp(3));
+        glassRoot.addView(content, new android.widget.FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        addView(glassRoot, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         rebuild();
     }
 
@@ -141,21 +151,22 @@ public class DesktopControlsPanel extends LinearLayout {
         pendingWideRebuild = false;
         mainHandler.removeCallbacks(wideRebuild);
         releaseInputs();
-        removeAllViews();
+        content.removeAllViews();
         modifierButtons.clear();
         mouseViews.clear();
         trackpad = null;
         if (!bankEnabled(bank)) bank = "typing";
-        // The stream's glass for what stays up while the game plays: no blur, the keys carry their own fill. The opacity
-        // setting is the panel fill's alpha, as before; the keys stay opaque.
+        // The stream's glass for what stays up while the game plays: live stream blur behind the keys inside glassRoot,
+        // with top-rounded / bottom-flat corners matching the panel drawable.
         float corner = dp(18);
-        GlassPanelDrawable background = GlassPanelDrawable.hud(getContext(), new float[] {corner, corner, corner, corner, 0, 0, 0, 0});
+        float[] radii = new float[] {corner, corner, corner, corner, 0, 0, 0, 0};
+        GlassPanelDrawable background = GlassPanelDrawable.hud(getContext(), radii);
         background.setFillOpacity(config.opacityPercent / 100f);
         setBackground(background);
         if (!PortalBackgroundHelper.isRobolectric()) {
             android.app.Activity hostActivity = PortalBackgroundHelper.activityOf(getContext());
             if (hostActivity != null) {
-                com.limelight.utils.UiHelper.attachPanelBackdropBlur(hostActivity, this, corner);
+                com.limelight.utils.UiHelper.attachPanelBackdropBlur(hostActivity, glassRoot, radii);
             }
         }
         addHeader();
@@ -163,7 +174,7 @@ public class DesktopControlsPanel extends LinearLayout {
         LinearLayout body = new LinearLayout(getContext());
         body.setOrientation(mode == Mode.COMBINED && wide ? HORIZONTAL : VERTICAL);
         body.setMotionEventSplittingEnabled(true);
-        addView(body, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
+        content.addView(body, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
         if (mode == Mode.KEYBOARD) body.addView(createKeyboard(), fill());
         else if (mode == Mode.TRACKPAD) body.addView(createPad(), fill());
         else {
@@ -189,7 +200,7 @@ public class DesktopControlsPanel extends LinearLayout {
     private void addHeader() {
         header = new LinearLayout(getContext());
         header.setGravity(Gravity.CENTER_VERTICAL);
-        addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, dp(48)));
+        content.addView(header, new LayoutParams(LayoutParams.MATCH_PARENT, dp(48)));
         rebuildHeader();
     }
 

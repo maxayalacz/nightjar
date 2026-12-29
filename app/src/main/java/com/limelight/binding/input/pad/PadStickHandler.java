@@ -17,6 +17,9 @@ final class PadStickHandler {
     /** The keys the WASD stick holds; null for every other control. */
     private final WasdKeys wasd;
     private LayoutStick stick;
+    private boolean floating = true;
+    private float deadzone = -1f;
+    private boolean stickConfigDirty;
     private int stickPointer = -1;
     // A stick tap (short, barely pushed) arms its click for the next touch; a flick does not.
     private long stickReleasedAt, stickDownAt;
@@ -32,7 +35,16 @@ final class PadStickHandler {
     /** Sets how the stick works and returns the deadzone it uses, a share of its travel, for the guide it draws. */
     float configure(boolean floating, float deadzone) {
         float used = Math.max(0, Math.min(.9f, deadzone));
-        stick = new LayoutStick(floating, used);
+        if (stick == null || this.floating != floating || Float.compare(this.deadzone, used) != 0) {
+            this.floating = floating;
+            this.deadzone = used;
+            if (stickPointer < 0) {
+                stick = new LayoutStick(floating, used);
+                stickConfigDirty = false;
+            } else {
+                stickConfigDirty = true;
+            }
+        }
         return used;
     }
 
@@ -49,23 +61,36 @@ final class PadStickHandler {
     void down(int pointer, float x, float y, long time) {
         if (stickPointer >= 0) return;
         stickPointer = pointer;
+        // Re-sync in case configure() arrived while the previous touch was active.
+        if (stickConfigDirty || stick.isFloating() != floating) {
+            stick = new LayoutStick(floating, Math.max(0, deadzone));
+            stickConfigDirty = false;
+        }
         stick.down(x, y, view.getWidth(), view.getHeight(), PadPainter.travel(view.size()));
         stickClick = PadInput.stickClick(stickReleasedAt, time);
         stickDownAt = time;
         stickPush = 0;
         PadPainter.State state = view.state();
+        boolean knobOwnedBefore = view.stickBaseOnKnobLayer();
         state.stickActive = true;
-        state.centerX = stick.centerX();
-        state.centerY = stick.centerY();
+        if (stick.isFloating()) {
+            state.centerX = stick.centerX();
+            state.centerY = stick.centerY();
+        } else {
+            // Fixed stick keeps its resting base on PadControlView across deadzone transitions.
+            state.centerX = Float.NaN;
+            state.centerY = Float.NaN;
+        }
+        boolean ownershipChanged = knobOwnedBefore != view.stickBaseOnKnobLayer();
         // The WASD stick answers when a key goes down, in updateStick, not on touch.
         if (wasd == null) view.feedback(HapticFeedbackConstants.VIRTUAL_KEY);
-        updateStick();
+        updateStick(ownershipChanged);
     }
 
     void move(int pointer, float x, float y) {
         if (pointer != stickPointer) return;
         stick.move(x, y);
-        updateStick();
+        updateStick(false);
     }
 
     void up(int pointer, long time) {
@@ -73,22 +98,34 @@ final class PadStickHandler {
         stickPointer = -1;
         stickReleasedAt = !stickClick && PadInput.stickTap(time - stickDownAt, stickPush) ? time : 0;
         stickClick = false;
-        stick.release();
+        if (stickConfigDirty || stick.isFloating() != floating) {
+            stick = new LayoutStick(floating, Math.max(0, deadzone));
+            stickConfigDirty = false;
+        } else {
+            stick.release();
+        }
         PadPainter.State state = view.state();
+        boolean knobOwnedBefore = view.stickBaseOnKnobLayer();
         state.stickActive = false;
         state.centerX = Float.NaN;
         state.centerY = Float.NaN;
-        updateStick();
+        boolean ownershipChanged = knobOwnedBefore != view.stickBaseOnKnobLayer();
+        updateStick(ownershipChanged);
     }
 
     void releaseState() {
         stickPointer = -1;
         stickClick = false;
         stickReleasedAt = 0;
-        stick.release();
+        if (stickConfigDirty || stick.isFloating() != floating) {
+            stick = new LayoutStick(floating, Math.max(0, deadzone));
+            stickConfigDirty = false;
+        } else {
+            stick.release();
+        }
     }
 
-    private void updateStick() {
+    private void updateStick(boolean ownershipChanged) {
         PadPainter.State state = view.state();
         boolean arcWasDrawn = state.stickX != 0 || state.stickY != 0;
         state.stickX = stick.x;
@@ -120,19 +157,21 @@ final class PadStickHandler {
         // The touch is held, not pressed: it neither shows nor vibrates, and it goes when the finger lifts.
         int touch = stickTouch && stickPointer >= 0 ? PadInput.stickTouchFlag(view.control) : 0;
         view.gamepad().setButtons(view.slot(), flags | touch);
-        stickMoved(flagsChanged, arcWasDrawn);
+        stickMoved(flagsChanged, arcWasDrawn, ownershipChanged);
     }
 
     /**
-     * A stick moved. The knob redraws on every move. The base also draws the amber arc from the stick
-     * position, so it redraws only when that arc was or is drawn, or when the buttons it shows changed.
+     * A stick moved. The knob layer redraws on every move. The base redraws whenever its directional
+     * arc starts/stops, its buttons change, or floating-stick ownership flips between the base view
+     * and the knob layer (even inside the deadzone).
      */
-    private void stickMoved(boolean flagsChanged, boolean arcWasDrawn) {
+    private void stickMoved(boolean flagsChanged, boolean arcWasDrawn, boolean ownershipChanged) {
         view.applyAlpha();
         // At opacity 0 neither is drawn, so neither is drawn again.
         if (view.drawn()) {
             PadPainter.State state = view.state();
-            if (PadControlView.baseNeedsRedraw(flagsChanged, arcWasDrawn, state.stickX != 0 || state.stickY != 0)) {
+            if (ownershipChanged
+                    || PadControlView.baseNeedsRedraw(flagsChanged, arcWasDrawn, state.stickX != 0 || state.stickY != 0)) {
                 view.invalidate();
             }
             View knobLayer = view.knobLayer();

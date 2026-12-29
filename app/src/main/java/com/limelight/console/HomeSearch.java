@@ -251,10 +251,13 @@ final class HomeSearch {
             String store = f.key.startsWith(HomeModel.STORE_FILTER) ? f.key.substring(HomeModel.STORE_FILTER.length()) : null;
             int glyph = Stores.glyph(store);
             if (glyph != 0) chip.setIconResource(glyph);
+            styleFilterChip(chip);
             chip.setOnClickListener(v -> {
                 activeQuickFilter = f.key;
                 for (int c = 0; c < quickFilters.getChildCount(); c++) {
-                    quickFilters.getChildAt(c).setSelected(quickFilters.getChildAt(c) == v);
+                    View child = quickFilters.getChildAt(c);
+                    child.setSelected(child == v);
+                    if (child instanceof MaterialButton) styleFilterChip((MaterialButton) child);
                 }
                 showMatches();
             });
@@ -262,10 +265,29 @@ final class HomeSearch {
         }
         if (!chosen) {
             activeQuickFilter = m.filters.get(0).key;
-            quickFilters.getChildAt(0).setSelected(true);
+            View first = quickFilters.getChildAt(0);
+            first.setSelected(true);
+            if (first instanceof MaterialButton) styleFilterChip((MaterialButton) first);
         }
         filtersScroll.setVisibility(View.VISIBLE);
         if (focused != null) (restore != null ? restore : quickFilters.getChildAt(0)).requestFocus();
+    }
+
+    private void styleFilterChip(MaterialButton chip) {
+        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(activity);
+        boolean sel = chip.isSelected();
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setCornerRadius(activity.getResources().getDimension(R.dimen.nj_radius_capsule));
+        bg.setColor(sel
+                ? com.limelight.ui.AppThemePalette.withAlphaInt(palette.accent, 0x42)
+                : palette.getFrostedCardTint(0x42121826));
+        int strokePx = Math.max(1, Math.round(activity.getResources().getDisplayMetrics().density));
+        bg.setStroke(strokePx, sel ? palette.highlight : palette.getCardRimColor());
+        chip.setBackgroundTintList(null);
+        chip.setBackground(bg);
+        int ink = sel ? palette.highlight : palette.getPrimaryTextColor();
+        chip.setTextColor(ink);
+        chip.setIconTint(android.content.res.ColorStateList.valueOf(ink));
     }
 
     private void showMatches() {

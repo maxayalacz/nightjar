@@ -26,7 +26,12 @@ import androidx.core.view.ViewCompat;
 
 import com.limelight.R;
 import com.limelight.binding.input.touch.PointerAcceleration;
+import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.AppTheme;
+import com.limelight.ui.AppThemePalette;
+
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Coordinates the Studio editor additions for {@link PadTouchZone} and {@link PadCustomButton}:
@@ -42,6 +47,13 @@ final class PadCustomInspector {
     private final ViewGroup kbmSection;
     private final float density;
     private boolean binding;
+    private final List<TextView> sectionLabels = new ArrayList<>();
+    private final List<TextView> seekTitles = new ArrayList<>();
+    private final List<TextView> seekValues = new ArrayList<>();
+    private final List<SeekBar> seekBars = new ArrayList<>();
+    private final List<SwitchCompat> switches = new ArrayList<>();
+    private TextView deleteZoneButton;
+    private TextView deleteButtonView;
 
     private TextView gyroMode, gyroValue;
     private LinearLayout gyroOptions;
@@ -93,6 +105,50 @@ final class PadCustomInspector {
         this.density = Math.max(1f, density);
         if (zoneSection != null) buildZoneSection();
         if (kbmSection != null) buildKbmSection();
+    }
+
+    void refreshTheme() {
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int primary = palette.getPrimaryTextColor();
+        int secondary = palette.getSecondaryTextColor();
+        ColorStateList accentCsl = ColorStateList.valueOf(palette.accent);
+        ColorStateList dividerCsl = ColorStateList.valueOf(palette.getDividerColor());
+        int[][] swStates = new int[][] {new int[] {android.R.attr.state_checked}, new int[] {}};
+        ColorStateList thumbCsl = new ColorStateList(swStates, new int[] {primary, secondary});
+        ColorStateList trackCsl = new ColorStateList(swStates, new int[] {
+                palette.accent, AppThemePalette.withAlphaInt(palette.surfaceVariant, 0x88)});
+
+        for (TextView tv : sectionLabels) tv.setTextColor(secondary);
+        for (TextView tv : seekTitles) tv.setTextColor(primary);
+        for (TextView tv : seekValues) tv.setTextColor(secondary);
+        for (SeekBar bar : seekBars) {
+            bar.setProgressTintList(accentCsl);
+            bar.setThumbTintList(accentCsl);
+            bar.setProgressBackgroundTintList(dividerCsl);
+        }
+        for (SwitchCompat sw : switches) {
+            sw.setTextColor(primary);
+            sw.setThumbTintList(thumbCsl);
+            sw.setTrackTintList(trackCsl);
+        }
+        for (TextView chip : new TextView[] {
+                indicatorMatchChip, groupButton, sliderButton, secondarySummaryButton,
+                iconSummaryButton, hapticSummaryButton, picture, duplicateButton, gyroMode}) {
+            if (chip != null) {
+                chip.setBackground(chipBackground(context, density, false));
+                chip.setTextColor(primary);
+            }
+        }
+        if (keySummaryButton != null) {
+            setChipSelected(keySummaryButton, true);
+        }
+        if (deleteZoneButton != null) {
+            deleteZoneButton.setBackground(destructiveChipBackground(context, density));
+        }
+        if (deleteButtonView != null) {
+            deleteButtonView.setBackground(destructiveChipBackground(context, density));
+        }
+        update(editor.selectedZone(), editor.selectedButton());
     }
 
     void update(PadTouchZone zone, PadCustomButton button) {
@@ -317,9 +373,9 @@ final class PadCustomInspector {
         });
         zoneSection.addView(indicatorMatchChip, marginLp(0, 0, 0, gap));
 
-        TextView deleteZone = makeDestructiveChip(context.getString(R.string.pad_kbm_delete));
-        deleteZone.setOnClickListener(v -> editor.deleteSelected());
-        zoneSection.addView(deleteZone, marginLp(0, gap, 0, 0));
+        deleteZoneButton = makeDestructiveChip(context.getString(R.string.pad_kbm_delete));
+        deleteZoneButton.setOnClickListener(v -> editor.deleteSelected());
+        zoneSection.addView(deleteZoneButton, marginLp(0, gap, 0, 0));
     }
 
     private void buildKbmSection() {
@@ -465,10 +521,10 @@ final class PadCustomInspector {
         LinearLayout actions = makeRow(gap);
         duplicateButton = makeChip(context.getString(R.string.pad_kbm_duplicate));
         duplicateButton.setOnClickListener(v -> editor.duplicateSelectedButton());
-        TextView deleteButton = makeDestructiveChip(context.getString(R.string.pad_kbm_delete));
-        deleteButton.setOnClickListener(v -> editor.deleteSelected());
+        deleteButtonView = makeDestructiveChip(context.getString(R.string.pad_kbm_delete));
+        deleteButtonView.setOnClickListener(v -> editor.deleteSelected());
         actions.addView(duplicateButton, weightLp(gap));
-        actions.addView(deleteButton, weightLp(0));
+        actions.addView(deleteButtonView, weightLp(0));
         kbmSection.addView(actions, marginLp(0, gap, 0, 0));
     }
 
@@ -670,7 +726,7 @@ final class PadCustomInspector {
         tile.setPadding(padH, padV, padH, padV);
         tile.setClickable(true);
         tile.setFocusable(true);
-        tile.setTextColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_label));
+        tile.setTextColor(AppThemePalette.getCurrent(context).getPrimaryTextColor());
         tile.setBackground(chipBackground(context, d, false));
         tile.setOnClickListener(v -> {
             if (isZone) editor.addTouchZone();
@@ -681,7 +737,11 @@ final class PadCustomInspector {
 
     static final class TouchZoneDrawer {
         private final boolean hc;
-        private final int accent;
+        private int accent;
+        private int badgeFill;
+        private int badgeStroke;
+        private int badgeText;
+        private int unselectedStroke;
         private final float density;
         private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -695,13 +755,24 @@ final class PadCustomInspector {
         TouchZoneDrawer(Context context, float density) {
             this.density = density;
             this.hc = AppTheme.isHighContrast(context);
-            this.accent = ContextCompat.getColor(context, hc ? R.color.nj_hc_color_moon : R.color.nj_pad_studio_selected_rim);
             stroke.setStyle(Paint.Style.STROKE);
             stroke.setPathEffect(new DashPathEffect(new float[] {6f * density, 4f * density}, 0f));
             badgeRim.setStyle(Paint.Style.STROKE);
             text.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f,
                     context.getResources().getDisplayMetrics()));
             text.setTypeface(AppTheme.boldFace(context));
+            refreshTheme(context);
+        }
+
+        void refreshTheme(Context context) {
+            AppThemePalette palette = AppThemePalette.getCurrent(context);
+            this.accent = hc
+                    ? ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                    : palette.accent;
+            this.badgeFill = hc ? 0xFF000000 : palette.getFrostedCardTint(0xCC121826);
+            this.badgeStroke = hc ? Color.WHITE : palette.getCardRimColor();
+            this.badgeText = hc ? Color.WHITE : palette.getPrimaryTextColor();
+            this.unselectedStroke = hc ? Color.WHITE : palette.getCardRimColor();
         }
 
         void draw(Context context, Canvas canvas, PadLayout draft, float w, float h, String selectedZoneId) {
@@ -717,17 +788,15 @@ final class PadCustomInspector {
                 if (hc) {
                     fill.setColor(Color.argb(selected ? 76 : 44, 0, 0, 0));
                 } else {
-                    // Distinct cool-cyan tint for Move zones and warm-ruby tint for Look zones.
                     fill.setColor(move
                             ? Color.argb(selected ? 52 : 28, 56, 189, 248)
                             : ColorUtils.setAlphaComponent(accent, selected ? 52 : 28));
                 }
                 canvas.drawRoundRect(rect, radius, radius, fill);
                 stroke.setStrokeWidth((selected ? 2.25f : hc ? 1.75f : 1.25f) * density);
-                stroke.setColor(selected ? accent : hc ? Color.WHITE : Color.argb(150, 255, 255, 255));
+                stroke.setColor(selected ? accent : unselectedStroke);
                 canvas.drawRoundRect(rect, radius, radius, stroke);
 
-                // High-contrast scrim pill behind the zone badge so text stays >= 4.5:1 over bright game frames.
                 String rawBadge = kindName(context, z.kind) + (z.opacity == 0 ? " (0%)" : "");
                 float maxTextW = Math.max(0f, rect.width() - 16f * density - badgePadH * 2f);
                 if (maxTextW >= 16f * density) {
@@ -738,12 +807,12 @@ final class PadCustomInspector {
                     float bx = rect.left + 8f * density;
                     float by = rect.top + 8f * density;
                     badgeRect.set(bx, by, bx + textW + badgePadH * 2f, by + textH + badgePadV * 2f);
-                    badgeBg.setColor(hc ? 0xFF000000 : 0xD9111318);
+                    badgeBg.setColor(badgeFill);
                     canvas.drawRoundRect(badgeRect, 8f * density, 8f * density, badgeBg);
                     badgeRim.setStrokeWidth((hc ? 1.5f : 1f) * density);
-                    badgeRim.setColor(selected ? accent : hc ? Color.WHITE : Color.argb(90, 255, 255, 255));
+                    badgeRim.setColor(selected ? accent : badgeStroke);
                     canvas.drawRoundRect(badgeRect, 8f * density, 8f * density, badgeRim);
-                    text.setColor(selected && hc ? accent : Color.WHITE);
+                    text.setColor(selected && hc ? accent : badgeText);
                     canvas.drawText(badge, bx + badgePadH, by + badgePadV - fm.ascent, text);
                 }
             }
@@ -839,25 +908,36 @@ final class PadCustomInspector {
     }
 
     private SwitchCompat makeSwitch(String label, BoolAction onChange) {
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int primary = palette.getPrimaryTextColor();
+        int secondary = palette.getSecondaryTextColor();
+        int[][] swStates = new int[][] {new int[] {android.R.attr.state_checked}, new int[] {}};
         SwitchCompat sw = new SwitchCompat(context);
         sw.setText(label);
         sw.setMinHeight(dp(48));
-        sw.setTextColor(Color.WHITE);
+        sw.setTextColor(primary);
+        sw.setThumbTintList(new ColorStateList(swStates, new int[] {primary, secondary}));
+        sw.setTrackTintList(new ColorStateList(swStates, new int[] {
+                palette.accent, AppThemePalette.withAlphaInt(palette.surfaceVariant, 0x88)}));
         sw.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         sw.setOnCheckedChangeListener((btn, checked) -> onChange.accept(checked));
+        switches.add(sw);
         return sw;
     }
 
     private SeekBar makeSeekRow(ViewGroup parent, String title, TextView valueView, int max,
                                 IntAction onProgress) {
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        ColorStateList accentCsl = ColorStateList.valueOf(palette.accent);
+        ColorStateList dividerCsl = ColorStateList.valueOf(palette.getDividerColor());
         LinearLayout header = new LinearLayout(context);
         header.setOrientation(LinearLayout.HORIZONTAL);
         TextView titleView = new TextView(context);
         titleView.setText(title);
-        titleView.setTextColor(Color.WHITE);
+        titleView.setTextColor(palette.getPrimaryTextColor());
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         header.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        valueView.setTextColor(Color.argb(210, 255, 255, 255));
+        valueView.setTextColor(palette.getSecondaryTextColor());
         valueView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         header.addView(valueView);
         parent.addView(header, marginLp(0, dp(4), 0, 0));
@@ -866,6 +946,9 @@ final class PadCustomInspector {
         describe(bar, title, valueView);
         bar.setMax(max);
         bar.setMinimumHeight(dp(48));
+        bar.setProgressTintList(accentCsl);
+        bar.setThumbTintList(accentCsl);
+        bar.setProgressBackgroundTintList(dividerCsl);
         final Object[] activeRun = { new Object() };
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
@@ -892,6 +975,9 @@ final class PadCustomInspector {
         });
         parent.addView(bar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        seekTitles.add(titleView);
+        seekValues.add(valueView);
+        seekBars.add(bar);
         return bar;
     }
 
@@ -910,10 +996,11 @@ final class PadCustomInspector {
     private TextView makeSectionLabel(String title) {
         TextView label = new TextView(context);
         label.setText(title);
-        label.setTextColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary));
+        label.setTextColor(AppThemePalette.getCurrent(context).getSecondaryTextColor());
         label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         label.setTypeface(AppTheme.boldFace(context));
         ViewCompat.setAccessibilityHeading(label, true);
+        sectionLabels.add(label);
         return label;
     }
 
@@ -931,7 +1018,7 @@ final class PadCustomInspector {
         chip.setClickable(true);
         chip.setFocusable(true);
         chip.setTextColor(ColorStateList.valueOf(
-                ContextCompat.getColor(context, R.color.nj_surface_control_center_label)));
+                AppThemePalette.getCurrent(context).getPrimaryTextColor()));
         chip.setBackground(chipBackground(context, density, false));
         return chip;
     }
@@ -939,8 +1026,9 @@ final class PadCustomInspector {
     private TextView makeDestructiveChip(String text) {
         TextView chip = makeChip(text);
         boolean hc = AppTheme.isHighContrast(context);
-        int textCol = ContextCompat.getColor(context,
-                hc ? R.color.nj_surface_control_center_label : R.color.nj_color_danger_text);
+        int textCol = hc
+                ? AppThemePalette.getCurrent(context).getPrimaryTextColor()
+                : ContextCompat.getColor(context, R.color.nj_color_danger_text);
         chip.setTextColor(ColorStateList.valueOf(textCol));
         chip.setTypeface(AppTheme.boldFace(context));
         chip.setBackground(destructiveChipBackground(context, density));
@@ -952,37 +1040,71 @@ final class PadCustomInspector {
         chip.setSelected(selected);
         chip.setBackground(chipBackground(context, density, selected));
         boolean hc = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
         int textCol = selected
-                ? ContextCompat.getColor(context, hc ? R.color.nj_hc_color_moon : R.color.nj_color_moon_ink)
-                : ContextCompat.getColor(context, R.color.nj_surface_control_center_label);
+                ? (hc
+                        ? ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                        : (palette.isLight ? palette.accent : palette.accentLight))
+                : palette.getPrimaryTextColor();
         chip.setTextColor(ColorStateList.valueOf(textCol));
         ViewCompat.setStateDescription(chip, context.getString(selected
                 ? R.string.stream_choice_selected : R.string.stream_choice_not_selected));
     }
 
+    static int outlinePx(Context context, float density, float baseDp) {
+        boolean hc = AppTheme.isHighContrast(context);
+        float scale = PreferenceConfiguration.readPreferences(context).cardOutlineThicknessPercent / 100f;
+        if (scale <= 0.01f) return hc ? Math.max(1, Math.round(baseDp * density)) : 0;
+        return Math.max(1, Math.round(baseDp * density * scale));
+    }
+
+    static StateListDrawable cardBackground(Context context, float d) {
+        boolean hc = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int defaultFill = hc ? 0xFF000000 : palette.getFrostedCardTint(0x38121826);
+        int pressedFill = hc ? 0xFF000000 : ColorUtils.compositeColors(
+                AppThemePalette.withAlphaInt(palette.accent, 0x24), defaultFill);
+        int selectedFill = hc ? 0xFF000000 : ColorUtils.compositeColors(
+                AppThemePalette.withAlphaInt(palette.accent, 0x38), defaultFill);
+        int defaultRim = hc ? ContextCompat.getColor(context, R.color.nj_hc_color_rim) : palette.getCardRimColor();
+        int selectedRim = hc ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.accent;
+        int focusRim = hc ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.highlight;
+        int strokeNormal = outlinePx(context, d, hc ? 2f : 1f);
+        int strokeStrong = outlinePx(context, d, hc ? 2f : 1.5f);
+        float r = 12f * d;
+        StateListDrawable states = new StateListDrawable();
+        states.addState(new int[] {android.R.attr.state_selected}, rectDrawable(r, selectedFill, strokeStrong, selectedRim));
+        states.addState(new int[] {android.R.attr.state_focused}, rectDrawable(r, defaultFill, strokeStrong, focusRim));
+        states.addState(new int[] {android.R.attr.state_pressed}, rectDrawable(r, pressedFill, strokeNormal, defaultRim));
+        states.addState(new int[0], rectDrawable(r, defaultFill, strokeNormal, defaultRim));
+        return states;
+    }
+
     static StateListDrawable chipBackground(Context context, float d, boolean selected) {
         boolean hc = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int baseFill = hc ? 0xFF000000 : palette.getFrostedCardTint(0x38121826);
         int fillNormal = hc
                 ? 0xFF000000
-                : ContextCompat.getColor(context, selected
-                        ? R.color.nj_surface_control_center_card_fill_on
-                        : R.color.nj_surface_control_center_card_fill);
+                : (selected
+                        ? ColorUtils.compositeColors(AppThemePalette.withAlphaInt(palette.accent, 0x38), baseFill)
+                        : baseFill);
         int rimNormal = hc
                 ? ContextCompat.getColor(context, selected ? R.color.nj_hc_color_moon : R.color.nj_hc_color_rim)
-                : ContextCompat.getColor(context, selected
-                        ? R.color.nj_surface_control_center_card_rim_on
-                        : R.color.nj_surface_control_center_card_rim);
-        int focusRing = ContextCompat.getColor(context, R.color.nj_focus_ring_color);
-        int lift = ContextCompat.getColor(context, R.color.nj_focus_fill_lift);
+                : (selected ? palette.accent : palette.getCardRimColor());
+        int focusRing = hc ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.highlight;
+        int lift = AppThemePalette.withAlphaInt(palette.accent, 0x24);
+        int strokeNormal = outlinePx(context, d, hc ? 2f : (selected ? 1.25f : 1f));
+        int strokeFocus = outlinePx(context, d, 2f);
         StateListDrawable states = new StateListDrawable();
         float r = 10f * d;
         GradientDrawable focused = rectDrawable(r,
                 hc ? 0xFF000000 : ColorUtils.compositeColors(lift, fillNormal),
-                Math.round(2 * d), focusRing);
+                strokeFocus, focusRing);
         GradientDrawable pressed = rectDrawable(r,
                 hc ? 0xFF000000 : ColorUtils.compositeColors(lift, fillNormal),
-                Math.round((hc ? 2 : 1) * d), rimNormal);
-        GradientDrawable normal = rectDrawable(r, fillNormal, Math.round((hc ? 2 : 1) * d), rimNormal);
+                strokeNormal, rimNormal);
+        GradientDrawable normal = rectDrawable(r, fillNormal, strokeNormal, rimNormal);
         states.addState(new int[] {android.R.attr.state_pressed}, pressed);
         states.addState(new int[] {android.R.attr.state_focused}, focused);
         states.addState(new int[0], normal);
@@ -991,18 +1113,21 @@ final class PadCustomInspector {
 
     private static StateListDrawable destructiveChipBackground(Context context, float d) {
         boolean hc = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
         int fill = hc ? 0xFF000000 : ContextCompat.getColor(context, R.color.nj_color_danger_soft_fill);
         int rim = hc ? ContextCompat.getColor(context, R.color.nj_hc_color_rim)
                 : ContextCompat.getColor(context, R.color.nj_color_danger_border);
-        int focusRing = ContextCompat.getColor(context, R.color.nj_focus_ring_color);
-        int lift = ContextCompat.getColor(context, R.color.nj_focus_fill_lift);
+        int focusRing = hc ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.highlight;
+        int lift = AppThemePalette.withAlphaInt(palette.accent, 0x24);
+        int strokeNormal = outlinePx(context, d, hc ? 2f : 1f);
+        int strokeFocus = outlinePx(context, d, 2f);
         StateListDrawable states = new StateListDrawable();
         float r = 10f * d;
         states.addState(new int[] {android.R.attr.state_pressed},
-                rectDrawable(r, hc ? 0xFF000000 : ColorUtils.compositeColors(lift, fill), Math.round((hc ? 2 : 1) * d), rim));
+                rectDrawable(r, hc ? 0xFF000000 : ColorUtils.compositeColors(lift, fill), strokeNormal, rim));
         states.addState(new int[] {android.R.attr.state_focused},
-                rectDrawable(r, fill, Math.round(2 * d), focusRing));
-        states.addState(new int[0], rectDrawable(r, fill, Math.round((hc ? 2 : 1) * d), rim));
+                rectDrawable(r, fill, strokeFocus, focusRing));
+        states.addState(new int[0], rectDrawable(r, fill, strokeNormal, rim));
         return states;
     }
 

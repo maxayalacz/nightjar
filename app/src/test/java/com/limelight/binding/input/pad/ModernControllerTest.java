@@ -375,13 +375,17 @@ public class ModernControllerTest extends ModernControllerHarness {
         float kx = StickMath.knobX(w / 2f, h / 2f, w / 2f, h / 2f, state.stickX, state.stickY, base);
         assertEquals(w / 2f + base, kx, .01f);
 
-        // Half the knob lies outside the control's box, and the layer paints it there.
-        Bitmap pixels = Bitmap.createBitmap(knob.getWidth(), knob.getHeight(), Bitmap.Config.ARGB_8888);
-        knob.draw(new Canvas(pixels));
+        // Minimal analog sticks omit the moving cap (retaining knobLayer for floating base circles);
+        // pushing draws the directional accent arc on the base view while leaving the knob overhang empty in fixed mode.
+        Bitmap knobPixels = Bitmap.createBitmap(knob.getWidth(), knob.getHeight(), Bitmap.Config.ARGB_8888);
+        knob.draw(new Canvas(knobPixels));
         int outside = Math.round(overhang + w / 2f + base + radius * .6f);
         assertTrue(outside > overhang + w);
-        assertTrue("knob not drawn past the control", Color.alpha(pixels.getPixel(outside, Math.round(overhang + h / 2f))) > 0);
-        assertEquals(0, Color.alpha(pixels.getPixel(Math.round(overhang + w / 2f - base + radius), Math.round(overhang + h / 2f))));
+        assertEquals(0, Color.alpha(knobPixels.getPixel(outside, Math.round(overhang + h / 2f))));
+        Bitmap basePixels = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        stick.draw(new Canvas(basePixels));
+        assertTrue("directional arc drawn on right rim when pushed",
+                Color.alpha(basePixels.getPixel(Math.round(w / 2f + base - stroke), Math.round(h / 2f))) > 0);
 
         // A finger landing on the knob's overhang, outside the control, never reaches the stick.
         stick.up(0, 400);

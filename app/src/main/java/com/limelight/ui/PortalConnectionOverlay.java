@@ -79,8 +79,31 @@ public class PortalConnectionOverlay extends FrameLayout {
         if (handoffBackdropView != null) {
             handoffBackdropView.setBackgroundColor(AppThemePalette.getCurrent(getContext()).background);
         }
+        refreshOverlayTheme();
         if (shaderView != null) {
             shaderView.refreshFromPrefs();
+        }
+    }
+
+    private void refreshOverlayTheme() {
+        AppThemePalette palette = AppThemePalette.getCurrent(getContext());
+        if (statusTitleView != null) {
+            statusTitleView.setTextColor(palette.getPrimaryTextColor());
+        }
+        if (stageSubtitleView != null) {
+            stageSubtitleView.setTextColor(palette.getSecondaryTextColor());
+        }
+        if (cancelButton != null) {
+            cancelButton.setTextColor(palette.getPrimaryTextColor());
+            GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setShape(GradientDrawable.RECTANGLE);
+            pillBg.setCornerRadius(dp(999));
+            pillBg.setColor(palette.getFrostedCardTint(0x52121826));
+            int strokePx = Math.round(UiHelper.getCardOutlineWidthPx(getContext(), 1f));
+            if (strokePx > 0) {
+                pillBg.setStroke(strokePx, palette.getCardRimColor());
+            }
+            cancelButton.setBackground(pillBg);
         }
     }
 
@@ -219,6 +242,7 @@ public class PortalConnectionOverlay extends FrameLayout {
         pillBg.setColor(0x28121828);
         pillBg.setStroke(Math.max(1, dp(1)), 0x42FFFFFF);
         cancelButton.setBackground(pillBg);
+        refreshOverlayTheme();
         cancelButton.setOnClickListener(v -> cancelWithReopen());
 
         LayoutParams cancelLp = new LayoutParams(

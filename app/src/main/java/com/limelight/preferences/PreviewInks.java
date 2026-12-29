@@ -25,8 +25,11 @@ final class PreviewInks {
     final RectF scratch = new RectF();
     final RectF scratch2 = new RectF();
 
-    /** What the choice gives (Rubylight Ruby / HC accent). */
+    /** What the choice gives (active theme accent / HC accent). */
     int accent;
+    /** Active theme highlight/bright accent and deeper accent shade. */
+    int accentBright;
+    int accentDeep;
     /** The reference ink: screen bezel, refresh rail, true ramp. */
     int neutral;
     boolean linesOnly;
@@ -75,7 +78,8 @@ final class PreviewInks {
     }
 
     int rubyBright() {
-        return linesOnly ? accent : 0xFFFF567E;
+        if (linesOnly) return accent;
+        return accentBright != 0 ? accentBright : accent;
     }
 
     int cyan() {
@@ -87,11 +91,12 @@ final class PreviewInks {
     }
 
     int rose() {
-        return linesOnly ? accent : 0xFFD63A62;
+        if (linesOnly) return accent;
+        return accentDeep != 0 ? accentDeep : accent;
     }
 
     int wine() {
-        return linesOnly ? Color.BLACK : 0xFF381226;
+        return linesOnly ? Color.BLACK : mixColor(0xFF0B0E14, rose(), 0.25f);
     }
 
     Paint fill(int color, float alpha) {
@@ -124,9 +129,6 @@ final class PreviewInks {
         shader.setAlpha(Math.round(255f * dim));
         canvas.drawRoundRect(box, r, r, shader);
         shader.setShader(null);
-        // Subtle specular top catchlight rim
-        canvas.drawLine(box.left + r, box.top + 0.75f * dp, box.right - r, box.top + 0.75f * dp,
-                line(0xFFFFFFFF, 0.14f, 0.9f));
         int rimCol = interactive ? rubyBright() : (dayTheme ? 0xFFA4AEBE : 0xFFFFFFFF);
         float rimAlpha = interactive ? 0.55f : (dayTheme ? 0.45f : 0.12f);
         canvas.drawRoundRect(box, r, r, line(rimCol, rimAlpha, 1f));

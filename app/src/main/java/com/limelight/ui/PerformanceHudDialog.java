@@ -128,7 +128,7 @@ public final class PerformanceHudDialog {
         TextView dragHint = new TextView(context);
         dragHint.setText(R.string.hud_drag_hint);
         dragHint.setTextAppearance(context, R.style.TextAppearance_Nightjar_Supporting);
-        dragHint.setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, 0));
+        dragHint.setTextColor(AppThemePalette.getCurrent(context).getSecondaryTextColor());
         dragHint.setPaddingRelative(0, gap, 0, gap);
         root.addView(dragHint);
 
@@ -155,7 +155,7 @@ public final class PerformanceHudDialog {
         TextView heading = new TextView(context);
         heading.setText(label);
         heading.setTextAppearance(context, R.style.TextAppearance_Nightjar_Label);
-        heading.setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurfaceVariant, 0));
+        heading.setTextColor(AppThemePalette.getCurrent(context).getSecondaryTextColor());
         int gap = context.getResources().getDimensionPixelSize(R.dimen.space_s);
         heading.setPaddingRelative(0, gap, 0, gap / 2);
         ViewCompat.setAccessibilityHeading(heading, true);
@@ -164,12 +164,13 @@ public final class PerformanceHudDialog {
 
     private static MaterialSwitch toggle(Context context, int label, boolean on) {
         Resources res = context.getResources();
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
         int touchMin = res.getDimensionPixelSize(R.dimen.nj_size_touch_min);
         int gap = res.getDimensionPixelSize(R.dimen.space_s);
         MaterialSwitch toggle = new MaterialSwitch(context);
         toggle.setText(label);
         toggle.setTextAppearance(context, R.style.TextAppearance_Nightjar_RowName);
-        toggle.setTextColor(MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, 0));
+        toggle.setTextColor(palette.getPrimaryTextColor());
         // A long German word divides where it may, not after any letter.
         toggle.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NORMAL);
         toggle.setChecked(on);
@@ -177,7 +178,9 @@ public final class PerformanceHudDialog {
         toggle.setMinimumHeight(touchMin);
         int side = res.getDimensionPixelSize(R.dimen.space_l);
         toggle.setPaddingRelative(side, gap / 2, side, gap / 2);
-        toggle.setBackground(new GlassControlDrawable(context, GlassControlDrawable.Kind.ROW, res.getDimension(R.dimen.nj_radius_control)));
+        GlassControlDrawable rowBg = new GlassControlDrawable(context, GlassControlDrawable.Kind.ROW, res.getDimension(R.dimen.nj_radius_control));
+        rowBg.refreshTheme(context);
+        toggle.setBackground(rowBg);
         // Switches that are on have a fill: a gap keeps them apart.
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);

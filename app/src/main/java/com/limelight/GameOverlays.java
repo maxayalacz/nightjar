@@ -153,13 +153,21 @@ final class GameOverlays {
     }
 
     void showPerformanceOverlay(String mode) {
-        setPerformanceOverlayMode(mode);
-        if (!game.prefConfig.enablePerfOverlay) togglePerformanceOverlay();
+        showPerformanceOverlay(mode, true);
+    }
+
+    void showPerformanceOverlay(String mode, boolean persist) {
+        setPerformanceOverlayMode(mode, persist);
+        if (!game.prefConfig.enablePerfOverlay) togglePerformanceOverlay(persist);
     }
 
     // Off from the menu: the same switch the settings' Off writes, the mode kept for the next time.
     void hidePerformanceOverlay() {
-        if (game.prefConfig.enablePerfOverlay) togglePerformanceOverlay();
+        hidePerformanceOverlay(true);
+    }
+
+    void hidePerformanceOverlay(boolean persist) {
+        if (game.prefConfig.enablePerfOverlay) togglePerformanceOverlay(persist);
     }
 
     // A pad that looks like a TV remote counts once the stream takes it, on its first gamepad button.
@@ -478,16 +486,22 @@ final class GameOverlays {
     }
 
     private void setPerformanceOverlayMode(String mode) {
+        setPerformanceOverlayMode(mode, true);
+    }
+
+    private void setPerformanceOverlayMode(String mode, boolean persist) {
         game.overlayMode = PerformanceOverlay.normalizeMode(mode);
         String saved = game.overlayMode;
         if (hudConfig != null && hudConfig.styleCustomized) {
             hudConfig = hudConfig.withoutStyleCustomization();
-            PerformanceHudConfig cleared = hudConfig;
-            DualScreen.saveSettings(game, editor -> {
-                editor.putString("performance_overlay_mode", saved);
-                cleared.save(editor);
-            });
-        } else {
+            if (persist) {
+                PerformanceHudConfig cleared = hudConfig;
+                DualScreen.saveSettings(game, editor -> {
+                    editor.putString("performance_overlay_mode", saved);
+                    cleared.save(editor);
+                });
+            }
+        } else if (persist) {
             DualScreen.saveSettings(game, editor -> editor.putString("performance_overlay_mode", saved));
         }
         updateDisplayedIntervals();

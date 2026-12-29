@@ -92,9 +92,25 @@ public final class PortalBackgroundHelper {
         View root = content.getChildAt(0);
         ViewGroup targetContainer = null;
         if (root instanceof GlassHost && ((GlassHost) root).getChildCount() > 0) {
-            View firstChild = ((GlassHost) root).getChildAt(0);
-            if (firstChild instanceof ViewGroup) {
-                targetContainer = (ViewGroup) firstChild;
+            GlassHost host = (GlassHost) root;
+            View firstChild = host.getChildAt(0);
+            if (firstChild instanceof FrameLayout) {
+                targetContainer = (FrameLayout) firstChild;
+            } else if (firstChild instanceof ViewGroup) {
+                // v8.1.7 Settings layouts use LinearLayout (settings_frame) as child 0 of ShellFrame.
+                // Wrap it in a FrameLayout so PortalShaderView renders behind it instead of stacking beside/above it.
+                ViewGroup.LayoutParams origLp = firstChild.getLayoutParams();
+                host.removeViewAt(0);
+                FrameLayout wrapper = new FrameLayout(activity);
+                wrapper.setClipChildren(false);
+                wrapper.setClipToPadding(false);
+                wrapper.addView(firstChild, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                host.addView(wrapper, 0, origLp != null ? origLp : new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                targetContainer = wrapper;
             }
         }
         if (targetContainer == null) {
@@ -554,7 +570,7 @@ public final class PortalBackgroundHelper {
         updateBackgroundChildren(content, showCoverBackdrop);
 
         View root = getForegroundRoot(content, shaderView, content.findViewWithTag(PORTAL_HANDOFF_TAG));
-        if (root != null && root != shaderView && !(root instanceof GlassHost)) {
+        if (root != null && root != shaderView && (!(root instanceof GlassHost) || root instanceof ShellFrame)) {
             root.setBackgroundColor(Color.TRANSPARENT);
         }
     }

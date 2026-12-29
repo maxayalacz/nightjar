@@ -121,7 +121,7 @@ final class PadControlView extends View {
             float top = (getHeight() - height) / 2f;
             owner.painter.setCurrentView(this);
             try {
-                if (owner.state.stickActive && !Float.isNaN(owner.state.centerX)) {
+                if (owner.stickBaseOnKnobLayer()) {
                     owner.painter.drawStickBase(canvas, owner.control, left, top, width, height, owner.state);
                 }
                 owner.painter.drawStickKnob(canvas, owner.control, left, top, width, height, owner.state);
@@ -458,6 +458,10 @@ final class PadControlView extends View {
         }
     }
 
+    boolean stickBaseOnKnobLayer() {
+        return knobLayer != null && state.stickActive && !Float.isNaN(state.centerX);
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         // Invisible controls: the player chose 0 %, so the frame holds nothing of this control.
@@ -466,7 +470,7 @@ final class PadControlView extends View {
         painter.setCurrentView(this);
         try {
             if (knobLayer != null) {
-                if (!(state.stickActive && !Float.isNaN(state.centerX))) {
+                if (!stickBaseOnKnobLayer()) {
                     painter.drawStickBase(canvas, control, 0, 0, getWidth(), getHeight(), state);
                 }
             } else {

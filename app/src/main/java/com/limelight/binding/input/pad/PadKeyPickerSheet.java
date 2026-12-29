@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
-import android.graphics.Color;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.TextUtils;
@@ -28,6 +27,7 @@ import com.limelight.R;
 import com.limelight.nvstream.input.MouseButtonPacket;
 import com.limelight.ui.ActionSheet;
 import com.limelight.ui.AppTheme;
+import com.limelight.ui.AppThemePalette;
 import com.limelight.ui.NavigationDialogBuilder;
 import com.limelight.ui.StreamGlass;
 
@@ -183,6 +183,11 @@ final class PadKeyPickerSheet {
                                            boolean secondaryMode, OnPickedListener buttonListener,
                                            OnActionPickedListener actionListener) {
         float density = context.getResources().getDisplayMetrics().density;
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        ColorStateList accentCsl = ColorStateList.valueOf(palette.accent);
+        int selectedText = AppTheme.isHighContrast(context)
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                : (palette.isLight ? palette.accent : palette.accentLight);
         int pad = dp(density, 14);
         int gap = dp(density, 8);
         int minTouch = dp(density, 48);
@@ -199,14 +204,16 @@ final class PadKeyPickerSheet {
         currentSummary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         currentSummary.setPadding(dp(density, 12), dp(density, 8), dp(density, 12), dp(density, 8));
         currentSummary.setBackground(PadCustomInspector.chipBackground(context, density, true));
-        currentSummary.setTextColor(ContextCompat.getColor(context, AppTheme.isHighContrast(context)
-                ? R.color.nj_hc_color_moon : R.color.nj_color_moon_ink));
+        currentSummary.setTextColor(selectedText);
         root.addView(currentSummary, marginParams(0, 0, 0, gap));
 
         EditText labelInput = null;
         if (!secondaryMode) {
             labelInput = new EditText(context);
             labelInput.setHint(R.string.pad_picker_label_hint);
+            labelInput.setTextColor(palette.getPrimaryTextColor());
+            labelInput.setHintTextColor(palette.getSecondaryTextColor());
+            labelInput.setBackgroundTintList(accentCsl);
             labelInput.setContentDescription(context.getString(R.string.pad_picker_label_hint));
             labelInput.setSingleLine(true);
             labelInput.setMinHeight(minTouch);
@@ -230,7 +237,7 @@ final class PadKeyPickerSheet {
                 TextView hint = new TextView(context);
                 hint.setText(R.string.pad_picker_switch_preset_empty);
                 hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                hint.setTextColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary));
+                hint.setTextColor(palette.getSecondaryTextColor());
                 hint.setPadding(dp(density, 4), dp(density, 4), dp(density, 4), dp(density, 8));
                 root.addView(hint);
             } else {
@@ -239,6 +246,8 @@ final class PadKeyPickerSheet {
                 root.addView(presetWrap, marginParams(0, dp(density, 4), 0, dp(density, 4)));
                 toggleBackCheck = new CheckBox(context);
                 toggleBackCheck.setText(R.string.pad_picker_switch_toggle_back);
+                toggleBackCheck.setTextColor(palette.getPrimaryTextColor());
+                toggleBackCheck.setButtonTintList(accentCsl);
                 toggleBackCheck.setMinHeight(minTouch);
                 toggleBackCheck.setChecked(working.switchToggleBack);
                 toggleBackCheck.setOnCheckedChangeListener((btn, checked) -> working.switchToggleBack = checked);
@@ -269,6 +278,8 @@ final class PadKeyPickerSheet {
         chordRow.setGravity(Gravity.CENTER_VERTICAL);
         CheckBox chordToggle = new CheckBox(context);
         chordToggle.setText(R.string.pad_picker_chord);
+        chordToggle.setTextColor(palette.getPrimaryTextColor());
+        chordToggle.setButtonTintList(accentCsl);
         chordToggle.setMinHeight(minTouch);
         chordToggle.setChecked(working.bindingKind == PadCustomButton.BindingKind.KEY_CHORD);
         LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -286,6 +297,9 @@ final class PadKeyPickerSheet {
         root.addView(makeSectionTitle(context, density, context.getString(R.string.pad_picker_keyboard)));
         EditText searchInput = new EditText(context);
         searchInput.setHint(R.string.pad_picker_search_hint);
+        searchInput.setTextColor(palette.getPrimaryTextColor());
+        searchInput.setHintTextColor(palette.getSecondaryTextColor());
+        searchInput.setBackgroundTintList(accentCsl);
         searchInput.setContentDescription(context.getString(R.string.pad_picker_search_hint));
         searchInput.setSingleLine(true);
         searchInput.setMinHeight(minTouch);
@@ -540,7 +554,7 @@ final class PadKeyPickerSheet {
             TextView empty = new TextView(context);
             empty.setText(R.string.pad_picker_no_matches);
             empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-            empty.setTextColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary));
+            empty.setTextColor(AppThemePalette.getCurrent(context).getSecondaryTextColor());
             empty.setPadding(dp(density, 4), dp(density, 8), dp(density, 4), dp(density, 8));
             container.addView(empty);
             return;
@@ -577,6 +591,7 @@ final class PadKeyPickerSheet {
         tv.setText(text);
         tv.setTypeface(AppTheme.boldFace(context));
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tv.setTextColor(AppThemePalette.getCurrent(context).getSecondaryTextColor());
         tv.setPadding(0, dp(density, 6), 0, dp(density, 4));
         ViewCompat.setAccessibilityHeading(tv, true);
         return tv;
@@ -600,23 +615,15 @@ final class PadKeyPickerSheet {
         chip.setSelected(selected);
         chip.setBackground(PadCustomInspector.chipBackground(context, density, selected));
         boolean hc = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
         int textColor = selected
-                ? ContextCompat.getColor(context, hc ? R.color.nj_hc_color_moon : R.color.nj_color_moon_ink)
-                : resolveTextColor(context);
+                ? (hc ? ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                        : (palette.isLight ? palette.accent : palette.accentLight))
+                : palette.getPrimaryTextColor();
         chip.setTextColor(ColorStateList.valueOf(textColor));
         ViewCompat.setStateDescription(chip, context.getString(selected
                 ? R.string.stream_choice_selected : R.string.stream_choice_not_selected));
         return chip;
-    }
-
-    private static int resolveTextColor(Context context) {
-        TypedValue tv = new TypedValue();
-        if (context.getTheme().resolveAttribute(android.R.attr.textColorPrimary, tv, true)
-                && tv.type >= TypedValue.TYPE_FIRST_COLOR_INT
-                && tv.type <= TypedValue.TYPE_LAST_COLOR_INT) {
-            return tv.data;
-        }
-        return Color.WHITE;
     }
 
     private static LinearLayout.LayoutParams marginParams(int l, int t, int r, int b) {

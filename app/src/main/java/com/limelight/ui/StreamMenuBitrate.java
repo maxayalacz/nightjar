@@ -147,7 +147,9 @@ final class StreamMenuBitrate {
         button.setAllCaps(false);
         button.setSingleLine(false);
         button.setTextAppearance(context, R.style.TextAppearance_Nightjar_RowName);
-        button.setTextColor(androidx.core.content.ContextCompat.getColor(context, R.color.nj_surface_control_center_label));
+        button.setTextColor(AppTheme.isHighContrast(context)
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_label)
+                : AppThemePalette.getCurrent(context).getPrimaryTextColor());
         button.setGravity(Gravity.CENTER);
         button.setInsetTop(0);
         button.setInsetBottom(0);

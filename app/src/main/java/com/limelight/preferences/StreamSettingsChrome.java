@@ -480,9 +480,8 @@ final class StreamSettingsChrome {
         int over = contentPane ? 0 : view.getResources().getDimensionPixelSize(settings.twoPane ? R.dimen.space_s : R.dimen.settings_first_gap);
         list.setPadding(0, over, 0, foot > 0 ? foot : view.getResources().getDimensionPixelSize(R.dimen.grid_padding_bottom));
         list.setClipToPadding(false);
-        boolean tvRail = !contentPane && settings.twoPane && form == GlassForm.TELEVISION;
         if (list instanceof GroupedListView) {
-            ((GroupedListView) list).setBottomFadeEnabled(tvRail);
+            ((GroupedListView) list).setBottomFadeEnabled(false);
             if (!contentPane && settings.twoPane) ((GroupedListView) list).setPlain();
         }
     }

@@ -56,7 +56,7 @@ public final class ShellFrame extends GlassHost {
         form = GlassForm.of(context);
         metrics = PageMetrics.of(context);
         canvas = MaterialColors.getColor(context, R.attr.glassCanvas, Color.BLACK);
-        setBackgroundColor(canvas);
+        setBackgroundColor(PortalBackgroundHelper.isRobolectric() ? canvas : Color.TRANSPARENT);
     }
 
     @Override
@@ -65,6 +65,7 @@ public final class ShellFrame extends GlassHost {
         // The bar keeps the app's size on a page that is compact on a TV: it must not change between its destinations.
         LayoutInflater inflater = LayoutInflater.from(full(getContext()));
         boolean phone = form == GlassForm.PHONE;
+        boolean robolectric = PortalBackgroundHelper.isRobolectric();
         if (phone && phoneTopKind != TOP_NONE) {
             phoneTop = inflater.inflate(R.layout.view_shell_phone_top, this, false);
             View other = phoneTop.findViewById(phoneTopKind == TOP_PICKER ? R.id.shell_back : R.id.home_pc);
@@ -73,13 +74,21 @@ public final class ShellFrame extends GlassHost {
         }
         shade = new Shade(getContext(), canvas, metrics.px(FADE_DP));
         shade.setAlpha(0f);
+        if (!robolectric) shade.setVisibility(View.GONE);
         addView(shade, new LayoutParams(LayoutParams.MATCH_PARENT, 0, Gravity.TOP));
         bar = inflater.inflate(phone ? R.layout.view_shell_bottom : R.layout.view_shell_top, this, false);
         // A phone's bar grows with large type, so the pill and the word under it stay whole.
         barHeight = phone ? Math.max(bar.getLayoutParams().height, ShellItem.stackedHeight(getContext())) : bar.getLayoutParams().height;
         ((LayoutParams) bar.getLayoutParams()).gravity = phone ? Gravity.BOTTOM : Gravity.TOP;
         addView(bar);
-        if (!phone && !overStage) bar.setBackgroundColor(canvas);
+        if (!phone && !overStage && robolectric) {
+            bar.setBackgroundColor(canvas);
+        } else if (!phone && !robolectric) {
+            bar.setBackground(null);
+        } else if (phone && !robolectric) {
+            bar.setBackground(null);
+            OneUiThemeApplier.applyFrostedCard(bar, null, FlowingAuroraView.CornerMode.TOP, 22f);
+        }
     }
 
     private static Context full(Context context) {

@@ -41,11 +41,10 @@ public final class MicButton extends FloatingStreamButton {
     private final Host host;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), rim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Drawable live, muted;
-    private final int mutedFill, mutedIcon, liveIcon;
+    private final int mutedFill, mutedIcon;
     private final float density, slop;
     private float downX, downY, startX, startY;
     private boolean dragging, shownMuted, suppressed, pollScheduled;
-    private final int accent;
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
@@ -59,13 +58,11 @@ public final class MicButton extends FloatingStreamButton {
         this.host = host;
         density = context.getResources().getDisplayMetrics().density;
         slop = android.view.ViewConfiguration.get(context).getScaledTouchSlop();
-        accent = ContextCompat.getColor(context, R.color.night_primary);
         mutedFill = ContextCompat.getColor(context, R.color.night_error_container);
-        liveIcon = AppThemePalette.getCurrent(context).getPrimaryTextColor();
         mutedIcon = ContextCompat.getColor(context, R.color.night_on_error_container);
         live = AppCompatResources.getDrawable(context, R.drawable.ic_mic).mutate();
         muted = AppCompatResources.getDrawable(context, R.drawable.ic_mic_off).mutate();
-        live.setTint(liveIcon);
+        live.setTint(AppThemePalette.getCurrent(context).getPrimaryTextColor());
         muted.setTint(mutedIcon);
         rim.setStyle(Paint.Style.STROKE);
         shownMuted = host.muted();
@@ -158,6 +155,9 @@ public final class MicButton extends FloatingStreamButton {
         rim.setColor(shownMuted ? palette.getCardRimColor() : palette.accent);
         canvas.drawCircle(r, r, r - stroke / 2, rim);
         Drawable icon = shownMuted ? muted : live;
+        if (!shownMuted) {
+            live.setTint(palette.getPrimaryTextColor());
+        }
         int inset = Math.round(size * .25f);
         icon.setBounds(inset, inset, Math.round(size) - inset, Math.round(size) - inset);
         icon.draw(canvas);

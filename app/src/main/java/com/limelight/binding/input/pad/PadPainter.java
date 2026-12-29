@@ -269,7 +269,10 @@ final class PadPainter {
         float wellRadius = base * .86f;
         if (wasd) {
             // Subtle inner travel track + 8-way directional glow arcs & crisp sculpted WASD key caps (#294).
-            canvas.drawCircle(cx, cy, base * .44f, skin.line(PadSkin70.alpha(skin.rim, .20f), density));
+            if (rim > 0f) {
+                canvas.drawCircle(cx, cy, base * .44f,
+                        skin.line(PadSkin70.alpha(skin.rim, .20f), skin.scaledStroke(density)));
+            }
             drawWasdDirectionalArcs(canvas, cx, cy, ring, wellRadius, rim, state);
             float reach = base * .64f, key = base * .22f;
             wasdKey(canvas, "W", cx, cy - reach, key, state.press[0]);
@@ -281,10 +284,11 @@ final class PadPainter {
         if (magnitude > 0) {
             float angle = (float) Math.toDegrees(Math.atan2(-state.stickY, state.stickX));
             float sweep = 30 + 60 * magnitude;
+            float arcW = rim > 0f ? rim + (1 + 2 * magnitude) * density : (1 + 2 * magnitude) * density;
             rect.set(cx - ring, cy - ring, cx + ring, cy + ring);
-            canvas.drawArc(rect, angle - sweep / 2, sweep, false,
-                    skin.line(skin.pressedRim, rim + (1 + 2 * magnitude) * density));
-            canvas.drawArc(rect, angle - 5, 10, false, skin.line(skin.label, rim + density));
+            canvas.drawArc(rect, angle - sweep / 2, sweep, false, skin.line(skin.pressedRim, arcW));
+            canvas.drawArc(rect, angle - 5, 10, false,
+                    skin.line(skin.label, Math.max(density, rim + density)));
         }
     }
 
@@ -308,15 +312,18 @@ final class PadPainter {
                                    float rim, float centerDeg, float level) {
         if (level <= 0f) return;
         float sweep = 36f;
+        float outerW = rim > 0f ? rim + 1.5f * density : 1.5f * density;
         rect.set(cx - ring, cy - ring, cx + ring, cy + ring);
         canvas.drawArc(rect, centerDeg - sweep / 2f, sweep, false,
-                skin.line(PadSkin70.alpha(skin.pressedRim, level * .92f), rim + 1.5f * density));
-        rect.set(cx - wellRadius, cy - wellRadius, cx + wellRadius, cy + wellRadius);
-        canvas.drawArc(rect, centerDeg - sweep * .42f, sweep * .84f, false,
-                skin.line(PadSkin70.alpha(skin.pressedRim, level * .45f), 1.25f * density));
+                skin.line(PadSkin70.alpha(skin.pressedRim, level * .92f), outerW));
+        if (rim > 0f) {
+            rect.set(cx - wellRadius, cy - wellRadius, cx + wellRadius, cy + wellRadius);
+            canvas.drawArc(rect, centerDeg - sweep * .42f, sweep * .84f, false,
+                    skin.line(PadSkin70.alpha(skin.pressedRim, level * .45f), skin.scaledStroke(1.25f * density)));
+        }
     }
 
-    /** One key of the WASD stick: a crisp recessed key cap that lights ruby while its key is held. */
+    /** One key of the WASD stick: a matte recessed key cap that lights with the theme accent while its key is held. */
     private void wasdKey(Canvas canvas, String key, float cx, float cy, float half, float level) {
         rect.set(cx - half, cy - half, cx + half, cy + half);
         float corner = half * .42f;
@@ -324,15 +331,11 @@ final class PadPainter {
                 ? PadSkin70.blend(PadSkin70.SOCKET_WELL, skin.pressedFill, level)
                 : PadSkin70.SOCKET_WELL;
         canvas.drawRoundRect(rect, corner, corner, skin.fill(capFill));
-        float capTop = rect.top + 1.2f * density;
-        float capInset = corner * .6f;
-        if (rect.width() > capInset * 2f) {
-            canvas.drawLine(rect.left + capInset, capTop, rect.right - capInset, capTop,
-                    skin.line(PadSkin70.alpha(skin.label, level > 0f ? .42f : .18f), density));
+        if (skin.rimWidth > 0f) {
+            canvas.drawRoundRect(rect, corner, corner,
+                    skin.line(PadSkin70.blend(PadSkin70.alpha(skin.rim, .52f), skin.pressedRim, level),
+                            skin.scaledStroke((1f + .5f * level) * density)));
         }
-        canvas.drawRoundRect(rect, corner, corner,
-                skin.line(PadSkin70.blend(PadSkin70.alpha(skin.rim, .52f), skin.pressedRim, level),
-                        (1f + .5f * level) * density));
         skin.text(canvas, key, cx, cy, half * 1.22f);
     }
 

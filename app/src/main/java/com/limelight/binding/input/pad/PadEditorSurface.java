@@ -42,8 +42,8 @@ import com.limelight.ui.Motion;
 final class PadEditorSurface extends View {
     /** How far outside a control's box its outline and its corner handles are drawn, in dp. */
     static final float OUTLINE_DP = 3;
-    /** In dp, and not in the tokens: the outline's corner radius and a corner handle's weight. */
-    private static final float OUTLINE_RADIUS_DP = 10, HANDLE_WEIGHT_DP = 3.5f;
+    /** In dp, and not in the tokens: the outline's corner radius. */
+    private static final float OUTLINE_RADIUS_DP = 10;
     /** Dots mark every third grid intersection. Snapping still uses the full grid. */
     private static final int GRID_EVERY = 3;
     private static final PadLayout.Control[] CONTROLS = PadLayout.Control.values();
@@ -56,21 +56,25 @@ final class PadEditorSurface extends View {
     private final PadLayout draft;
     private final PadSnapGrid snap;
     private final PadCustomInspector.TouchZoneDrawer touchZoneDrawer;
-    private final float density, gridStep, handle;
+    private final float density, gridStep;
     private final boolean highContrast;
     private final Paint scrim = new Paint(), testScrim = new Paint(), grid = new Paint(),
             guide = new Paint(Paint.ANTI_ALIAS_FLAG), guideSpill = new Paint(Paint.ANTI_ALIAS_FLAG),
             faint = new Paint(Paint.ANTI_ALIAS_FLAG), picked = new Paint(Paint.ANTI_ALIAS_FLAG),
             under = new Paint(Paint.ANTI_ALIAS_FLAG), ghostEdge = new Paint(Paint.ANTI_ALIAS_FLAG),
             ghostFill = new Paint(Paint.ANTI_ALIAS_FLAG), hudFill = new Paint(Paint.ANTI_ALIAS_FLAG),
-            hudRim = new Paint(Paint.ANTI_ALIAS_FLAG), gyroEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
+            hudRim = new Paint(Paint.ANTI_ALIAS_FLAG), gyroEdge = new Paint(Paint.ANTI_ALIAS_FLAG),
+            handleHalo = new Paint(Paint.ANTI_ALIAS_FLAG), handleFill = new Paint(Paint.ANTI_ALIAS_FLAG),
+            handleRim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint hudText = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private int hudTextColor, hudIdleRimColor;
     private final RectF rect = new RectF(), auxRect = new RectF();
     private final Paint touchFill = new Paint(), touchEdge = new Paint(Paint.ANTI_ALIAS_FLAG);
     private float[] gridPoints;
-    private final float[] box = new float[4], other = new float[4];
+    private final float[] box = new float[4], other = new float[4], handlePt = new float[2];
     private final PadPainter.State idle = new PadPainter.State(), pointerIdle = new PadPainter.State();
     private float offsetX, offsetY, pinchDistance, pinchWidth, pinchHeight, anchorX, anchorY, downX, downY;
+    private float resizeStartDist, resizeStartScaleW, resizeStartScaleH;
     /** A finger that has moved this far along an axis is dragging along it, not tapping. */
     private final float slop;
     private boolean dragging, pinching, movedX, movedY;
@@ -104,54 +108,26 @@ final class PadEditorSurface extends View {
         this.testIdleHint = context.getString(R.string.controller_live_try);
         Resources resources = context.getResources();
         gridStep = resources.getDimension(R.dimen.nj_pad_studio_grid);
-        handle = resources.getDimension(R.dimen.nj_pad_studio_handle);
         snap = new PadSnapGrid(gridStep, resources.getDimension(R.dimen.nj_pad_studio_snap_distance));
         slop = android.view.ViewConfiguration.get(context).getScaledTouchSlop();
         highContrast = AppTheme.isHighContrast(context);
-        scrim.setColor(highContrast ? 0xCC000000 : 0x99000000);
-        testScrim.setColor(highContrast ? 0x88000000 : 0x42000000);
-        grid.setColor(ContextCompat.getColor(context,
-                highContrast ? R.color.nj_hc_color_rim : R.color.nj_pad_studio_grid_color));
         grid.setStrokeCap(Paint.Cap.ROUND);
         grid.setStrokeWidth(Math.max(1, 2 * density));
-        grid.setAlpha(highContrast ? 128 : 64);
-        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
-        int guideColor = highContrast ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.accent;
-        float guideWidth = resources.getDimension(R.dimen.nj_pad_studio_guide_width);
-        touchFill.setColor(ColorUtils.setAlphaComponent(guideColor, highContrast ? 48 : 30));
-        touchEdge.setColor(guideColor);
-        touchEdge.setStrokeWidth(guideWidth);
         touchEdge.setStyle(Paint.Style.STROKE);
         touchEdge.setPathEffect(new DashPathEffect(new float[] {5 * density, 4 * density}, 0));
-        guide.setColor(guideColor);
-        guide.setStrokeWidth(highContrast ? Math.max(guideWidth, 2f * density) : guideWidth);
-        guideSpill.setColor(ColorUtils.setAlphaComponent(guideColor,
-                Math.round(android.graphics.Color.alpha(guideColor) * GUIDE_SPILL_ALPHA)));
-        guideSpill.setStrokeWidth(guideWidth * GUIDE_SPILL);
         ghostEdge.setStyle(Paint.Style.STROKE);
-        ghostEdge.setStrokeWidth((highContrast ? 1.8f : 1.3f) * density);
-        ghostEdge.setColor(ColorUtils.setAlphaComponent(guideColor, highContrast ? 235 : 170));
         ghostEdge.setPathEffect(new DashPathEffect(new float[] {6 * density, 4 * density}, 0));
-        ghostFill.setColor(ColorUtils.setAlphaComponent(guideColor, highContrast ? 28 : 22));
         gyroEdge.setStyle(Paint.Style.STROKE);
-        gyroEdge.setStrokeWidth((highContrast ? 3f : 2f) * density);
-        gyroEdge.setColor(guideColor);
-        hudFill.setColor(highContrast ? 0xFF000000 : 0xEB151821);
         hudRim.setStyle(Paint.Style.STROKE);
-        hudRim.setStrokeWidth((highContrast ? 1.5f : 1f) * density);
-        hudRim.setColor(highContrast ? guideColor : ColorUtils.setAlphaComponent(guideColor, 0xCC));
-        hudText.setColor(0xFFFFFFFF);
         hudText.setTextAlign(Paint.Align.CENTER);
         hudText.setTextSize(12f * density);
         hudText.setTypeface(AppTheme.strongFace(context));
-        // Every control's touch box, faintly; the picked one's in the studio's accent over a dark hairline.
         faint.setStyle(Paint.Style.STROKE);
-        faint.setStrokeWidth(Math.max(1, (highContrast ? 1.5f : 1f) * density));
-        faint.setColor(highContrast ? ContextCompat.getColor(context, R.color.nj_hc_color_rim) : palette.getCardRimColor());
         picked.setStyle(Paint.Style.STROKE);
-        picked.setColor(highContrast ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.highlight);
         under.setStyle(Paint.Style.STROKE);
-        under.setColor(ContextCompat.getColor(context, R.color.nj_pad_skin_shadow));
+        handleRim.setStyle(Paint.Style.STROKE);
+        handleRim.setStrokeWidth(1.5f * density);
+        refreshTheme();
         // The sticks show the deadzone they play with.
         idle.deadzone = editor.stickDeadzone();
         for (int i = 0; i < CONTROLS.length; i++) {
@@ -159,6 +135,55 @@ final class PadEditorSurface extends View {
             testStates[i].deadzone = idle.deadzone;
         }
         Arrays.fill(testPointerIds, MotionEvent.INVALID_POINTER_ID);
+    }
+
+    void refreshTheme() {
+        Context context = getContext();
+        Resources resources = context.getResources();
+        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
+        int guideColor = highContrast ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.accent;
+        float guideWidth = resources.getDimension(R.dimen.nj_pad_studio_guide_width);
+
+        scrim.setColor(highContrast ? 0xCC000000 : 0x99000000);
+        testScrim.setColor(highContrast ? 0x88000000 : 0x42000000);
+        grid.setColor(highContrast
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_rim)
+                : palette.getCardRimColor());
+        grid.setAlpha(highContrast ? 128 : 64);
+
+        touchFill.setColor(ColorUtils.setAlphaComponent(guideColor, highContrast ? 48 : 30));
+        touchEdge.setColor(guideColor);
+        touchEdge.setStrokeWidth(guideWidth);
+        guide.setColor(guideColor);
+        guide.setStrokeWidth(highContrast ? Math.max(guideWidth, 2f * density) : guideWidth);
+        guideSpill.setColor(ColorUtils.setAlphaComponent(guideColor,
+                Math.round(android.graphics.Color.alpha(guideColor) * GUIDE_SPILL_ALPHA)));
+        guideSpill.setStrokeWidth(guideWidth * GUIDE_SPILL);
+        ghostEdge.setStrokeWidth((highContrast ? 1.8f : 1.3f) * density);
+        ghostEdge.setColor(ColorUtils.setAlphaComponent(guideColor, highContrast ? 235 : 170));
+        ghostFill.setColor(ColorUtils.setAlphaComponent(guideColor, highContrast ? 28 : 22));
+        gyroEdge.setStrokeWidth((highContrast ? 3f : 2f) * density);
+        gyroEdge.setColor(guideColor);
+
+        hudFill.setColor(highContrast ? 0xFF000000 : palette.getFrostedCardTint(0xCC121826));
+        hudRim.setStrokeWidth((highContrast ? 1.5f : 1f) * density);
+        hudIdleRimColor = highContrast
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_rim)
+                : palette.getCardRimColor();
+        hudRim.setColor(highContrast ? guideColor : ColorUtils.setAlphaComponent(guideColor, 0xCC));
+        hudTextColor = highContrast ? 0xFFFFFFFF : palette.getPrimaryTextColor();
+        hudText.setColor(hudTextColor);
+
+        faint.setStrokeWidth(Math.max(1, (highContrast ? 1.5f : 1f) * density));
+        faint.setColor(highContrast ? ContextCompat.getColor(context, R.color.nj_hc_color_rim) : palette.getCardRimColor());
+        picked.setColor(highContrast ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.accent);
+        under.setColor(ContextCompat.getColor(context, R.color.nj_pad_skin_shadow));
+
+        handleHalo.setColor(ColorUtils.setAlphaComponent(guideColor, highContrast ? 0x66 : 0x44));
+        handleFill.setColor(guideColor);
+        handleRim.setColor(highContrast ? 0xFFFFFFFF : palette.getPrimaryTextColor());
+
+        touchZoneDrawer.refreshTheme(context);
     }
 
     /** How many alignment guides the surface shows now, for tests. */
@@ -471,10 +496,9 @@ final class PadEditorSurface extends View {
         float cy = Math.min(height - pillH, 24 * density);
         auxRect.set(width / 2f - pillW / 2f, cy - pillH / 2f, width / 2f + pillW / 2f, cy + pillH / 2f);
         canvas.drawRoundRect(auxRect, pillH / 2f, pillH / 2f, hudFill);
-        hudRim.setColor(hasActive ? guide.getColor()
-                : ColorUtils.setAlphaComponent(0xFFFFFFFF, highContrast ? 220 : 72));
+        hudRim.setColor(hasActive ? guide.getColor() : hudIdleRimColor);
         canvas.drawRoundRect(auxRect, pillH / 2f, pillH / 2f, hudRim);
-        hudText.setColor(hasActive ? guide.getColor() : 0xFFE5E9F0);
+        hudText.setColor(hasActive ? guide.getColor() : hudTextColor);
         float baseline = auxRect.centerY() - (hudText.ascent() + hudText.descent()) * 0.5f;
         canvas.drawText(text, auxRect.centerX(), baseline, hudText);
     }
@@ -572,7 +596,7 @@ final class PadEditorSurface extends View {
         canvas.drawRoundRect(auxRect, pillH / 2f, pillH / 2f, hudFill);
         hudRim.setColor(guide.getColor());
         canvas.drawRoundRect(auxRect, pillH / 2f, pillH / 2f, hudRim);
-        hudText.setColor(0xFFFFFFFF);
+        hudText.setColor(hudTextColor);
         float baseline = auxRect.centerY() - (hudText.ascent() + hudText.descent()) * 0.5f;
         canvas.drawText(label, auxRect.centerX(), baseline, hudText);
     }
@@ -586,9 +610,35 @@ final class PadEditorSurface extends View {
         out.set(left, top, left + grownWidth, top + grownHeight);
     }
 
+    /** Only triggers and bumpers allow independent W/H stretching; all other controls preserve aspect ratio. */
+    static boolean allowsIndependentStretch(PadLayout.Control control) {
+        return control == PadLayout.Control.LT
+                || control == PadLayout.Control.RT
+                || control == PadLayout.Control.LB
+                || control == PadLayout.Control.RB;
+    }
+
+    /** Computes the themed corner dot handle position (bottom-right, flipping to top-left near screen corner). */
+    private int handlePoint(float[] b, float width, float height, float[] out) {
+        float pad = OUTLINE_DP * density;
+        float dotR = 7f * density;
+        float rightX = b[0] + b[2] + pad;
+        float bottomY = b[1] + b[3] + pad;
+        boolean flipTopLeft = width > 0f && height > 0f
+                && rightX > width - 12f * density && bottomY > height - 12f * density;
+        int corner = flipTopLeft ? 0 : (PadEditor.RIGHT_CORNER | PadEditor.BOTTOM_CORNER);
+        float hx = flipTopLeft ? b[0] - pad : rightX;
+        float hy = flipTopLeft ? b[1] - pad : bottomY;
+        if (width > 0f) hx = Math.max(dotR, Math.min(width - dotR, hx));
+        if (height > 0f) hy = Math.max(dotR, Math.min(height - dotR, hy));
+        out[0] = hx;
+        out[1] = hy;
+        return corner;
+    }
+
     /**
-     * The outline around the control in {@link #box}: a faint line, or for the picked one the studio's accent with a
-     * handle at each corner, which is the outline's own corner drawn heavy for the length of a handle.
+     * The outline around the control in {@link #box}: a faint line when unselected, or the themed
+     * accent outline with a single themed corner dot handle when selected.
      */
     private void outline(Canvas canvas, boolean selected) {
         float pad = OUTLINE_DP * density, radius = OUTLINE_RADIUS_DP * density;
@@ -600,26 +650,15 @@ final class PadEditorSurface extends View {
         if (dragging || resizing >= 0 || pinching) {
             canvas.drawRoundRect(rect, radius, radius, guideSpill);
         }
-        float line = guide.getStrokeWidth(), weight = HANDLE_WEIGHT_DP * density, hair = Math.max(1, density);
+        float line = guide.getStrokeWidth(), hair = Math.max(1, density);
         under.setStrokeWidth(line + 2 * hair);
         canvas.drawRoundRect(rect, radius, radius, under);
         picked.setStrokeWidth(line);
         canvas.drawRoundRect(rect, radius, radius, picked);
-        // Two handles never meet along a side, however small the control.
-        float leg = Math.min(handle, Math.min(rect.width(), rect.height()) / 2 - 2 * density);
-        float out = weight + hair;
-        for (int corner = 0; corner < 4; corner++) {
-            boolean right = (corner & PadEditor.RIGHT_CORNER) != 0, bottom = (corner & PadEditor.BOTTOM_CORNER) != 0;
-            float x = right ? rect.right : rect.left, y = bottom ? rect.bottom : rect.top;
-            int saved = canvas.save();
-            canvas.clipRect(right ? x - leg : x - out, bottom ? y - leg : y - out, right ? x + out : x + leg,
-                    bottom ? y + out : y + leg);
-            under.setStrokeWidth(weight + 2 * hair);
-            canvas.drawRoundRect(rect, radius, radius, under);
-            picked.setStrokeWidth(weight);
-            canvas.drawRoundRect(rect, radius, radius, picked);
-            canvas.restoreToCount(saved);
-        }
+        handlePoint(box, getWidth(), getHeight(), handlePt);
+        canvas.drawCircle(handlePt[0], handlePt[1], 11f * density, handleHalo);
+        canvas.drawCircle(handlePt[0], handlePt[1], 6.5f * density, handleFill);
+        canvas.drawCircle(handlePt[0], handlePt[1], 6.5f * density, handleRim);
     }
 
     /** What a control shows at rest here: the pointer touchpad its mode's word, as it does in play. */
@@ -643,11 +682,6 @@ final class PadEditorSurface extends View {
         return null;
     }
 
-    /**
-     * The picked control's corner handle under ({@code x}, {@code y}), as {@link PadEditor#RIGHT_CORNER} and
-     * {@link PadEditor#BOTTOM_CORNER} bits, or -1. Each handle takes a 48 dp touch around the corner it is drawn on;
-     * inside the control only a corner's quarter counts, so a small control's middle still moves it.
-     */
     private boolean selectedBounds(float width, float height, float[] out) {
         PadLayout.Control selected = editor.selected();
         if (selected != null && editor.onSurface(selected)) {
@@ -669,24 +703,12 @@ final class PadEditorSurface extends View {
 
     private int corner(float x, float y) {
         if (!selectedBounds(getWidth(), getHeight(), box)) return -1;
-        float reach = PadLayout.MIN_TOUCH_DP / 2 * density, outline = OUTLINE_DP * density;
-        float insideX = Math.min(reach, box[2] / 4), insideY = Math.min(reach, box[3] / 4);
-        boolean inside = x > box[0] && x < box[0] + box[2] && y > box[1] && y < box[1] + box[3];
-        int best = -1;
-        float bestDistance = Float.MAX_VALUE;
-        for (int corner = 0; corner < 4; corner++) {
-            boolean right = (corner & PadEditor.RIGHT_CORNER) != 0, bottom = (corner & PadEditor.BOTTOM_CORNER) != 0;
-            float cornerX = right ? box[0] + box[2] : box[0], cornerY = bottom ? box[1] + box[3] : box[1];
-            float handleX = cornerX + (right ? outline : -outline), handleY = cornerY + (bottom ? outline : -outline);
-            if (Math.abs(x - handleX) > reach || Math.abs(y - handleY) > reach) continue;
-            if (inside && (Math.abs(x - cornerX) > insideX || Math.abs(y - cornerY) > insideY)) continue;
-            float distance = (float) Math.hypot(x - handleX, y - handleY);
-            if (distance < bestDistance) {
-                best = corner;
-                bestDistance = distance;
-            }
+        int corner = handlePoint(box, getWidth(), getHeight(), handlePt);
+        float reach = Math.max(24f * density, PadLayout.MIN_TOUCH_DP / 2f * density);
+        if (Math.hypot(x - handlePt[0], y - handlePt[1]) <= reach) {
+            return corner;
         }
-        return best;
+        return -1;
     }
 
     private boolean isTestCustomPressed(String id) {
@@ -927,7 +949,7 @@ final class PadEditorSurface extends View {
                 downX = event.getX();
                 downY = event.getY();
                 snap.release();
-                // A corner handle of the picked item wins over whatever lies under it.
+                // A corner dot handle of the picked item wins over whatever lies under it.
                 resizing = corner(event.getX(), event.getY());
                 if (resizing >= 0 && selectedBounds(w, h, box)) {
                     dragging = false;
@@ -935,35 +957,55 @@ final class PadEditorSurface extends View {
                     boolean bottom = (resizing & PadEditor.BOTTOM_CORNER) != 0;
                     offsetX = (right ? box[0] + box[2] : box[0]) - event.getX();
                     offsetY = (bottom ? box[1] + box[3] : box[1]) - event.getY();
-                    anchorX = right ? box[0] : box[0] + box[2];
-                    anchorY = bottom ? box[1] : box[1] + box[3];
+                    anchorX = box[0] + box[2] / 2f;
+                    anchorY = box[1] + box[3] / 2f;
+                    resizeStartDist = Math.max(1f, (float) Math.hypot(event.getX() - anchorX, event.getY() - anchorY));
+                    if (selected != null) {
+                        resizeStartScaleW = draft.spec(selected).widthScale;
+                        resizeStartScaleH = draft.spec(selected).heightScale;
+                    } else if (selectedBtn != null) {
+                        resizeStartScaleW = selectedBtn.widthScale;
+                        resizeStartScaleH = selectedBtn.heightScale;
+                    } else if (selectedZone != null) {
+                        resizeStartScaleW = selectedZone.right - selectedZone.left;
+                        resizeStartScaleH = selectedZone.bottom - selectedZone.top;
+                    }
                     break;
                 }
                 PadCustomButton hitBtn = PadCustomInspector.hitButton(draft, event.getX(), event.getY(), w, h, density, box);
                 if (hitBtn != null) {
+                    boolean alreadySelected = selectedBtn != null && hitBtn.id.equals(selectedBtn.id);
                     editor.selectButton(hitBtn.id);
-                    dragging = true;
-                    hitBtn.bounds(w, h, density, box);
-                    offsetX = box[0] + box[2] / 2 - event.getX();
-                    offsetY = box[1] + box[3] / 2 - event.getY();
+                    dragging = alreadySelected;
+                    if (alreadySelected) {
+                        hitBtn.bounds(w, h, density, box);
+                        offsetX = box[0] + box[2] / 2 - event.getX();
+                        offsetY = box[1] + box[3] / 2 - event.getY();
+                    }
                     break;
                 }
                 PadLayout.Control control = hit(event.getX(), event.getY());
                 if (control != null) {
+                    boolean alreadySelected = control == selected;
                     editor.select(control);
-                    dragging = true;
-                    draft.bounds(control, w, h, density, box);
-                    offsetX = box[0] + box[2] / 2 - event.getX();
-                    offsetY = box[1] + box[3] / 2 - event.getY();
+                    dragging = alreadySelected;
+                    if (alreadySelected) {
+                        draft.bounds(control, w, h, density, box);
+                        offsetX = box[0] + box[2] / 2 - event.getX();
+                        offsetY = box[1] + box[3] / 2 - event.getY();
+                    }
                     break;
                 }
                 PadTouchZone hitZone = PadCustomInspector.hitZone(draft, event.getX(), event.getY(), w, h, box);
                 if (hitZone != null) {
+                    boolean alreadySelected = selectedZone != null && hitZone.id.equals(selectedZone.id);
                     editor.selectZone(hitZone.id);
-                    dragging = true;
-                    hitZone.pixelBounds(w, h, box);
-                    offsetX = box[0] + box[2] / 2 - event.getX();
-                    offsetY = box[1] + box[3] / 2 - event.getY();
+                    dragging = alreadySelected;
+                    if (alreadySelected) {
+                        hitZone.pixelBounds(w, h, box);
+                        offsetX = box[0] + box[2] / 2 - event.getX();
+                        offsetY = box[1] + box[3] / 2 - event.getY();
+                    }
                     break;
                 }
                 editor.select(null);
@@ -1018,17 +1060,16 @@ final class PadEditorSurface extends View {
                     movedX |= Math.abs(event.getX() - downX) >= slop;
                     movedY |= Math.abs(event.getY() - downY) >= slop;
                     if (!movedX && !movedY) break;
-                    float tx = event.getX() + offsetX;
-                    float ty = event.getY() + offsetY;
-                    if (selected != null) {
-                        if (resizing >= 0) resize(selected, tx, ty);
-                        else drag(selected, tx, ty);
-                    } else if (selectedBtn != null) {
-                        if (resizing >= 0) resizeButton(selectedBtn, tx, ty);
-                        else dragButton(selectedBtn, tx, ty);
-                    } else if (selectedZone != null) {
-                        if (resizing >= 0) resizeZone(selectedZone, tx, ty);
-                        else dragZone(selectedZone, tx, ty);
+                    if (resizing >= 0) {
+                        if (selected != null) resize(selected, event.getX(), event.getY());
+                        else if (selectedBtn != null) resizeButton(selectedBtn, event.getX(), event.getY());
+                        else if (selectedZone != null) resizeZone(selectedZone, event.getX(), event.getY());
+                    } else {
+                        float tx = event.getX() + offsetX;
+                        float ty = event.getY() + offsetY;
+                        if (selected != null) drag(selected, tx, ty);
+                        else if (selectedBtn != null) dragButton(selectedBtn, tx, ty);
+                        else if (selectedZone != null) dragZone(selectedZone, tx, ty);
                     }
                 }
                 break;
@@ -1100,26 +1141,13 @@ final class PadEditorSurface extends View {
         invalidate();
     }
 
-    private void resizeButton(PadCustomButton btn, float x, float y) {
-        float width = getWidth(), height = getHeight(), heldX = snap.guideX, heldY = snap.guideY;
-        float minPx = PadCustomButton.MIN_TOUCH_DP * density;
-        boolean right = (resizing & PadEditor.RIGHT_CORNER) != 0, bottom = (resizing & PadEditor.BOTTOM_CORNER) != 0;
+    private void resizeButton(PadCustomButton btn, float rawX, float rawY) {
+        float width = getWidth(), height = getHeight();
         changeCustom();
-        btn.bounds(width, height, density, box);
-        linesCustom(btn.id);
-        snap.size(x, y, anchorX, anchorY, right, bottom, minPx, minPx);
-        if (!movedX) snap.keepX(right ? box[0] + box[2] : box[0]);
-        if (!movedY) snap.keepY(bottom ? box[1] + box[3] : box[1]);
-        float left = right ? anchorX : snap.x, top = bottom ? anchorY : snap.y;
-        float rw = Math.abs(snap.x - anchorX), rh = Math.abs(snap.y - anchorY);
-        if (btn.shape == PadCustomButton.Shape.ROUND) {
-            float side = Math.max(rw, rh);
-            if (!right) left = anchorX - side;
-            if (!bottom) top = anchorY - side;
-            rw = rh = side;
-        }
-        btn.setBounds(left, top, rw, rh, width, height, density);
-        tick(heldX, heldY);
+        float curDist = (float) Math.hypot(rawX - anchorX, rawY - anchorY);
+        float factor = curDist / Math.max(1f, resizeStartDist);
+        btn.scaleFrom(resizeStartScaleW, resizeStartScaleH, factor, width, height, density);
+        btn.moveTo(anchorX, anchorY, width, height, density);
         editor.changed();
     }
 
@@ -1140,21 +1168,23 @@ final class PadEditorSurface extends View {
         invalidate();
     }
 
-    private void resizeZone(PadTouchZone zone, float x, float y) {
-        float width = getWidth(), height = getHeight(), heldX = snap.guideX, heldY = snap.guideY;
+    private void resizeZone(PadTouchZone zone, float rawX, float rawY) {
+        float width = getWidth(), height = getHeight();
         if (width <= 0f || height <= 0f) return;
-        float minW = PadTouchZone.MIN_SIZE * width, minH = PadTouchZone.MIN_SIZE * height;
-        boolean right = (resizing & PadEditor.RIGHT_CORNER) != 0, bottom = (resizing & PadEditor.BOTTOM_CORNER) != 0;
         changeCustom();
-        zone.pixelBounds(width, height, box);
-        linesCustom("");
-        snap.size(x, y, anchorX, anchorY, right, bottom, minW, minH);
-        if (!movedX) snap.keepX(right ? box[0] + box[2] : box[0]);
-        if (!movedY) snap.keepY(bottom ? box[1] + box[3] : box[1]);
-        float left = right ? anchorX : snap.x, top = bottom ? anchorY : snap.y;
-        float rw = Math.abs(snap.x - anchorX), rh = Math.abs(snap.y - anchorY);
-        zone.setBounds(left / width, top / height, (left + rw) / width, (top + rh) / height);
-        tick(heldX, heldY);
+        float curDist = (float) Math.hypot(rawX - anchorX, rawY - anchorY);
+        float factor = curDist / Math.max(1f, resizeStartDist);
+        float cx = anchorX / width, cy = anchorY / height;
+        float minScale = Math.max(PadTouchZone.MIN_SIZE / Math.max(1e-4f, resizeStartScaleW),
+                PadTouchZone.MIN_SIZE / Math.max(1e-4f, resizeStartScaleH));
+        float maxScale = Math.min(1f / Math.max(1e-4f, resizeStartScaleW),
+                1f / Math.max(1e-4f, resizeStartScaleH));
+        float clamped = maxScale >= minScale ? Math.max(minScale, Math.min(maxScale, factor)) : Math.min(factor, 1f);
+        float hw = Math.max(PadTouchZone.MIN_SIZE / 2f, Math.min(0.5f, resizeStartScaleW * clamped / 2f));
+        float hh = Math.max(PadTouchZone.MIN_SIZE / 2f, Math.min(0.5f, resizeStartScaleH * clamped / 2f));
+        float nl = Math.max(0f, Math.min(1f - 2f * hw, cx - hw));
+        float nt = Math.max(0f, Math.min(1f - 2f * hh, cy - hh));
+        zone.setBounds(nl, nt, nl + 2f * hw, nt + 2f * hh);
         editor.changed();
     }
 
@@ -1197,27 +1227,30 @@ final class PadEditorSurface extends View {
     }
 
     /**
-     * Puts the dragged corner where {@link PadSnapGrid#size} lands ({@code x}, {@code y}) and sizes the picked
-     * control's width and height between it and the opposite corner, which stays: never smaller than a full touch,
-     * never past the surface.
+     * Scales the selected control symmetrically from its center. Only triggers and bumpers
+     * ({@link #allowsIndependentStretch}) stretch width and height independently; all other
+     * controls preserve their aspect ratio.
      */
-    private void resize(PadLayout.Control selected, float x, float y) {
-        float width = getWidth(), height = getHeight(), heldX = snap.guideX, heldY = snap.guideY;
-        float u = PadLayout.unit(width, height, density);
-        float leastWide = PadLayout.width(selected, u, density, PadLayout.MIN_SCALE);
-        float leastHigh = PadLayout.height(selected, u, density, PadLayout.MIN_SCALE);
-        boolean right = (resizing & PadEditor.RIGHT_CORNER) != 0, bottom = (resizing & PadEditor.BOTTOM_CORNER) != 0;
+    private void resize(PadLayout.Control selected, float rawX, float rawY) {
+        float width = getWidth(), height = getHeight();
         change(selected);
         draft.bounds(selected, width, height, density, box);
-        lines(selected);
-        snap.size(x, y, anchorX, anchorY, right, bottom, leastWide, leastHigh);
-        if (!movedX) snap.keepX(right ? box[0] + box[2] : box[0]);
-        if (!movedY) snap.keepY(bottom ? box[1] + box[3] : box[1]);
-        float left = right ? anchorX : snap.x, top = bottom ? anchorY : snap.y;
-        draft.setBounds(selected, left, top, Math.abs(snap.x - anchorX), Math.abs(snap.y - anchorY), width, height,
-                density);
+        if (allowsIndependentStretch(selected)) {
+            float u = PadLayout.unit(width, height, density);
+            float leastWide = PadLayout.width(selected, u, density, PadLayout.MIN_SCALE);
+            float leastHigh = PadLayout.height(selected, u, density, PadLayout.MIN_SCALE);
+            float targetX = rawX + offsetX;
+            float targetY = rawY + offsetY;
+            float newW = movedX ? Math.max(leastWide, Math.min(width, Math.abs(targetX - anchorX) * 2f)) : box[2];
+            float newH = movedY ? Math.max(leastHigh, Math.min(height, Math.abs(targetY - anchorY) * 2f)) : box[3];
+            draft.setBounds(selected, anchorX - newW / 2f, anchorY - newH / 2f, newW, newH, width, height, density);
+        } else {
+            float curDist = (float) Math.hypot(rawX - anchorX, rawY - anchorY);
+            float factor = curDist / Math.max(1f, resizeStartDist);
+            draft.scaleFrom(selected, resizeStartScaleW, resizeStartScaleH, factor, width, height, density);
+            draft.moveTo(selected, anchorX, anchorY, width, height, density);
+        }
         editor.carryTwin(selected);
-        tick(heldX, heldY);
         editor.changed();
     }
 

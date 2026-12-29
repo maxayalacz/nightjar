@@ -28,8 +28,8 @@ public class PcRow extends LinearLayout {
     private final FocusRing ring;
     private final float radius;
     private final float controlRadius;
-    private final int hover;
-    private final int press;
+    private int hover;
+    private int press;
     private RowHeight rowHeight;
 
     /** What the tallest card of a row needs. */
@@ -46,6 +46,7 @@ public class PcRow extends LinearLayout {
         super(context, attrs);
         Resources res = context.getResources();
         setOrientation(VERTICAL);
+        setWillNotDraw(false);
         setClipChildren(false);
         setClipToPadding(false);
         radius = res.getDimension(R.dimen.nj_radius_group);
@@ -53,8 +54,25 @@ public class PcRow extends LinearLayout {
         hover = MaterialColors.getColor(context, R.attr.glassHover, 0);
         press = MaterialColors.getColor(context, R.attr.glassPress, 0);
         ring = new FocusRing(context);
-        setBackground(new GlassControlDrawable(context, GlassControlDrawable.Kind.GROUP, radius));
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) setDefaultFocusHighlightEnabled(false);
+        android.app.Activity act = PortalBackgroundHelper.activityOf(context);
+        refreshTheme(PortalBackgroundHelper.getShaderView(act));
+    }
+
+    /** Re-applies active AppThemePalette rim, hover/press, and live PortalShaderView frosted blur surface. */
+    public void refreshTheme(@androidx.annotation.Nullable PortalShaderView psv) {
+        Context context = getContext();
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        hover = AppThemePalette.withAlphaInt(palette.accent, 0x22);
+        press = AppThemePalette.withAlphaInt(palette.accent, 0x38);
+        ring.refreshTheme(context);
+        float radiusDp = radius / Math.max(1f, context.getResources().getDisplayMetrics().density);
+        OneUiThemeApplier.applyFrostedCard(this, psv, FlowingAuroraView.CornerMode.ALL, radiusDp);
+        android.widget.TextView titleTv = findViewById(R.id.grid_text);
+        if (titleTv != null) titleTv.setTextColor(palette.getPrimaryTextColor());
+        android.widget.TextView statusTv = findViewById(R.id.grid_status);
+        if (statusTv != null) statusTv.setTextColor(palette.getSecondaryTextColor());
+        invalidate();
     }
 
     @Override

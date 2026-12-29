@@ -276,7 +276,11 @@ public class PinLockActivity extends NightjarActivity {
         View panel = findViewById(R.id.pin_panel);
         Configuration config = getResources().getConfiguration();
         boolean sheet = config.orientation != Configuration.ORIENTATION_LANDSCAPE && config.smallestScreenWidthDp < 600;
-        panel.setBackground(sheet ? com.limelight.ui.GlassPanelDrawable.sheet(this) : com.limelight.ui.GlassPanelDrawable.dialog(this));
+        com.limelight.ui.GlassPanelDrawable panelBg = sheet
+                ? com.limelight.ui.GlassPanelDrawable.sheet(this)
+                : com.limelight.ui.GlassPanelDrawable.dialog(this);
+        panelBg.setHostView(panel);
+        panel.setBackground(panelBg);
         if (!sheet && config.orientation != Configuration.ORIENTATION_LANDSCAPE) {
             android.widget.FrameLayout.LayoutParams params = (android.widget.FrameLayout.LayoutParams) panel.getLayoutParams();
             params.width = getResources().getDimensionPixelSize(R.dimen.content_max_width);

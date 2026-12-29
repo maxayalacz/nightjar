@@ -312,6 +312,24 @@ public class PcGridAdapter extends GenericGridAdapter<PcView.ComputerObject> {
         // The running game's cover lies over the PC's glyph, which shows until the cover is there and when there is none.
         imgView.setVisibility(checking ? View.INVISIBLE : View.VISIBLE);
         prgView.setVisibility(checking ? View.VISIBLE : View.GONE);
+        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
+        if (prgView instanceof com.google.android.material.progressindicator.BaseProgressIndicator<?>) {
+            com.google.android.material.progressindicator.BaseProgressIndicator<?> pi =
+                    (com.google.android.material.progressindicator.BaseProgressIndicator<?>) prgView;
+            pi.setIndicatorColor(palette.accent);
+            pi.setTrackColor(com.limelight.ui.AppThemePalette.withAlphaInt(palette.secondaryText, 0x38));
+        } else {
+            prgView.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(palette.accent));
+            if (prgView.getIndeterminateDrawable() != null) {
+                Drawable d = androidx.core.graphics.drawable.DrawableCompat.wrap(prgView.getIndeterminateDrawable().mutate());
+                androidx.core.graphics.drawable.DrawableCompat.setTint(d, palette.accent);
+                prgView.setIndeterminateDrawable(d);
+            }
+        }
+        if (parentView instanceof PcRow) {
+            android.app.Activity hostActivity = com.limelight.ui.PortalBackgroundHelper.activityOf(context);
+            ((PcRow) parentView).refreshTheme(com.limelight.ui.PortalBackgroundHelper.getShaderView(hostActivity));
+        }
         if (tiles == null) tiles = new TileBackdrops(context);
         tiles.show(parentView.findViewById(R.id.grid_backdrop), obj.details.uuid, obj.runningGame, state);
         String status = bindWords(parentView, obj);

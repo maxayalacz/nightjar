@@ -337,6 +337,9 @@ public final class DvrClipsActivity extends NightjarActivity {
 
     private LinearProgressIndicator progress() {
         LinearProgressIndicator bar = new LinearProgressIndicator(this);
+        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(this);
+        bar.setIndicatorColor(palette.accent);
+        bar.setTrackColor(com.limelight.ui.AppThemePalette.withAlphaInt(palette.secondaryText, 0x38));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         params.topMargin = getResources().getDimensionPixelSize(R.dimen.space_s);
         content.addView(bar, params);

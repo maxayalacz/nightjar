@@ -1,23 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A tile of the layout editor's Add grid: the control fill, lit while pressed, ringed while focused. -->
+<!-- Neutral translucent fallback for Add tiles; PadEditor.Tile applies AppThemePalette dynamically. -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
             <corners android:radius="@dimen/nj_radius_control" />
-            <solid android:color="@color/night_glass_selectedfill" />
+            <solid android:color="#2EFFFFFF" />
+            <stroke android:width="1dp" android:color="#66FFFFFF" />
         </shape>
     </item>
     <item android:state_focused="true">
         <shape android:shape="rectangle">
             <corners android:radius="@dimen/nj_radius_control" />
-            <solid android:color="@color/night_glass_controlfill" />
-            <stroke android:width="?attr/nightjarFocusRingWidth" android:color="@color/night_glass_ring" />
+            <solid android:color="#1FFFFFFF" />
+            <stroke android:width="2dp" android:color="#CCFFFFFF" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
             <corners android:radius="@dimen/nj_radius_control" />
-            <solid android:color="@color/night_glass_controlfill" />
+            <solid android:color="#14FFFFFF" />
+            <stroke android:width="1dp" android:color="#2EFFFFFF" />
         </shape>
     </item>
 </selector>

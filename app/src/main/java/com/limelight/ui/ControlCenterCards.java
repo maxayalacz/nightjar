@@ -83,10 +83,10 @@ final class ControlCenterCards {
             boolean contrast = AppTheme.isHighContrast(context);
             float density = context.getResources().getDisplayMetrics().density;
             AppThemePalette palette = AppThemePalette.getCurrent(context);
-            rimWidth = contrast ? 2 * density : Math.max(1f, density);
-            onRimWidth = card ? 2 * density : rimWidth;
+            rimWidth = contrast ? 2 * density : com.limelight.utils.UiHelper.getCardOutlineWidthPx(context, 1.0f);
+            onRimWidth = card ? 2 * density : Math.max(1f, density);
             ring = new FocusRing(StreamGlass.themed(context));
-            lift = MaterialColors.getColor(StreamGlass.themed(context), R.attr.glassHover, 0);
+            lift = contrast ? 0 : AppThemePalette.withAlphaInt(palette.highlight, 0x1E);
             if (contrast) {
                 fillRest = fillOn = 0;
                 rimRest = card ? ContextCompat.getColor(context, R.color.nj_hc_color_rim) : 0;
@@ -202,9 +202,9 @@ final class ControlCenterCards {
 
     /** What says a tile is on beside its fill: the ink of its icon and its state. */
     private static int onInk(Context context) {
-        return ContextCompat.getColor(context, AppTheme.isHighContrast(context) ? R.color.nj_hc_color_moon
-                : R.color.nj_surface_control_center_card_rim_on);
-
+        return AppTheme.isHighContrast(context)
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                : AppThemePalette.getCurrent(context).highlight;
     }
 
     /** The tiles of a page, two to a row; a last one alone has the row to itself. */
@@ -219,10 +219,17 @@ final class ControlCenterCards {
     static TileGrid.Tile card(Context context, int icon, CharSequence label, CharSequence state, Boolean on, String hotkey,
                               boolean capsShown, int windowHeightDp) {
         Resources res = context.getResources();
+        boolean contrast = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int plain = contrast
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_label)
+                : palette.getPrimaryTextColor();
         TileGrid.Tile card = new TileGrid.Tile(context);
         card.setAllCaps(false);
         card.setTextAppearance(context, R.style.TextAppearance_Nightjar_Label);
-        card.setTextColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_label));
+        card.setTextColor(plain);
+        card.setRippleColor(ColorStateList.valueOf(AppThemePalette.withAlphaInt(
+                contrast ? ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.accent, 0x38)));
         card.setSingleLine(false);
         card.setMaxLines(4);
         card.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -237,7 +244,6 @@ final class ControlCenterCards {
         card.setInsetBottom(0);
         card.setHotkey(hotkey);
         card.setCapShown(capsShown);
-        int plain = ContextCompat.getColor(context, R.color.nj_surface_control_center_label);
         ColorStateList ink = new ColorStateList(new int[][] {new int[] {android.R.attr.state_checked}, new int[] {}},
                 new int[] {onInk(context), plain});
         // Across the room nothing is under the TV's least size; nearer, a long word may be a little smaller before it breaks.
@@ -341,15 +347,21 @@ final class ControlCenterCards {
 
     /** A quiet line on a page: something the stream says, with nothing to press. A screen reader reads it in its place. */
     static TextView notice(Context context, LinearLayout content, int icon, CharSequence text) {
-        int ink = ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary);
+        boolean contrast = AppTheme.isHighContrast(context);
+        int ink = contrast
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_label_secondary)
+                : AppThemePalette.getCurrent(context).getSecondaryTextColor();
         return line(context, content, icon, text, ink, ink);
     }
 
     /** What is wrong with the stream now: a notice in full ink behind the warning's triangle. */
     static TextView problem(Context context, LinearLayout content, CharSequence text) {
-        return line(context, content, R.drawable.ic_stream_warning, text,
-                ContextCompat.getColor(context, R.color.nj_surface_control_center_label),
-                ContextCompat.getColor(context, AppTheme.isHighContrast(context) ? R.color.nj_hc_color_warn : R.color.nj_color_warn));
+        boolean contrast = AppTheme.isHighContrast(context);
+        int ink = contrast
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_label)
+                : AppThemePalette.getCurrent(context).getPrimaryTextColor();
+        int warnInk = ContextCompat.getColor(context, contrast ? R.color.nj_hc_color_warn : R.color.nj_color_warn);
+        return line(context, content, R.drawable.ic_stream_warning, text, ink, warnInk);
     }
 
     private static TextView line(Context context, LinearLayout content, int icon, CharSequence text, int ink, int markInk) {
@@ -361,14 +373,14 @@ final class ControlCenterCards {
         notice.setTextAppearance(context, television(context)
                 ? R.style.TextAppearance_Nightjar_Supporting : R.style.TextAppearance_Nightjar_Caption);
         float density = res.getDisplayMetrics().density;
-        notice.setTextColor(palette.getSecondaryTextColor());
+        notice.setTextColor(ink);
         notice.setGravity(Gravity.CENTER_VERTICAL);
         Drawable mark = androidx.appcompat.content.res.AppCompatResources.getDrawable(context, icon);
         if (mark != null) {
             int size = Math.round(20 * density);
             mark = mark.mutate();
             mark.setBounds(0, 0, size, size);
-            mark.setTint(palette.getSecondaryTextColor());
+            mark.setTint(markInk);
             notice.setCompoundDrawablesRelative(mark, null, null, null);
             notice.setCompoundDrawablePadding(Math.round(10 * density));
         }
@@ -380,7 +392,8 @@ final class ControlCenterCards {
             fill.setStroke(Math.round(2 * density), ContextCompat.getColor(context, R.color.nj_hc_color_rim));
             notice.setBackground(fill);
         } else {
-            fill.setStroke(Math.max(1, Math.round(density)), palette.getCardRimColor());
+            int strokePx = Math.round(com.limelight.utils.UiHelper.getCardOutlineWidthPx(context, 1.0f));
+            if (strokePx > 0) fill.setStroke(strokePx, palette.getCardRimColor());
             android.graphics.drawable.GradientDrawable bar = new android.graphics.drawable.GradientDrawable();
             bar.setCornerRadius(2 * density);
             bar.setColor(palette.accent);

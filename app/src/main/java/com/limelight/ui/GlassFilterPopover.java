@@ -88,13 +88,23 @@ public final class GlassFilterPopover {
     /** The button that drops the menu: a control with a chevron, on the selected fill while its menu is open. */
     public static void styleTrigger(MaterialButton button, boolean open) {
         Context context = button.getContext();
-        int ink = MaterialColors.getColor(context, com.google.android.material.R.attr.colorOnSurface, 0);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int ink = open ? palette.highlight : palette.getPrimaryTextColor();
         button.setBackgroundTintList(null);
         button.setIconResource(open ? R.drawable.ic_glass_up : R.drawable.ic_glass_down);
-        GlassControlDrawable background = new GlassControlDrawable(context, GlassControlDrawable.Kind.CONTROL,
-                context.getResources().getDimension(R.dimen.nj_radius_control));
-        background.setHeld(open);
-        button.setBackground(background);
+        float radius = context.getResources().getDimension(R.dimen.nj_radius_control);
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setCornerRadius(radius);
+        bg.setColor(open
+                ? AppThemePalette.withAlphaInt(palette.accent, 0x42)
+                : palette.getFrostedCardTint(0x42121826));
+        float outlineScale = Math.max(0f, com.limelight.preferences.PreferenceConfiguration
+                .readPreferences(context).cardOutlineThicknessPercent / 100f);
+        int strokePx = outlineScale <= 0f ? 0 : Math.max(1, Math.round(context.getResources().getDisplayMetrics().density * outlineScale));
+        if (strokePx > 0) {
+            bg.setStroke(strokePx, open ? palette.highlight : palette.getCardRimColor());
+        }
+        button.setBackground(bg);
         button.setStateListAnimator(Motion.press(context));
         button.setTextColor(ink);
         button.setIconTint(ColorStateList.valueOf(ink));
@@ -107,8 +117,9 @@ public final class GlassFilterPopover {
         FrameLayout root = activity.findViewById(android.R.id.content);
         Resources res = activity.getResources();
         float density = res.getDisplayMetrics().density;
-        int ink = MaterialColors.getColor(activity, com.google.android.material.R.attr.colorOnSurface, 0);
-        int inkSecondary = MaterialColors.getColor(activity, com.google.android.material.R.attr.colorOnSurfaceVariant, 0);
+        AppThemePalette palette = AppThemePalette.getCurrent(activity);
+        int ink = palette.getPrimaryTextColor();
+        int inkSecondary = palette.getSecondaryTextColor();
 
         // Block focus & accessibility on background siblings so D-pad / screen reader stays strictly trapped in popover.
         List<BlockedSibling> blocked = new ArrayList<>();
@@ -127,7 +138,7 @@ public final class GlassFilterPopover {
         }
 
         final GlassFilterPopover[] holder = new GlassFilterPopover[1];
-        final LinearLayout card = new LinearLayout(activity);
+        final FrameLayout card = new FrameLayout(activity);
 
         // Takes all outside touches and the Back, B and Esc keys, so nothing reaches the covers behind.
         FrameLayout overlay = new FrameLayout(activity) {
@@ -178,10 +189,15 @@ public final class GlassFilterPopover {
         }
 
         card.setId(R.id.glass_filter_popover_card);
-        card.setOrientation(LinearLayout.VERTICAL);
         int pad = Math.round(8f * density);
-        card.setBackground(GlassPanelDrawable.menuOnPage(activity));
+        GlassPanelDrawable panelBg = GlassPanelDrawable.menuOnPage(activity);
+        panelBg.setHostView(card);
+        card.setBackground(panelBg);
         card.setElevation(12f * density);
+        if (!PortalBackgroundHelper.isRobolectric()) {
+            float radiusPx = res.getDimension(R.dimen.nj_radius_panel);
+            com.limelight.utils.UiHelper.attachPanelBackdropBlur(activity, card, radiusPx);
+        }
 
         ScrollView scroll = new ScrollView(activity);
         scroll.setVerticalScrollBarEnabled(false);
@@ -192,7 +208,7 @@ public final class GlassFilterPopover {
         list.setClipToPadding(false);
         list.setClipChildren(false);
         scroll.addView(list, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        card.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         View firstFocus = null;
         int rowHeight = Math.round(48f * density);
@@ -216,12 +232,15 @@ public final class GlassFilterPopover {
             row.setFocusable(true);
             row.setTag(option.key);
             row.setSelected(option.selected);
-            row.setBackground(new GlassControlDrawable(activity, GlassControlDrawable.Kind.ROW, res.getDimension(R.dimen.nj_radius_control)));
+            GlassControlDrawable rowBg = new GlassControlDrawable(activity, GlassControlDrawable.Kind.ROW, res.getDimension(R.dimen.nj_radius_control));
+            rowBg.refreshTheme(activity);
+            row.setBackground(rowBg);
 
+            int rowInk = option.selected ? palette.highlight : ink;
             if (option.iconRes != 0) {
                 ImageView icon = new ImageView(activity);
                 icon.setImageResource(option.iconRes);
-                icon.setImageTintList(ColorStateList.valueOf(ink));
+                icon.setImageTintList(ColorStateList.valueOf(rowInk));
                 icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
                         Math.round(19f * density), Math.round(19f * density));
@@ -232,7 +251,7 @@ public final class GlassFilterPopover {
             TextView label = new TextView(activity);
             label.setText(option.label);
             label.setTextAppearance(activity, R.style.TextAppearance_Nightjar_Label);
-            label.setTextColor(ink);
+            label.setTextColor(rowInk);
             label.setSingleLine(true);
             label.setEllipsize(android.text.TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);

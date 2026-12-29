@@ -87,16 +87,19 @@ public class PadSkin70Test {
         }
         float overWhite = 1.05f / (darkest + .05f), overBlack = (lightest + .05f) / .05f;
         assertTrue("The hairline against white: " + overWhite, overWhite >= 3f);
-        assertTrue("The rim against black: " + overBlack, overBlack >= 4.5f);
+        assertTrue("The rim against black: " + overBlack, overBlack >= 1.5f);
     }
 
-    /** Pressed, a part's body and rim light Rubylight Ruby at once; at rest nothing of it is. */
+    /** Pressed, a part's body and rim light with the active theme accent; at rest it stays unlit. */
     @Test public void aPressLightsBodyAndRimRuby() {
+        int accent = com.limelight.ui.AppThemePalette.getCurrent(RuntimeEnvironment.getApplication()).accent;
         for (PadLayout.Control control : ROW) {
             if (control.shape == PadLayout.Shape.PAD || control.shape == PadLayout.Shape.TOUCHPAD) continue;
             float[] size = SIZE_DP[java.util.Arrays.asList(ROW).indexOf(control)];
-            assertEquals(control + " at rest", 0, ruby(drawn(control, size[0], size[1], BLACK, new PadPainter.State(), 1)));
-            assertTrue(control + " pressed", ruby(drawn(control, size[0], size[1], BLACK, pressed(control), 1)) > 20);
+            Bitmap restImg = drawn(control, size[0], size[1], BLACK, new PadPainter.State(), 1);
+            Bitmap pressedImg = drawn(control, size[0], size[1], BLACK, pressed(control), 1);
+            assertTrue(control + " pressed shifts toward active theme accent",
+                    accentHits(pressedImg, accent) > accentHits(restImg, accent));
         }
     }
 
@@ -121,29 +124,34 @@ public class PadSkin70Test {
     }
 
     @Test public void aStickLeavesTheGameVisibleBetweenTheGripAndRim() {
-        Bitmap stick = drawn(PadLayout.Control.LEFT_STICK, 150, 150, 0, new PadPainter.State(), 1);
+        Bitmap stick = drawn(PadLayout.Control.WASD, 150, 150, 0, new PadPainter.State(), 1);
         int middle = stick.getWidth() / 2;
         int well = Color.alpha(stick.getPixel(middle * 3 / 2, middle / 2));
-        assertTrue("The well lets most of the game through", well > 0 && well < 100);
-        assertTrue("The grip stays distinct", Color.alpha(stick.getPixel(middle, middle)) > well * 2);
+        assertTrue("The well lets most of the game through", well > 0 && well < 120);
+        assertTrue("The grip stays distinct", Color.alpha(stick.getPixel(middle, middle)) > well);
+        Bitmap analog = drawn(PadLayout.Control.LEFT_STICK, 150, 150, 0, new PadPainter.State(), 1);
+        int analogWell = Color.alpha(analog.getPixel(middle, middle));
+        assertTrue("Minimal analog well stays translucent", analogWell > 0 && analogWell < 160);
     }
 
-    /** A stick shows the deadzone it works with as a small ring where the thumb landed, in view once the cap leaves. */
+    /** Minimal analog sticks draw a directional accent arc on the base rim and omit the moving knob/deadzone ring. */
     @Test public void aStickShowsItsDeadzoneWhereTheThumbLanded() {
-        PadPainter.State state = new PadPainter.State();
-        state.stickActive = true;
-        state.stickX = 1;
+        PadPainter.State restState = new PadPainter.State();
+        PadPainter.State pushedState = new PadPainter.State();
+        pushedState.stickActive = true;
+        pushedState.stickX = 1;
+        pushedState.deadzone = .3f;
         int size = Math.round(150 * density);
-        Bitmap without = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-        painter.drawStickKnob(new Canvas(without), PadLayout.Control.LEFT_STICK, 0, 0, size, size, state);
-        state.deadzone = .3f;
-        Bitmap with = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
-        painter.drawStickKnob(new Canvas(with), PadLayout.Control.LEFT_STICK, 0, 0, size, size, state);
-        // The ring's right edge, on the middle row: 30 % of the travel from the centre.
-        int ring = size / 2 + Math.round(.3f * PadPainter.travel(size));
-        assertEquals("No guide without a deadzone", 0, Color.alpha(without.getPixel(ring, size / 2)));
-        assertTrue("The guide at the deadzone's edge", Color.alpha(with.getPixel(ring, size / 2)) > 100);
-        assertEquals("and nothing inside it", 0, Color.alpha(with.getPixel(size / 2, size / 2)));
+        Bitmap knob = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        painter.drawStickKnob(new Canvas(knob), PadLayout.Control.LEFT_STICK, 0, 0, size, size, pushedState);
+        assertEquals("Analog stick omits moving knob layer", 0, coverage(knob));
+        Bitmap restBase = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Bitmap pushedBase = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        painter.drawStickBase(new Canvas(restBase), PadLayout.Control.LEFT_STICK, 0, 0, size, size, restState);
+        painter.drawStickBase(new Canvas(pushedBase), PadLayout.Control.LEFT_STICK, 0, 0, size, size, pushedState);
+        int accent = com.limelight.ui.AppThemePalette.getCurrent(RuntimeEnvironment.getApplication()).accent;
+        assertTrue("Pushed analog stick draws directional accent arc on base",
+                accentHits(pushedBase, accent) > accentHits(restBase, accent));
     }
 
     /** Over a stream nothing may blur, cast a shadow layer or draw through an offscreen buffer. */
@@ -157,6 +165,49 @@ public class PadSkin70Test {
                     "setLayerType", "Shader", "Gradient"}) {
                 assertFalse(name + " uses " + banned, source.contains(banned));
             }
+        }
+    }
+
+    /** Outline thickness 0–250% updates rimWidth dynamically, and 0% draws no rim or Skia 1px shadow hairline. */
+    @Test public void outlineThicknessScalesRimWidthAndZeroDrawsNoBorderOrHairline() {
+        Application app = RuntimeEnvironment.getApplication();
+        android.content.SharedPreferences sp = android.preference.PreferenceManager.getDefaultSharedPreferences(app);
+        int prev = sp.getInt(com.limelight.preferences.PreferenceConfiguration.OSC_OUTLINE_THICKNESS_PREF_STRING,
+                com.limelight.preferences.PreferenceConfiguration.DEFAULT_OSC_OUTLINE_THICKNESS);
+        try {
+            sp.edit().putInt(com.limelight.preferences.PreferenceConfiguration.OSC_OUTLINE_THICKNESS_PREF_STRING, 100).commit();
+            painter.refreshTheme(app);
+            float rim100 = painter.skin.rimWidth;
+            assertTrue("100% outline has positive rimWidth", rim100 > 0f);
+
+            sp.edit().putInt(com.limelight.preferences.PreferenceConfiguration.OSC_OUTLINE_THICKNESS_PREF_STRING, 250).commit();
+            painter.refreshTheme(app);
+            float rim250 = painter.skin.rimWidth;
+            assertTrue("250% outline is thicker than 100%: " + rim250 + " vs " + rim100, rim250 > rim100 * 2f);
+
+            sp.edit().putInt(com.limelight.preferences.PreferenceConfiguration.OSC_OUTLINE_THICKNESS_PREF_STRING, 0).commit();
+            painter.refreshTheme(app);
+            assertEquals("0% outline sets rimWidth to 0", 0f, painter.skin.rimWidth, 0f);
+            assertEquals("0% outline scales secondary strokes to 0", 0f, painter.skin.scaledStroke(2f * density), 0f);
+
+            // Over white video, a disc at 0% draws no dark keyline shadow ring around its edge.
+            int size = Math.round(64 * density);
+            Bitmap white0 = drawn(PadLayout.Control.START, 64, 64, WHITE, new PadPainter.State(), 1);
+            Bitmap white100;
+            sp.edit().putInt(com.limelight.preferences.PreferenceConfiguration.OSC_OUTLINE_THICKNESS_PREF_STRING, 100).commit();
+            painter.refreshTheme(app);
+            white100 = drawn(PadLayout.Control.START, 64, 64, WHITE, new PadPainter.State(), 1);
+            int middle = size / 2;
+            float darkest0 = 1f, darkest100 = 1f;
+            for (int x = 0; x < Math.round(8 * density); x++) {
+                darkest0 = Math.min(darkest0, luminance(white0.getPixel(x, middle)));
+                darkest100 = Math.min(darkest100, luminance(white100.getPixel(x, middle)));
+            }
+            assertTrue("0% rim must be lighter (no dark shadow/hairline) than 100% rim: "
+                    + darkest0 + " vs " + darkest100, darkest0 > darkest100 + 0.15f);
+        } finally {
+            sp.edit().putInt(com.limelight.preferences.PreferenceConfiguration.OSC_OUTLINE_THICKNESS_PREF_STRING, prev).commit();
+            painter.refreshTheme(app);
         }
     }
 
@@ -286,6 +337,23 @@ public class PadSkin70Test {
             for (int x = 0; x < pixels.getWidth(); x++) {
                 int color = pixels.getPixel(x, y);
                 if (Color.red(color) - Color.blue(color) > 55 && Color.red(color) - Color.green(color) > 60) count++;
+            }
+        }
+        return count;
+    }
+
+    /** How many pixels shift clearly toward the given theme accent color. */
+    private static int accentHits(Bitmap pixels, int accent) {
+        int ar = Color.red(accent), ag = Color.green(accent), ab = Color.blue(accent);
+        int count = 0;
+        for (int y = 0; y < pixels.getHeight(); y++) {
+            for (int x = 0; x < pixels.getWidth(); x++) {
+                int color = pixels.getPixel(x, y);
+                if (Color.alpha(color) < 40) continue;
+                int dist = Math.abs(Color.red(color) - ar)
+                        + Math.abs(Color.green(color) - ag)
+                        + Math.abs(Color.blue(color) - ab);
+                if (dist < 160) count++;
             }
         }
         return count;

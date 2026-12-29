@@ -56,7 +56,18 @@ final class PresetChips {
                 }
                 CheckedTextView chip = (CheckedTextView) inflater.inflate(R.layout.settings_preset_chip, line, false);
                 chip.setText(names[index]);
-                chip.setChecked(index == checked);
+                boolean isChecked = index == checked;
+                chip.setChecked(isChecked);
+                com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
+                android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+                bg.setCornerRadius(context.getResources().getDimension(R.dimen.nj_radius_control));
+                bg.setColor(isChecked
+                        ? com.limelight.ui.AppThemePalette.withAlphaInt(palette.accent, 0x42)
+                        : palette.getFrostedCardTint(0x42121826));
+                int strokePx = Math.max(1, Math.round(context.getResources().getDisplayMetrics().density));
+                bg.setStroke(strokePx, isChecked ? palette.highlight : palette.getCardRimColor());
+                chip.setBackground(bg);
+                chip.setTextColor(isChecked ? palette.highlight : palette.getPrimaryTextColor());
                 chip.setOnClickListener(view -> onPick.picked(index));
                 // A clickable view would turn focusable by itself.
                 chip.setFocusable(false);

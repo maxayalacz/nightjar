@@ -6,41 +6,42 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.os.Build;
 import android.text.TextPaint;
 import android.text.TextUtils;
 import android.util.TypedValue;
+import android.view.KeyEvent;
 import android.view.View;
 import android.widget.FrameLayout;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import androidx.appcompat.app.AlertDialog;
-import androidx.core.content.ContextCompat;
 
 import com.limelight.R;
 import com.limelight.ui.AppTheme;
+import com.limelight.ui.AppThemePalette;
 import com.limelight.ui.ActionSheet;
+import com.limelight.ui.Haptics;
 import com.limelight.ui.NavigationDialogBuilder;
+import com.limelight.ui.PortalBackgroundHelper;
 import com.limelight.ui.StreamGlass;
 
 import java.util.ArrayDeque;
 
 /**
- * Edits the modern controller's layout over a dimmed stream: drag a control to move it, pinch it to resize it, drag a
- * picked control's corner handle to size its width and height on their own up to the whole surface, tap it to pick it.
- * A moved or sized control lands on the grid, or on a line worth sharing when one is near (the screen's centre,
- * another control's edge or centre, its twin's mirror), and a guide shows the line ({@link PadSnapGrid}). With the
- * mirror lock on, a control's left or right twin moves and sizes with it ({@link #setMirror}); {@link #undo} takes
- * changes back one at a time.
- * The dock is a bar of tools ({@link PadStudioInspector}: Add, Preset, the mirror lock, Undo, More, Reset, Cancel and
- * Done) over a tray that shows only when there is something to show ({@link PadEditorPanel}): the picked control (its
- * size, opacity, Split or Join, Hide, and the pointer touchpad's Mouse and Camera), the Add tiles of the controls the
- * layout leaves out, or under More every control's size and opacity, the glyphs and whether Done saves for this game
- * only; it changes between them smoothly. Its grip moves it anywhere, and it reopens where it was left. Done keeps the
- * draft; Cancel and Back drop it. A hidden control leaves the surface for the Add tiles.
+ * Edits the modern controller's layout over a dimmed stream. Starts with a compact frosted pill
+ * window (expandable to the full Studio toolbar and trays) and never closes on Back gestures:
+ * only explicit Save/Done and Exit/Cancel buttons inside the pill/bar exit. Unselected controls
+ * must be tapped to select before dragging or scaling via the themed corner dot handle; only
+ * triggers and bumpers allow independent W/H stretching while all other controls preserve aspect ratio.
  */
 @SuppressLint("ViewConstructor") // Created by ModernController.
 final class PadEditor extends FrameLayout {
     /** The grid moved controls land on, in dp ({@code nj_pad_studio_grid}), so rows line up without effort. */
     static final float GRID_DP = 8;
+    /** Precision nudge step in dp for the selected-control tray directional buttons. */
+    static final float NUDGE_DP = 4;
     /** How many changes Undo can take back. */
     static final int UNDO_STEPS = 32;
     /** The bits of a corner handle: 0 is the top-left one. */
@@ -71,12 +72,12 @@ final class PadEditor extends FrameLayout {
     private PadLayout.Control selected;
     private String selectedZoneId;
     private String selectedButtonId;
-    private PadSkin70 skin;
     /** A Touch area drag's Undo step, per control (or the whole layout), apart from an opacity drag's. */
     private final java.util.Map<Object, Object> reachRuns = new java.util.HashMap<>();
     private final PadEditorSurface surface;
     private final PadEditorPanel panel;
     private final float density;
+    private Object backCallback;
     /** The mirror lock: a control's left or right twin moves and sizes with it. Off whenever the editor opens. */
     private boolean mirror;
     /** Instant Live Test / Play Mode: lets players test-press the draft layout locally without leaving Studio. */
@@ -148,9 +149,70 @@ final class PadEditor extends FrameLayout {
         panel = new PadEditorPanel(context, this, surface, density, this.perGame, gameAvailable);
         panel.offerController(controllerName, this.forController);
         setClickable(true);
+        setFocusableInTouchMode(true);
         panel.update();
         skin().pictures.prepare(store(), draft, surface::invalidate);
         panel.animateEntrance();
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        requestFocus();
+        panel.attachStreamBlurIfNeeded();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !PortalBackgroundHelper.isRobolectric()) {
+            Activity activity = findActivity(getContext());
+            if (activity != null && backCallback == null) {
+                OnBackInvokedCallback cb = () -> {
+                    // Explicit Save/Done and Exit/Cancel buttons inside the pill/bar control exit.
+                };
+                activity.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                        OnBackInvokedDispatcher.PRIORITY_OVERLAY, cb);
+                backCallback = cb;
+            }
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    void invalidateVisuals() {
+        invalidate();
+        surface.invalidate();
+    }
+
+    void refreshTheme() {
+        surface.refreshTheme();
+        panel.refreshTheme();
+        surface.invalidate();
+        invalidate();
+    }
+
+    boolean isPanelCollapsed() {
+        return panel.isCollapsed();
+    }
+
+    void setPanelCollapsed(boolean collapsed) {
+        panel.setCollapsed(collapsed);
+    }
+
+    @Override
+    protected void measureChildWithMargins(View child, int parentWidthMeasureSpec, int widthUsed,
+                                           int parentHeightMeasureSpec, int heightUsed) {
+        if (panel != null && child == panel.view() && !panel.isCollapsed()
+                && MeasureSpec.getMode(parentHeightMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            int availH = MeasureSpec.getSize(parentHeightMeasureSpec);
+            if (availH > 0 && availH < PadEditorPanel.SHORT_SURFACE_DP * density) {
+                int maxH = Math.min(availH, Math.round(218 * density));
+                parentHeightMeasureSpec = MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST);
+            }
+        }
+        super.measureChildWithMargins(child, parentWidthMeasureSpec, widthUsed, parentHeightMeasureSpec, heightUsed);
     }
 
     @Override
@@ -636,10 +698,7 @@ final class PadEditor extends FrameLayout {
     }
 
     PadSkin70 skin() {
-        if (skin == null) {
-            skin = new PadSkin70(getContext());
-        }
-        return skin;
+        return painter.skin;
     }
 
     void recordCheckpoint() {
@@ -757,6 +816,43 @@ final class PadEditor extends FrameLayout {
         if (control == PadLayout.Control.WASD || control == PadLayout.Control.POINTER_PAD) return KEYBOARD_MOUSE;
         if (control.steam || control == PadLayout.Control.TOUCHPAD) return EXTRAS;
         return GAMEPAD;
+    }
+
+    /** Moves the selected built-in control, custom button, or touch zone by {@link #NUDGE_DP} per unit. */
+    void nudgeSelected(int dx, int dy) {
+        if (dx == 0 && dy == 0) return;
+        float width = surfaceWidth(), height = surfaceHeight();
+        float step = Math.max(1f, NUDGE_DP * density);
+        PadTouchZone zone = selectedZone();
+        if (zone != null) {
+            checkpoint(null);
+            float zw = zone.right - zone.left, zh = zone.bottom - zone.top;
+            float nl = Math.max(0f, Math.min(1f - zw, zone.left + dx * step / Math.max(1f, width)));
+            float nt = Math.max(0f, Math.min(1f - zh, zone.top + dy * step / Math.max(1f, height)));
+            zone.setBounds(nl, nt, nl + zw, nt + zh);
+            if (controller.prefs().vibrateOsc) Haptics.performOsc(this, false);
+            changed();
+            return;
+        }
+        PadCustomButton button = selectedButton();
+        if (button != null) {
+            checkpoint(null);
+            button.bounds(width, height, density, carryBox);
+            button.moveTo(carryBox[0] + carryBox[2] / 2f + dx * step,
+                    carryBox[1] + carryBox[3] / 2f + dy * step, width, height, density);
+            if (controller.prefs().vibrateOsc) Haptics.performOsc(this, false);
+            changed();
+            return;
+        }
+        if (selected != null) {
+            beginChange(selected);
+            draft.bounds(selected, width, height, density, carryBox);
+            draft.moveTo(selected, carryBox[0] + carryBox[2] / 2f + dx * step,
+                    carryBox[1] + carryBox[3] / 2f + dy * step, width, height, density);
+            carryTwin(selected);
+            if (controller.prefs().vibrateOsc) Haptics.performOsc(this, false);
+            changed();
+        }
     }
 
     /**
@@ -1039,6 +1135,15 @@ final class PadEditor extends FrameLayout {
 
     @Override
     protected void onDetachedFromWindow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && !PortalBackgroundHelper.isRobolectric() && backCallback != null) {
+            Activity activity = findActivity(getContext());
+            if (activity != null) {
+                activity.getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                        (OnBackInvokedCallback) backCallback);
+            }
+            backCallback = null;
+        }
         dismissSubDialogs();
         super.onDetachedFromWindow();
     }
@@ -1140,15 +1245,20 @@ final class PadEditor extends FrameLayout {
         Tile(Context context, PadLayout.Control control) {
             super(context);
             this.control = control;
-            setBackgroundResource(R.drawable.bg_pad_editor_tile);
             setFocusable(true);
             setClickable(true);
             setOnClickListener(v -> add(control));
             caption.setTextAlign(Paint.Align.CENTER);
             captionSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 11, getResources().getDisplayMetrics());
             caption.setTextSize(captionSize);
-            caption.setColor(ContextCompat.getColor(context, R.color.nj_color_label));
+            refreshTheme();
             refresh();
+        }
+
+        void refreshTheme() {
+            setBackground(PadCustomInspector.cardBackground(getContext(), density));
+            caption.setColor(AppThemePalette.getCurrent(getContext()).getPrimaryTextColor());
+            invalidate();
         }
 
         /** Its name follows the glyph set (a face button's letter), its drawing that and the touchpad's mode. */

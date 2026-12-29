@@ -37,9 +37,16 @@ final class ControlCenterSides {
         surface.setClipToPadding(false);
         surface.setPadding(pad, pad, pad, pad);
         surface.setBackground(rail(context));
+        boolean contrast = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int selectedInk = contrast
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_label)
+                : palette.getPrimaryTextColor();
+        int restInk = contrast
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_label_secondary)
+                : palette.getSecondaryTextColor();
         ColorStateList ink = new ColorStateList(new int[][] {new int[] {android.R.attr.state_selected}, new int[] {}},
-                new int[] {ContextCompat.getColor(context, R.color.nj_color_on_selected),
-                        ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary)});
+                new int[] {selectedInk, restInk});
         int high = res.getDimensionPixelSize(R.dimen.control_center_module), side = Math.round(8 * density);
         for (int i = 0; i < 2; i++) {
             int which = i;
@@ -47,6 +54,7 @@ final class ControlCenterSides {
             name.setAllCaps(false);
             name.setTextAppearance(context, R.style.TextAppearance_Nightjar_Name);
             name.setTextColor(ink);
+            name.setRippleColor(ColorStateList.valueOf(AppThemePalette.withAlphaInt(palette.accent, 0x38)));
             name.setMaxLines(1);
             name.setEllipsize(TextUtils.TruncateAt.END);
             name.setGravity(Gravity.CENTER);
@@ -69,12 +77,33 @@ final class ControlCenterSides {
             names[i] = name;
         }
         hint = KeyCap.view(context, cap(0));
+        styleKeyCapView(context, hint);
         LinearLayout.LayoutParams hintAt = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         hintAt.setMarginStart(side);
         hintAt.setMarginEnd(side - pad);
         surface.addView(hint, hintAt);
         place();
+    }
+
+    /** Themes a {@link KeyCap#view(Context, String)} chip with the active {@link AppThemePalette}. */
+    static void styleKeyCapView(Context context, TextView key) {
+        if (key == null) return;
+        boolean contrast = AppTheme.isHighContrast(context);
+        float density = context.getResources().getDisplayMetrics().density;
+        GradientDrawable box = new GradientDrawable();
+        box.setCornerRadius(6f * density);
+        if (contrast) {
+            key.setTextColor(ContextCompat.getColor(context, R.color.nj_hc_color_label));
+            box.setStroke(Math.max(1, Math.round(density)), ContextCompat.getColor(context, R.color.nj_hc_color_rim));
+        } else {
+            AppThemePalette palette = AppThemePalette.getCurrent(context);
+            key.setTextColor(palette.getPrimaryTextColor());
+            box.setColor(palette.getFrostedCardTint(0x52121826));
+            int stroke = Math.round(com.limelight.utils.UiHelper.getCardOutlineWidthPx(context, 1.0f));
+            if (stroke > 0) box.setStroke(stroke, palette.getCardRimColor());
+        }
+        key.setBackground(box);
     }
 
     /** The surface the modules and this switch stand on. */
@@ -86,7 +115,9 @@ final class ControlCenterSides {
             fill.setColor(ContextCompat.getColor(context, R.color.nj_hc_color_night));
             fill.setStroke(Math.round(2 * res.getDisplayMetrics().density), ContextCompat.getColor(context, R.color.nj_hc_color_rim));
         } else {
-            fill.setColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_rail_fill));
+            AppThemePalette palette = AppThemePalette.getCurrent(context);
+            fill.setColor(AppThemePalette.withAlpha(palette.surface, palette.isLight ? 0.55f : 0.42f));
+            fill.setStroke(Math.max(1, Math.round(res.getDisplayMetrics().density)), palette.getDividerColor());
         }
         return fill;
     }

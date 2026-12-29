@@ -8,7 +8,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.Application;
 import android.graphics.RectF;
-import android.graphics.drawable.LayerDrawable;
+import android.graphics.drawable.GradientDrawable;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.TextView;
@@ -22,16 +22,17 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.annotation.Config;
 
 /**
- * The layout editor's dock: it is its bar alone until a control is picked or a tray is opened, every tool on the bar
- * is named, focusable and a full touch, the Add and More trays hold what the old panel showed with nothing picked,
- * the mirror lock and Undo are one tap away, and the dock steps back while a control is moved.
+ * The layout editor's frosted pill and expanded Studio dock: starts collapsed as a compact pill
+ * until explicitly expanded, keeps every v8.1.7 Studio tool named, focusable and a full touch when
+ * expanded, shows precision nudge controls for picked items, and steps back while a control moves.
  */
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 30, application = Application.class, qualifiers = "w800dp-h360dp-land-xhdpi")
 public class PadStudioInspectorTest extends ModernControllerHarness {
-    private static final int[] TOOLS = {R.id.pad_studio_add, R.id.pad_editor_preset, R.id.pad_studio_mirror,
-            R.id.pad_studio_undo, R.id.pad_studio_more, R.id.pad_studio_redo, R.id.pad_studio_test,
-            R.id.pad_editor_reset, R.id.pad_editor_cancel, R.id.pad_editor_done};
+    private static final int[] TOOLS = {R.id.pad_editor_expand_toggle, R.id.pad_studio_add,
+            R.id.pad_editor_preset, R.id.pad_studio_mirror, R.id.pad_studio_undo, R.id.pad_studio_more,
+            R.id.pad_studio_redo, R.id.pad_studio_test, R.id.pad_editor_reset, R.id.pad_editor_cancel,
+            R.id.pad_editor_done};
     private ModernController controller;
     private PadEditor editor;
     private float density;
@@ -42,6 +43,13 @@ public class PadStudioInspectorTest extends ModernControllerHarness {
         settle();
         editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
         density = frame.getResources().getDisplayMetrics().density;
+    }
+
+    private void expand() {
+        if (editor.isPanelCollapsed()) {
+            assertTrue(tool(R.id.pad_editor_expand_toggle).performClick());
+            settle();
+        }
     }
 
     private MaterialButton tool(int id) {
@@ -60,22 +68,33 @@ public class PadStudioInspectorTest extends ModernControllerHarness {
         return true;
     }
 
-    @Test public void theDockIsItsBarUntilThereIsSomethingToShow() {
+    @Test public void theDockStartsCollapsedAsAFrostedPillAndExpandsExplicitly() {
         open();
         View dock = editor.panel();
+        assertTrue("Starts collapsed as a compact pill", editor.isPanelCollapsed());
+        assertFalse("Tools stay hidden while collapsed", shows(R.id.pad_studio_tools));
+        assertFalse("Reset stays hidden while collapsed", shows(R.id.pad_editor_reset));
+        assertFalse("Mode capsule stays hidden while collapsed", shows(R.id.pad_editor_mode_capsule));
         assertFalse("No tray at first", shows(R.id.pad_editor_scroll));
-        int bar = dock.getHeight();
-        assertTrue("A bar: " + bar / density + " dp high", bar <= 72 * density);
-        assertTrue("Baked: the fill and its rim on black, no glass and nothing reading through",
-                dock.getBackground() instanceof LayerDrawable);
+        assertTrue("Frosted card background on Robolectric", dock.getBackground() instanceof GradientDrawable);
         assertEquals("whole until a control is moved", 1f, dock.getAlpha(), 0);
         assertEquals("and no shadow over the stream", 0, dock.getElevation(), 0);
         assertEquals(View.LAYER_TYPE_NONE, dock.getLayerType());
 
-        // A picked control shows in the tray, with its size, opacity and Hide.
+        // Selecting a control while collapsed keeps the pill compact until explicitly expanded.
         editor.select(PadLayout.Control.RB);
         settle();
+        assertTrue(editor.isPanelCollapsed());
+        assertFalse(shows(R.id.pad_editor_scroll));
+
+        expand();
+        assertFalse(editor.isPanelCollapsed());
+        assertTrue(shows(R.id.pad_studio_tools));
+        assertTrue(shows(R.id.pad_editor_reset));
+        assertTrue(shows(R.id.pad_editor_mode_capsule));
+        int bar = view(R.id.pad_studio_bar).getHeight();
         assertTrue(shows(R.id.pad_editor_control));
+        assertTrue(shows(R.id.pad_studio_nudge_row));
         assertTrue(shows(R.id.pad_editor_opacity));
         assertTrue(shows(R.id.pad_editor_hide));
         assertFalse(shows(R.id.pad_editor_add));
@@ -94,16 +113,23 @@ public class PadStudioInspectorTest extends ModernControllerHarness {
         opacity.setValue(60);
         assertEquals("60 %", shown.getText().toString());
         opacity.setValue(100);
-        // Let go, the dock is its bar again.
+        // Let go, the expanded bar stays expanded until explicitly collapsed.
         editor.select(null);
         settle();
+        assertFalse(editor.isPanelCollapsed());
         assertFalse(shows(R.id.pad_editor_scroll));
-        assertEquals(bar, dock.getHeight());
+        // Explicitly tapping the toggle collapses back to the compact pill.
+        assertTrue(tool(R.id.pad_editor_expand_toggle).performClick());
+        settle();
+        assertTrue(editor.isPanelCollapsed());
+        assertFalse(shows(R.id.pad_studio_tools));
+        assertFalse(shows(R.id.pad_editor_mode_capsule));
         controller.finishEditing(false);
     }
 
     @Test public void addOpensTheTrayOfControlsTheLayoutLeavesOut() {
         open();
+        expand();
         MaterialButton add = tool(R.id.pad_studio_add);
         assertTrue("The WASD stick and the pointer touchpad are left out", add.isEnabled());
         assertFalse(add.isChecked());
@@ -150,6 +176,7 @@ public class PadStudioInspectorTest extends ModernControllerHarness {
 
     @Test public void moreHoldsEveryControlsSizeAndOpacityTheGlyphsAndTheGame() {
         open();
+        expand();
         MaterialButton more = tool(R.id.pad_studio_more);
         assertTrue(more.performClick());
         settle();
@@ -160,6 +187,7 @@ public class PadStudioInspectorTest extends ModernControllerHarness {
                 R.id.pad_editor_glyphs, R.id.pad_editor_this_game}) {
             assertTrue(frame.getResources().getResourceEntryName(id), shows(id));
         }
+        assertFalse(shows(R.id.pad_studio_nudge_row));
         assertFalse(shows(R.id.pad_editor_add));
         assertFalse(shows(R.id.pad_editor_control));
         assertTrue(view(R.id.pad_editor_larger).performClick());
@@ -178,6 +206,7 @@ public class PadStudioInspectorTest extends ModernControllerHarness {
 
     @Test public void theMirrorLockAndUndoAreOnTheBar() {
         open();
+        expand();
         MaterialButton mirror = tool(R.id.pad_studio_mirror), undo = tool(R.id.pad_studio_undo);
         assertFalse("Off when the editor opens", mirror.isChecked());
         assertFalse("Nothing to take back yet", undo.isEnabled());
@@ -206,6 +235,7 @@ public class PadStudioInspectorTest extends ModernControllerHarness {
 
     @Test public void automaticDockKeepsTheSelectedControlAndHandlesClearInLandscape() {
         open();
+        expand();
         View dock = editor.panel();
         float[] box = new float[4];
         for (PadLayout.Control control : new PadLayout.Control[] {
@@ -241,6 +271,7 @@ public class PadStudioInspectorTest extends ModernControllerHarness {
 
     @Test public void everyToolIsNamedFocusableAndAFullTouch() {
         open();
+        expand();
         View bar = view(R.id.pad_studio_bar);
         for (int id : TOOLS) {
             MaterialButton tool = tool(id);
@@ -261,13 +292,16 @@ public class PadStudioInspectorTest extends ModernControllerHarness {
         controller.finishEditing(false);
     }
 
-    /** Wherever the dock stands, a control that is moved shows through it with its guides, until the finger lifts. */
+    /** Wherever the dock stands, a control that is moved (after selecting it first) shows through it until release. */
     @Test public void theDockStepsBackWhileAControlIsMoved() {
         open();
+        expand();
         View surface = editor.getChildAt(0), dock = editor.panel();
         float[] box = editor.draft().bounds(PadLayout.Control.RB, surface.getWidth(), surface.getHeight(), density,
                 new float[4]);
         float x = box[0] + box[2] / 2, y = box[1] + box[3] / 2;
+        editor.select(PadLayout.Control.RB);
+        settle();
         touch(surface, MotionEvent.ACTION_DOWN, x, y);
         assertEquals("Picking a control leaves the dock be", 1, dock.getAlpha(), 0);
         touch(surface, MotionEvent.ACTION_MOVE, x - 80, y + 60);
@@ -295,6 +329,7 @@ public class PadStudioInspectorTest extends ModernControllerHarness {
         controller.startEditing();
         editor = (PadEditor) frame.getChildAt(frame.getChildCount() - 1);
         density = frame.getResources().getDisplayMetrics().density;
+        editor.setPanelCollapsed(false);
         editor.select(PadLayout.Control.DPAD);
         for (int pass = 0; pass < 3; pass++) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper();
@@ -331,6 +366,7 @@ public class PadStudioInspectorTest extends ModernControllerHarness {
 
     @Test public void dragAimSwitchShowsOnlyForControllerButtonsAndSupportsUndo() {
         open();
+        expand();
         com.google.android.material.materialswitch.MaterialSwitch dragAim =
                 editor.findViewById(R.id.pad_editor_drag_aim);
         assertNotNull(dragAim);
@@ -371,6 +407,7 @@ public class PadStudioInspectorTest extends ModernControllerHarness {
 
     @Test public void testModeAndRedoToolsLiveOnTheBarAndStayResponsive() {
         open();
+        expand();
         MaterialButton test = tool(R.id.pad_studio_test);
         MaterialButton redo = tool(R.id.pad_studio_redo);
         MaterialButton undo = tool(R.id.pad_studio_undo);

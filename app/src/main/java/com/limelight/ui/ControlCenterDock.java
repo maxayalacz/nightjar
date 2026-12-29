@@ -46,6 +46,7 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
     /** A sheet in a window lower than this, for type at its usual size, has its ways out in the page. */
     private static final int LOW_SHEET_DP = 400;
 
+    static final String PREF_DOCK_ON_RIGHT = "quick_settings_drawer_right";
     private final Activity owner;
     private final Context context;
     private final boolean television;
@@ -65,7 +66,7 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
     private final Set<Integer> handledKeys = new HashSet<>();
     private List<String> modules = new ArrayList<>();
     private String placement, shownModule;
-    private boolean compact, footInPage, overBoth;
+    private boolean compact, footInPage, overBoth, dockOnRight;
     private MaterialButton primary;
     private CharSequence primaryLabel;
     private Runnable backHandler, onClosed, onClosing;
@@ -90,6 +91,8 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
         television = ControlCenterCards.television(context);
         Resources res = context.getResources();
         spacing = Math.round(8 * res.getDisplayMetrics().density);
+        dockOnRight = android.preference.PreferenceManager.getDefaultSharedPreferences(context)
+                .getBoolean(PREF_DOCK_ON_RIGHT, true);
         Window window = getWindow();
         window.requestFeature(Window.FEATURE_NO_TITLE);
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
@@ -115,7 +118,9 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
         // The ring of a control at the panel's side stands in the panel's own padding.
         panel.setClipChildren(false);
         panel.setClipToPadding(false);
-        header = new ControlCenterHeader(context, title, () -> { if (backHandler != null) backHandler.run(); });
+        header = new ControlCenterHeader(context, title,
+                () -> { if (backHandler != null) backHandler.run(); },
+                this::swapDockSide);
         panel.addView(header.view);
         sides = new ControlCenterSides(context);
         panel.addView(sides.view(), new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
@@ -146,6 +151,7 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
         panel.addView(footer, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
         frame = new ControlCenterFrame(context, panel, this);
+        frame.setDockOnRight(dockOnRight, false);
         setContentView(frame);
         surface = new ControlCenterSurface(owner, panel, glass);
         // Over a whole split screen its shape is that screen's, as with one stream, and not the half's it acts on.
@@ -157,6 +163,20 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
         decide(decor.getWidth() > 0 ? decor.getWidth() : Math.round(config.screenWidthDp * density),
                 decor.getHeight() > 0 ? decor.getHeight() : Math.round(config.screenHeightDp * density));
         assemble();
+    }
+
+    private void swapDockSide() {
+        dockOnRight = !dockOnRight;
+        android.preference.PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putBoolean(PREF_DOCK_ON_RIGHT, dockOnRight).apply();
+        frame.setDockOnRight(dockOnRight, true);
+        surface.onGeometryChanged();
+    }
+
+    /** Re-themes the dock panel, header, and live blur after a live glass/outline/battery-saver toggle. */
+    void refreshSurfaceAppearance() {
+        header.refreshTheme(context);
+        surface.refreshAppearance();
     }
 
     // Where it sits in a window of this size, whether at the narrower width, and which height the tiles take.
@@ -196,11 +216,15 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
         boolean sheet = isSheet(), low = ControlCenterCards.isLowWindow(context, windowHeightDp);
         boolean tight = compact && !sheet;
         float r = res.getDimension(R.dimen.nj_radius_sheet);
-        float[] radii = new float[] {r, r, r, r, r, r, r, r};
+        // 4-corner rounded dock in wide/landscape; top-only rounded bottom sheet in upright portrait.
+        float[] radii = sheet ? StreamPanelBlur.topRadii(r) : StreamPanelBlur.uniformRadii(r);
         glass.setRadii(radii);
         int side = res.getDimensionPixelSize(tight ? R.dimen.control_center_pad_tight : R.dimen.control_center_pad);
-        panel.setPadding(side, res.getDimensionPixelSize(tight ? R.dimen.control_center_pad_top_tight : R.dimen.control_center_pad_top), side, side);
+        int topPad = res.getDimensionPixelSize(tight ? R.dimen.control_center_pad_top_tight : R.dimen.control_center_pad_top);
+        int bottomPad = sheet ? Math.max(side, frame.bottomInset() + spacing) : side;
+        panel.setPadding(side, topPad, side, bottomPad);
         int gap = res.getDimensionPixelSize(tight && !television ? R.dimen.control_center_part_gap_tight : R.dimen.control_center_part_gap);
+        header.setSwapVisible(!sheet);
         rail.setOneRow(low);
         // A long name has two lines where the window is tall enough for them.
         header.heading.setMaxLines(low ? 1 : 2);
@@ -212,6 +236,16 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
         placeFooter();
         placeActions();
         frame.place(sheet, compact, radii, page.scroll());
+        surface.onGeometryChanged();
+    }
+
+    @Override
+    public void onBottomInsetChanged(int bottomInset) {
+        if (!isSheet()) return;
+        Resources res = context.getResources();
+        int side = res.getDimensionPixelSize(R.dimen.control_center_pad);
+        int topPad = res.getDimensionPixelSize(R.dimen.control_center_pad_top);
+        panel.setPadding(side, topPad, side, Math.max(side, bottomInset + spacing));
     }
 
     /**

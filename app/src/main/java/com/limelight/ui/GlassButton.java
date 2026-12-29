@@ -58,56 +58,92 @@ public class GlassButton extends MaterialButton {
         android.content.res.Resources res = context.getResources();
         AppThemePalette palette = AppThemePalette.getCurrent(context);
         boolean highContrast = AppTheme.isHighContrast(context);
-        GradientDrawable shape = new GradientDrawable();
-        shape.setCornerRadius(res.getDimension(R.dimen.nj_radius_capsule));
+        float capsuleRadius = res.getDimension(R.dimen.nj_radius_capsule);
+        setBackgroundTintList(null);
         if (moon) {
+            GradientDrawable shape = new GradientDrawable();
+            shape.setCornerRadius(capsuleRadius);
             shape.setColor(palette.accent);
             int onAccent = androidx.core.graphics.ColorUtils.calculateLuminance(palette.accent) > 0.45
                     ? 0xFF0B0E14 : 0xFFFFFFFF;
             setTextColor(onAccent);
             setIconTint(android.content.res.ColorStateList.valueOf(onAccent));
             glow.setColor((0x66 << 24) | (palette.accent & 0x00FFFFFF));
+            setBackground(shape);
         } else if (link) {
+            GradientDrawable shape = new GradientDrawable();
+            shape.setCornerRadius(capsuleRadius);
             shape.setColor(android.graphics.Color.TRANSPARENT);
             setTextColor(palette.accent);
             setIconTint(android.content.res.ColorStateList.valueOf(palette.accent));
+            setBackground(shape);
         } else {
-            boolean liveBlur = AppThemePalette.isLiveBlurEffective(context);
-            shape.setColor(palette.getFrostedCardTint(0x52121826));
+            int fill = palette.getFrostedCardTint(0x52121826);
+            int rim = highContrast ? palette.getPrimaryTextColor() : palette.getCardRimColor();
             float outlineScale = Math.max(0f, com.limelight.preferences.PreferenceConfiguration
                     .readPreferences(context).cardOutlineThicknessPercent / 100f);
-            int strokePx = outlineScale <= 0f ? 0 : Math.max(1, Math.round(res.getDisplayMetrics().density * outlineScale));
-            if (strokePx > 0) {
-                shape.setStroke(strokePx, highContrast ? palette.getPrimaryTextColor() : palette.cardOutline);
+            float strokePx = outlineScale <= 0f ? 0f : Math.max(1f, res.getDisplayMetrics().density * outlineScale);
+            PortalShaderView psv = !PortalBackgroundHelper.isRobolectric()
+                    ? PortalBackgroundHelper.getShaderView(PortalBackgroundHelper.activityOf(context)) : null;
+            if (psv != null && AppThemePalette.isLiveBlurEffective(context)) {
+                if (getBackground() instanceof FlowingAuroraView.FrostedCardDrawable) {
+                    FlowingAuroraView.FrostedCardDrawable existing =
+                            (FlowingAuroraView.FrostedCardDrawable) getBackground();
+                    existing.updateStyle(FlowingAuroraView.CornerMode.ALL, capsuleRadius, fill, null, psv);
+                    existing.setRimColor(rim);
+                    existing.setStrokeWidthPx(strokePx);
+                } else {
+                    FlowingAuroraView.FrostedCardDrawable frosted = new FlowingAuroraView.FrostedCardDrawable(
+                            this, null, psv, FlowingAuroraView.CornerMode.ALL, capsuleRadius, fill, strokePx);
+                    frosted.setRimColor(rim);
+                    setBackground(frosted);
+                }
+            } else {
+                GradientDrawable shape = new GradientDrawable();
+                shape.setCornerRadius(capsuleRadius);
+                shape.setColor(fill);
+                if (strokePx > 0f) {
+                    shape.setStroke(Math.round(strokePx), rim);
+                }
+                setBackground(shape);
             }
             setTextColor(palette.getPrimaryTextColor());
             setIconTint(android.content.res.ColorStateList.valueOf(palette.getPrimaryTextColor()));
         }
-        setBackgroundTintList(null);
-        setBackground(shape);
         focusRing.refreshTheme(context);
         invalidate();
     }
 
     /** This control floats over covers with nothing to frost it: the denser fill keeps its words readable on bright art. */
     public void setOverArt() {
+        AppThemePalette palette = AppThemePalette.getCurrent(getContext());
+        int fill = (0xC8 << 24) | (palette.surface & 0x00FFFFFF);
         if (getBackground() instanceof GradientDrawable) {
-            AppThemePalette palette = AppThemePalette.getCurrent(getContext());
-            ((GradientDrawable) getBackground()).setColor((0xC8 << 24) | (palette.surface & 0x00FFFFFF));
+            ((GradientDrawable) getBackground()).setColor(fill);
+        } else if (getBackground() instanceof FlowingAuroraView.FrostedCardDrawable) {
+            float capsuleRadius = getResources().getDimension(R.dimen.nj_radius_capsule);
+            ((FlowingAuroraView.FrostedCardDrawable) getBackground()).updateStyle(
+                    FlowingAuroraView.CornerMode.ALL, capsuleRadius, fill, null, null);
         }
     }
 
     /** Visually isolated outlined soft-danger treatment for destructive actions such as Quit game. */
     public void setDanger() {
         danger = true;
-        int danger = 0xFFFF6B6B;
-        setTextColor(danger);
-        setIconTint(android.content.res.ColorStateList.valueOf(danger));
+        int dangerInk = 0xFFFF6B6B;
+        setTextColor(dangerInk);
+        setIconTint(android.content.res.ColorStateList.valueOf(dangerInk));
+        int strokePx = Math.max(1, Math.round(getResources().getDisplayMetrics().density));
         if (getBackground() instanceof GradientDrawable) {
             GradientDrawable gd = (GradientDrawable) getBackground();
             gd.setColor(0x2EFF4D4D);
-            int strokePx = Math.max(1, Math.round(getResources().getDisplayMetrics().density));
             gd.setStroke(strokePx, 0x80FF6B6B);
+        } else {
+            GradientDrawable gd = new GradientDrawable();
+            gd.setCornerRadius(getResources().getDimension(R.dimen.nj_radius_capsule));
+            gd.setColor(0x2EFF4D4D);
+            gd.setStroke(strokePx, 0x80FF6B6B);
+            setBackground(gd);
         }
     }
 

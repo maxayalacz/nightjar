@@ -424,6 +424,38 @@ public class HostWebUiActivity extends NightjarActivity {
         progressBar = findViewById(R.id.webui_progress);
         webView = findViewById(R.id.webui_webview);
         errorPanel = findViewById(R.id.webui_error_panel);
+        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(this);
+        View toolbar = findViewById(R.id.webui_toolbar);
+        if (toolbar != null) toolbar.setBackgroundColor(palette.surface);
+        titleView.setTextColor(palette.getPrimaryTextColor());
+        subtitleView.setTextColor(palette.getSecondaryTextColor());
+        errorPanel.setBackgroundColor(palette.background | 0xFF000000);
+        android.content.res.ColorStateList accentCsl = android.content.res.ColorStateList.valueOf(palette.accent);
+        progressBar.setProgressTintList(accentCsl);
+        progressBar.setIndeterminateTintList(accentCsl);
+        progressBar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                com.limelight.ui.AppThemePalette.withAlphaInt(palette.secondaryText, 0x38)));
+        View openBrowserBtn = findViewById(R.id.webui_open_browser);
+        if (openBrowserBtn instanceof android.widget.ImageButton) {
+            ((android.widget.ImageButton) openBrowserBtn).setImageTintList(accentCsl);
+        }
+        android.content.res.ColorStateList iconCsl = android.content.res.ColorStateList.valueOf(palette.getPrimaryTextColor());
+        for (int id : new int[] {R.id.webui_back, R.id.webui_refresh}) {
+            View icon = findViewById(id);
+            if (icon instanceof android.widget.ImageButton) {
+                ((android.widget.ImageButton) icon).setImageTintList(iconCsl);
+            }
+        }
+        View retryBtn = findViewById(R.id.webui_error_retry);
+        if (retryBtn instanceof com.google.android.material.button.MaterialButton) {
+            com.limelight.ui.OneUiThemeApplier.styleMaterialButton(
+                    (com.google.android.material.button.MaterialButton) retryBtn, palette);
+        }
+        View backBtn = findViewById(R.id.webui_error_back);
+        if (backBtn instanceof com.google.android.material.button.MaterialButton) {
+            com.limelight.ui.OneUiThemeApplier.styleMaterialButton(
+                    (com.google.android.material.button.MaterialButton) backBtn, palette);
+        }
         findViewById(R.id.webui_error_retry).setOnClickListener(v -> {
             showWebView();
             webView.loadUrl(initialUrl);

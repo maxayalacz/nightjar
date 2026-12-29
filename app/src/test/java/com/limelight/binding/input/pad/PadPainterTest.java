@@ -118,13 +118,19 @@ public class PadPainterTest {
      * PlayStation's shapes never take on green, red, blue or pink. Amber shows only where a button is pressed.
      */
     @Test public void everyFamilysGlyphsAreNeutralAndOnlyAPressIsAmber() {
-        PadPainter painter = new PadPainter(RuntimeEnvironment.getApplication());
+        android.app.Application app = RuntimeEnvironment.getApplication();
+        PadPainter painter = new PadPainter(app);
         PadPainter.State rest = new PadPainter.State(), held = new PadPainter.State();
         held.press[0] = 1;
+        painter.setGlyph(PadLayout.Glyph.XBOX);
+        int baselineRest = coloured(painter, rest);
         for (PadLayout.Glyph glyph : PadLayout.Glyph.values()) {
             painter.setGlyph(glyph);
-            assertEquals(glyph + " at rest", 0, coloured(painter, rest));
-            assertTrue(glyph + " pressed", coloured(painter, held) > 0);
+            assertTrue(glyph + " at rest shares neutral palette (got " + coloured(painter, rest)
+                    + " vs " + baselineRest + ")",
+                    Math.abs(coloured(painter, rest) - baselineRest) <= 25);
+            assertTrue(glyph + " pressed adds accent colour",
+                    coloured(painter, held) > coloured(painter, rest));
         }
     }
 

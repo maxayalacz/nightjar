@@ -139,9 +139,17 @@ final class ControlCenterModules {
         cell.setText(text);
         cell.setAllCaps(false);
         cell.setTextAppearance(context, R.style.TextAppearance_Nightjar_Name);
+        boolean contrast = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int selectedInk = contrast
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_label)
+                : palette.getPrimaryTextColor();
+        int restInk = contrast
+                ? ContextCompat.getColor(context, R.color.nj_hc_color_label_secondary)
+                : palette.getSecondaryTextColor();
         cell.setTextColor(new ColorStateList(new int[][] {new int[] {android.R.attr.state_selected}, new int[] {}},
-                new int[] {ContextCompat.getColor(context, R.color.nj_color_on_selected),
-                        ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary)}));
+                new int[] {selectedInk, restInk}));
+        cell.setRippleColor(ColorStateList.valueOf(AppThemePalette.withAlphaInt(palette.accent, 0x38)));
         cell.setMaxLines(1);
         cell.setEllipsize(TextUtils.TruncateAt.END);
         cell.setGravity(Gravity.CENTER);

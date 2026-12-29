@@ -399,6 +399,10 @@ final class GameTouchInput {
     }
 
     void showTouchModeDialog() {
+        showTouchModeDialog(true);
+    }
+
+    void showTouchModeDialog(boolean persist) {
         if (game.externalPresentation != null) {
             game.messages.alert(R.string.desktop_touchpad_help, Toast.LENGTH_LONG);
             return;
@@ -406,7 +410,7 @@ final class GameTouchInput {
         String[] modes = game.getResources().getStringArray(R.array.stream_touch_modes);
         game.menuActions.showStreamDialog(new NavigationDialogBuilder(game).setTitle(R.string.stream_touch_mode)
                 .setSingleChoiceItems(modes, touchMode(), (dialog, which) -> {
-                    applyTouchMode(which, !DualScreen.isSecond(game.getIntent()));
+                    applyTouchMode(which, persist && !DualScreen.isSecond(game.getIntent()));
                     DualScreen.mirrorTouchMode(game, which);
                     dialog.dismiss();
                     if (game.nativeTouchEnabled) {

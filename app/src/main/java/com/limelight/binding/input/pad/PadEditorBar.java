@@ -4,12 +4,15 @@ package com.limelight.binding.input.pad;
 import android.annotation.SuppressLint;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.ImageView;
 
 import com.limelight.R;
+import com.limelight.ui.AppThemePalette;
 
 final class PadEditorBar {
     private final View bar;
     private final PadEditor editor;
+    private final ImageView gripIcon;
     private boolean placed;
     private float x, y, fromX, fromY, rawX, rawY;
 
@@ -17,9 +20,16 @@ final class PadEditorBar {
     PadEditorBar(View bar, PadEditor editor) {
         this.bar = bar;
         this.editor = editor;
+        this.gripIcon = bar.findViewById(R.id.pad_editor_bar_grip_icon);
         bar.findViewById(R.id.pad_editor_bar_grip).setOnTouchListener((grip, event) -> drag(event));
         bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> show());
         restore();
+    }
+
+    void applyTheme(AppThemePalette palette) {
+        if (gripIcon != null) {
+            gripIcon.setColorFilter(palette.getSecondaryTextColor());
+        }
     }
 
     /** Puts the bar where it was left in this orientation, or in its own place at the bottom. */

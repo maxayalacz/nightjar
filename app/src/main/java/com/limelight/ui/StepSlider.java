@@ -9,6 +9,7 @@ import android.view.View;
 
 import com.google.android.material.slider.LabelFormatter;
 import com.google.android.material.slider.Slider;
+import com.limelight.R;
 
 import java.util.function.IntFunction;
 
@@ -54,13 +55,22 @@ public class StepSlider extends GlassSlider {
         setStepSize(1);
         setLabelBehavior(LabelFormatter.LABEL_FLOATING);
         setTickVisible(false);
+        boolean contrast = AppTheme.isHighContrast(context);
         AppThemePalette palette = AppThemePalette.getCurrent(context);
-        setThumbTintList(ColorStateList.valueOf(palette.highlight));
-        setTrackActiveTintList(ColorStateList.valueOf(palette.accent));
-        setTrackInactiveTintList(ColorStateList.valueOf(
-                ColorUtils.setAlphaComponent(palette.getSecondaryTextColor(), 0x48)));
+        int thumbColor = contrast
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                : palette.highlight;
+        int activeColor = contrast
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                : palette.accent;
+        int inactiveColor = contrast
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_rim)
+                : ColorUtils.setAlphaComponent(palette.getSecondaryTextColor(), 0x48);
+        setThumbTintList(ColorStateList.valueOf(thumbColor));
+        setTrackActiveTintList(ColorStateList.valueOf(activeColor));
+        setTrackInactiveTintList(ColorStateList.valueOf(inactiveColor));
         // Material 3 draws no halo; a focused slider shows one so a TV remote can see where it is.
-        setHaloTintList(ColorStateList.valueOf(ColorUtils.setAlphaComponent(palette.accent, 0x55)));
+        setHaloTintList(ColorStateList.valueOf(ColorUtils.setAlphaComponent(activeColor, 0x55)));
         addOnChangeListener((slider, value, fromUser) -> {
             if (fromUser && listener != null) listener.onPositionChanged(this, Math.round(value));
         });

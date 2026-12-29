@@ -37,17 +37,29 @@ public final class ConnectingRing extends View {
 
     public ConnectingRing(Context context, AttributeSet attrs) {
         super(context, attrs);
-        AppTheme.Look look = AppTheme.look(context);
-        boolean highContrast = look == AppTheme.Look.HIGH_CONTRAST;
         float stroke = getResources().getDisplayMetrics().density * STROKE_DP;
         track.setStyle(Paint.Style.STROKE);
         track.setStrokeWidth(stroke);
-        track.setColor(MaterialColors.getColor(context, highContrast ? R.attr.glassControlRim : R.attr.glassTrack, 0));
         arc.setStyle(Paint.Style.STROKE);
         arc.setStrokeWidth(stroke);
-        arc.setColor(ResourcesCompat.getColor(getResources(), highContrast ? R.color.nj_hc_color_moon
-                : look == AppTheme.Look.DAY ? R.color.nj_day_color_moon_ink : R.color.nj_color_moon_ink, null));
+        refreshTheme();
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+
+    /** Re-reads arc and track colors from the active {@link AppThemePalette}. */
+    public void refreshTheme() {
+        Context context = getContext();
+        AppTheme.Look look = AppTheme.look(context);
+        boolean highContrast = look == AppTheme.Look.HIGH_CONTRAST;
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        if (highContrast) {
+            track.setColor(MaterialColors.getColor(context, R.attr.glassControlRim, palette.getCardRimColor()));
+            arc.setColor(ResourcesCompat.getColor(getResources(), R.color.nj_hc_color_moon, null));
+        } else {
+            track.setColor(AppThemePalette.withAlphaInt(palette.secondaryText, 0x38));
+            arc.setColor(palette.accent);
+        }
+        invalidate();
     }
 
     /** Starts the arc, or stops it where it is. With reduced motion it rests. */

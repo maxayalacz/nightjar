@@ -70,8 +70,9 @@ public class PadEditorStudioTest extends ModernControllerHarness {
         event.recycle();
     }
 
-    /** Takes hold of {@code control} by its centre and moves the finger there to ({@code x}, {@code y}), still down. */
+    /** Selects {@code control}, takes hold of its centre, and moves the finger to ({@code x}, {@code y}), still down. */
     private void hold(PadLayout.Control control, float x, float y) {
+        editor.select(control);
         touch(MotionEvent.ACTION_DOWN, centreX(control), centreY(control));
         touch(MotionEvent.ACTION_MOVE, x, y);
     }
@@ -99,6 +100,7 @@ public class PadEditorStudioTest extends ModernControllerHarness {
         open();
         only(PadLayout.Control.LB, PadLayout.Control.RB);
         float width = surface.getWidth();
+        editor.select(PadLayout.Control.RB);
         drag(surface, centreX(PadLayout.Control.RB), centreY(PadLayout.Control.RB), 1200, 400);
         float twinX = centreX(PadLayout.Control.RB), twinY = centreY(PadLayout.Control.RB);
         assertEquals(1200, twinX, .5f);
@@ -112,11 +114,12 @@ public class PadEditorStudioTest extends ModernControllerHarness {
 
     @Test public void aDragStraightAlongOneAxisLeavesTheOtherAlone() {
         open();
-        // View stands on no grid line: dragged straight down, with the tremble of a finger, it moves not a pixel
+        // View stands on no grid line: selected first and dragged straight down with finger tremble, it moves not a pixel
         // sideways.
         float x = centreX(PadLayout.Control.SELECT), y = centreY(PadLayout.Control.SELECT);
         float grid = PadEditor.GRID_DP * density;
         assertTrue(Math.abs(x - Math.round(x / grid) * grid) > 1);
+        editor.select(PadLayout.Control.SELECT);
         touch(MotionEvent.ACTION_DOWN, x, y);
         touch(MotionEvent.ACTION_MOVE, x + 3, y + 150);
         assertEquals(x, centreX(PadLayout.Control.SELECT), .01f);
@@ -133,11 +136,57 @@ public class PadEditorStudioTest extends ModernControllerHarness {
         controller.finishEditing(false);
     }
 
+    @Test public void unselectedControlCannotBeDraggedUntilSelected() {
+        open();
+        float startX = centreX(PadLayout.Control.LB), startY = centreY(PadLayout.Control.LB);
+        assertNull(editor.selected());
+        // First drag on an unselected control only selects it without moving it.
+        drag(surface, startX, startY, startX + 180, startY + 120);
+        assertEquals(PadLayout.Control.LB, editor.selected());
+        assertEquals(startX, centreX(PadLayout.Control.LB), .01f);
+        assertEquals(startY, centreY(PadLayout.Control.LB), .01f);
+        // Second drag on the now-selected control moves it.
+        drag(surface, startX, startY, startX + 180, startY + 120);
+        assertTrue(centreX(PadLayout.Control.LB) > startX + 120);
+        controller.finishEditing(false);
+    }
+
+    @Test public void precisionNudgeButtonsMoveSelectedControlAndSupportUndo() {
+        open();
+        editor.setPanelCollapsed(false);
+        editor.select(PadLayout.Control.LB);
+        settle();
+        float startX = centreX(PadLayout.Control.LB), startY = centreY(PadLayout.Control.LB);
+        float step = Math.max(1f, PadEditor.NUDGE_DP * density);
+
+        assertTrue(editor.findViewById(com.limelight.R.id.pad_editor_nudge_right).performClick());
+        assertEquals(startX + step, centreX(PadLayout.Control.LB), .5f);
+        assertTrue(editor.findViewById(com.limelight.R.id.pad_editor_nudge_down).performClick());
+        assertEquals(startY + step, centreY(PadLayout.Control.LB), .5f);
+        assertTrue(editor.findViewById(com.limelight.R.id.pad_editor_nudge_left).performClick());
+        assertEquals(startX, centreX(PadLayout.Control.LB), .5f);
+        assertTrue(editor.findViewById(com.limelight.R.id.pad_editor_nudge_up).performClick());
+        assertEquals(startY, centreY(PadLayout.Control.LB), .5f);
+        assertTrue(editor.canUndo());
+        controller.finishEditing(false);
+    }
+
+    @Test public void backKeyIsConsumedWithoutClosingEditor() {
+        open();
+        android.view.KeyEvent down = new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BACK);
+        android.view.KeyEvent up = new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BACK);
+        assertTrue(editor.dispatchKeyEvent(down));
+        assertTrue(editor.dispatchKeyEvent(up));
+        assertTrue("Back key never closes the editor", controller.isEditing());
+        controller.finishEditing(false);
+    }
+
     @Test public void theMirrorLockMovesAControlsTwinWithIt() {
         open();
         float width = surface.getWidth();
         // Without the lock a twin stays where it is.
         float triggerX = centreX(PadLayout.Control.RT), triggerY = centreY(PadLayout.Control.RT);
+        editor.select(PadLayout.Control.LT);
         drag(surface, centreX(PadLayout.Control.LT), centreY(PadLayout.Control.LT), 500, 300);
         assertEquals(triggerX, centreX(PadLayout.Control.RT), .01f);
         assertEquals(triggerY, centreY(PadLayout.Control.RT), .01f);
@@ -145,6 +194,7 @@ public class PadEditorStudioTest extends ModernControllerHarness {
         assertFalse(editor.mirror());
         editor.setMirror(true);
         // The shoulders mirror each other already: they stay mirrored to the pixel, wherever one goes.
+        editor.select(PadLayout.Control.LB);
         drag(surface, centreX(PadLayout.Control.LB), centreY(PadLayout.Control.LB), 420, 520);
         assertTrue("It moved", centreX(PadLayout.Control.LB) > 300);
         assertEquals(width - centreX(PadLayout.Control.LB), centreX(PadLayout.Control.RB), .5f);
@@ -159,6 +209,7 @@ public class PadEditorStudioTest extends ModernControllerHarness {
         // mirror and moves as far, the other way.
         float leftX = centreX(PadLayout.Control.LEFT_STICK), leftY = centreY(PadLayout.Control.LEFT_STICK);
         float rightX = centreX(PadLayout.Control.RIGHT_STICK), rightY = centreY(PadLayout.Control.RIGHT_STICK);
+        editor.select(PadLayout.Control.LEFT_STICK);
         drag(surface, leftX, leftY, leftX + 80, leftY - 48);
         float movedX = centreX(PadLayout.Control.LEFT_STICK) - leftX, movedY = centreY(PadLayout.Control.LEFT_STICK) - leftY;
         assertTrue(movedX > 60 && movedY < -30);
@@ -177,6 +228,7 @@ public class PadEditorStudioTest extends ModernControllerHarness {
         open();
         assertFalse(editor.canUndo());
         float homeY = centreY(PadLayout.Control.HOME);
+        editor.select(PadLayout.Control.HOME);
         drag(surface, centreX(PadLayout.Control.HOME), homeY, centreX(PadLayout.Control.HOME), homeY + 200);
         assertTrue(editor.canUndo());
         editor.select(PadLayout.Control.DPAD);
@@ -222,6 +274,7 @@ public class PadEditorStudioTest extends ModernControllerHarness {
     /** The sliders of a zone and of a custom button say what they set, and its value. */
     @Test public void talkBackReadsWhatASliderSets() {
         open();
+        editor.setPanelCollapsed(false);
         editor.addTouchZone();
         editor.addCustomButton();
         java.util.List<android.widget.SeekBar> bars = new java.util.ArrayList<>();
@@ -250,6 +303,8 @@ public class PadEditorStudioTest extends ModernControllerHarness {
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     public void theGameSwitchShowsItsWholeText() {
         open();
+        editor.setPanelCollapsed(false);
+        settle();
         assertTrue(editor.findViewById(com.limelight.R.id.pad_studio_more).performClick());
         settle();
         android.widget.TextView game = editor.findViewById(com.limelight.R.id.pad_editor_this_game);
@@ -265,6 +320,7 @@ public class PadEditorStudioTest extends ModernControllerHarness {
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     public void aZonesKindsCanBeToldApart() {
         open();
+        editor.setPanelCollapsed(false);
         editor.addTouchZone();
         settle();
         for (int name : new int[] {com.limelight.R.string.pad_edit_zone_look_mouse,

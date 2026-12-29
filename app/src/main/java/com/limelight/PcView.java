@@ -201,6 +201,7 @@ public class PcView extends NightjarActivity implements AdapterFragmentCallbacks
         findViewById(R.id.pc_list_help).setOnClickListener(v -> viewActions.showPairingGuide());
         viewChrome.updateEmptyState();
         pcGridAdapter.notifyDataSetChanged();
+        com.limelight.ui.OneUiThemeApplier.applyToActivity(this);
         if (inForeground) viewChrome.resumeTip();
     }
 

@@ -12,12 +12,13 @@ import androidx.core.content.ContextCompat;
 import androidx.core.graphics.ColorUtils;
 
 import com.limelight.R;
+import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.AppTheme;
 
 /**
  * The on-screen controller uses the design tokens {@code nj_pad_skin_*}. Each button has a
  * translucent body, one crisp rim and a high-contrast glyph. Its body and rim light
- * Rubylight Ruby the moment the finger lands and ease off as {@link PadPainter} lowers the press level.
+ * with the active theme accent the moment the finger lands and ease off as {@link PadPainter} lowers the press level.
  * {@link PadPainter} owns the shapes and calls this for every body, rim, glyph and glow, so the stream, the layout
  * editor and its Add tiles share one look.
  *
@@ -39,7 +40,7 @@ final class PadSkin70 {
     private static final float[] GLOW = {.36f, .22f, .11f, .05f};
     /**
      * A glyph's hairline is this much denser than a rim's: a white letter on a body that white video shows through,
-     * or on a lit ruby one, has only its hairline to stand against.
+     * or on a lit accented one, has only its hairline to stand against.
      */
     private static final float GLYPH_KEYLINE = 1.75f;
     /** How many degrees each band of an arc's spill ends before the band inside it, so the light tapers off. */
@@ -47,7 +48,8 @@ final class PadSkin70 {
     /** Recessed centre of the D-pad. */
     static final int SOCKET_WELL = 0x44000000;
 
-    final float density, rimWidth, keyline;
+    final float density, keyline;
+    float baseRimWidth, rimWidth, outlineScale = 1f;
     int fill, rim, label, pressedFill, pressedRim, shadow;
     int stickWell, cap, pressedCap;
     /** The hairline under a glyph ({@link #GLYPH_KEYLINE}). */
@@ -70,7 +72,7 @@ final class PadSkin70 {
     PadSkin70(Context context) {
         density = context.getResources().getDisplayMetrics().density;
         boolean highContrast = AppTheme.isHighContrast(context);
-        rimWidth = context.getResources().getDimension(R.dimen.nj_pad_skin_rim_width)
+        baseRimWidth = context.getResources().getDimension(R.dimen.nj_pad_skin_rim_width)
                 + (highContrast ? .5f * density : 0);
         keyline = KEYLINE_DP * density;
         refreshTheme(context);
@@ -87,6 +89,15 @@ final class PadSkin70 {
 
     void refreshTheme(Context context) {
         boolean highContrast = AppTheme.isHighContrast(context);
+        baseRimWidth = context.getResources().getDimension(R.dimen.nj_pad_skin_rim_width)
+                + (highContrast ? .5f * density : 0);
+        int pct = Math.max(0, Math.min(250,
+                android.preference.PreferenceManager.getDefaultSharedPreferences(context).getInt(
+                        PreferenceConfiguration.OSC_OUTLINE_THICKNESS_PREF_STRING,
+                        PreferenceConfiguration.DEFAULT_OSC_OUTLINE_THICKNESS)));
+        float scale = pct / 100f;
+        outlineScale = scale;
+        rimWidth = scale <= 0.01f ? 0f : Math.max(1f, baseRimWidth * scale);
         com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
         int base = palette.getFrostedCardTint(0x5A121826);
         fill = highContrast ? alpha(base, 1.45f) : base;
@@ -99,6 +110,11 @@ final class PadSkin70 {
         pressedRim = palette.accent;
         shadow = ContextCompat.getColor(context, R.color.nj_pad_skin_shadow);
         outline = alpha(shadow, GLYPH_KEYLINE);
+    }
+
+    /** Scales a secondary outline stroke proportionally with {@code rimWidth}, returning 0 when outlines are off. */
+    float scaledStroke(float baseWidth) {
+        return rimWidth <= 0f ? 0f : Math.max(1f, baseWidth * outlineScale);
     }
 
     void setLiveBlurHelper(PadLiveBlurHelper helper) {
@@ -137,7 +153,7 @@ final class PadSkin70 {
     /** A round part with a body and a rim of the given colours, {@code sunk} pixels smaller than its place. */
     void disc(Canvas canvas, float cx, float cy, float rx, float ry, int bodyColor, int rimColor, float sunk) {
         if (hidden()) return;
-        float half = rimWidth / 2;
+        float half = rimWidth > 0f ? rimWidth / 2f : 0f;
         rx -= sunk + half;
         ry -= sunk + half;
         if (rx <= 0 || ry <= 0) return;
@@ -147,14 +163,18 @@ final class PadSkin70 {
             blurClip.addOval(blurRect, Path.Direction.CW);
             liveBlurHelper.drawOscBlurForBounds(canvas, currentView, blurClip, blurRect, opacity);
         }
-        edge.setStrokeWidth(rimWidth + 2 * keyline);
-        edge.setColor(tint(shadow));
-        oval(canvas, cx, cy, rx, ry, edge);
+        if (rimWidth > 0f) {
+            edge.setStrokeWidth(rimWidth + 2 * keyline);
+            edge.setColor(tint(shadow));
+            oval(canvas, cx, cy, rx, ry, edge);
+        }
         body.setColor(tint(bodyColor));
         oval(canvas, cx, cy, rx, ry, body);
-        edge.setStrokeWidth(rimWidth + sunk);
-        edge.setColor(tint(rimColor));
-        oval(canvas, cx, cy, rx, ry, edge);
+        if (rimWidth > 0f) {
+            edge.setStrokeWidth(rimWidth + sunk);
+            edge.setColor(tint(rimColor));
+            oval(canvas, cx, cy, rx, ry, edge);
+        }
     }
 
     /** A rounded part pressed in by {@code level}, as {@link #disc}; afterwards {@link #inner} holds its sunk shape. */
@@ -165,7 +185,7 @@ final class PadSkin70 {
     /** A rounded part with a body and a rim of the given colours, {@code sunk} pixels smaller than {@code shape}. */
     void slab(Canvas canvas, RectF shape, float radius, int bodyColor, int rimColor, float sunk) {
         if (hidden()) return;
-        float half = rimWidth / 2;
+        float half = rimWidth > 0f ? rimWidth / 2f : 0f;
         inner.set(shape);
         inner.inset(sunk, sunk);
         if (inner.width() <= rimWidth || inner.height() <= rimWidth) return;
@@ -177,14 +197,18 @@ final class PadSkin70 {
             blurClip.addRoundRect(rect, r, r, Path.Direction.CW);
             liveBlurHelper.drawOscBlurForBounds(canvas, currentView, blurClip, rect, opacity);
         }
-        edge.setStrokeWidth(rimWidth + 2 * keyline);
-        edge.setColor(tint(shadow));
-        canvas.drawRoundRect(rect, r, r, edge);
+        if (rimWidth > 0f) {
+            edge.setStrokeWidth(rimWidth + 2 * keyline);
+            edge.setColor(tint(shadow));
+            canvas.drawRoundRect(rect, r, r, edge);
+        }
         body.setColor(tint(bodyColor));
         canvas.drawRoundRect(rect, r, r, body);
-        edge.setStrokeWidth(rimWidth + sunk);
-        edge.setColor(tint(rimColor));
-        canvas.drawRoundRect(rect, r, r, edge);
+        if (rimWidth > 0f) {
+            edge.setStrokeWidth(rimWidth + sunk);
+            edge.setColor(tint(rimColor));
+            canvas.drawRoundRect(rect, r, r, edge);
+        }
     }
 
     /** A part of any outline at rest, as {@link #disc}: {@code outline} is the middle of its rim. */
@@ -193,15 +217,18 @@ final class PadSkin70 {
             outline.computeBounds(blurRect, true);
             liveBlurHelper.drawOscBlurForBounds(canvas, currentView, outline, blurRect, opacity);
         }
-        edge.setStrokeWidth(rimWidth + 2 * keyline);
-        edge.setColor(tint(shadow));
-        canvas.drawPath(outline, edge);
+        if (rimWidth > 0f) {
+            edge.setStrokeWidth(rimWidth + 2 * keyline);
+            edge.setColor(tint(shadow));
+            canvas.drawPath(outline, edge);
+        }
         body.setColor(tint(fill));
         canvas.drawPath(outline, body);
     }
 
     /** The rim of a {@link #shape}, lit by {@code level}; drawn after what lies on the body. */
     void shapeRim(Canvas canvas, Path outline, float level) {
+        if (rimWidth <= 0f) return;
         edge.setStrokeWidth(rimWidth);
         edge.setColor(tint(blend(rim, pressedRim, level)));
         canvas.drawPath(outline, edge);

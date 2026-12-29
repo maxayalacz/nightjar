@@ -255,6 +255,65 @@ public final class StreamMenu {
         /** A call on this device paused the sound and the microphone; Keep playing turns them on again when offered. */
         public boolean callPaused, keepPlayingOffered;
 
+        // --- Portal / One UI unified Control Center custom live controls ---
+        /** Target stream resolution shown on the Quick tab Resolution row. */
+        public int targetStreamWidth, targetStreamHeight;
+        /** Opens the reusable resolution picker dialog and reconnects via GameRecovery.reconnectWithResolution. */
+        public Runnable pickResolution;
+        /** Session-only mouse/touch mode cycle tile on Quick tab (MULTI_TOUCH -> TOUCHPAD -> TRACKPAD). */
+        public boolean touchCycleAvailable;
+        public int touchMode;
+        public Runnable cycleTouchMode;
+        /** Toggles local stream audio mute (reused on Quick tab without moving the Audio tab entry). */
+        public Runnable toggleStreamMute;
+        /** Session-only OSC toggle callback (used on Quick tab). */
+        public Runnable toggleOscSessionOnly;
+        /** Opens the OSC layout editor (always visible on touch devices even when OSC is toggled off). */
+        public Runnable editOscLayout;
+        /** Opens Stream Doctor directly from the Quick tab. */
+        public Runnable openStreamDoctor;
+        /** Live PC keyboard opacity sliders (0..100 panel, 10..100 keys) on the Quick tab. */
+        public int pcKeyboardOpacity = 90;
+        public int pcKeyboardKeysOpacity = 92;
+        public java.util.function.IntConsumer pcKeyboardOpacityChange;
+        public java.util.function.IntConsumer pcKeyboardKeysOpacityChange;
+        /** Live OSC tuning controls on the Controller tab. */
+        public boolean oscTuningAvailable;
+        public int oscOpacity = 50;
+        public int oscOutlineThicknessPercent = 100;
+        public boolean oscVibrate;
+        public boolean oscFloatingSticks = true;
+        public boolean oscLiveBlur;
+        public int oscBlurAmountPercent = 100;
+        public int oscBlurResolutionPercent = 25;
+        public String oscBlurFramerate = "60";
+        public java.util.function.IntConsumer oscOpacityChange;
+        public java.util.function.IntConsumer oscOutlineThicknessChange;
+        public java.util.function.Consumer<Boolean> oscVibrateChange;
+        public java.util.function.Consumer<Boolean> oscFloatingSticksChange;
+        public java.util.function.Consumer<Boolean> oscLiveBlurChange;
+        public java.util.function.IntConsumer oscBlurAmountChange;
+        public java.util.function.IntConsumer oscBlurResolutionChange;
+        public java.util.function.Consumer<String> oscBlurFramerateChange;
+        /** Live Trackpad tuning controls on the Controller tab. */
+        public boolean trackpadTuningAvailable;
+        public int trackpadSensitivityX = 100;
+        public int trackpadSensitivityY = 100;
+        public boolean trackpadSwapAxis;
+        public java.util.function.IntConsumer trackpadSensitivityXChange;
+        public java.util.function.IntConsumer trackpadSensitivityYChange;
+        public java.util.function.Consumer<Boolean> trackpadSwapAxisChange;
+        /** Live UI & Glass tuning controls on the Picture / Display tab. */
+        public boolean uiGlassTuningAvailable;
+        public boolean uiPerformanceMode;
+        public String uiBatterySaverMode = "auto";
+        public int cardOutlineThicknessPercent = 100;
+        public boolean disableWarnings;
+        public java.util.function.Consumer<Boolean> uiPerformanceModeChange;
+        public java.util.function.Consumer<String> uiBatterySaverModeChange;
+        public java.util.function.IntConsumer cardOutlineThicknessChange;
+        public java.util.function.Consumer<Boolean> disableWarningsChange;
+
         public Options(NvApp.Role role, ComputerDetails host) {
             this.role = role;
             this.host = host;
@@ -503,6 +562,10 @@ public final class StreamMenu {
 
             @Override public void addShortcut() {
                 shortcutsPage.edit(null);
+            }
+
+            @Override public void refreshAppearance() {
+                dock.refreshSurfaceAppearance();
             }
         });
         shortcutsPage = new StreamMenuShortcutsPage(activity, view, shortcuts, this::back,
@@ -1023,7 +1086,8 @@ public final class StreamMenu {
         StepSlider slider = modulePage.bitrateSlider();
         StepSlider volSlider = modulePage.volumeSlider();
         boolean sliding = (slider != null && (slider.isTouching() || slider.isPressed()))
-                || (volSlider != null && (volSlider.isTouching() || volSlider.isPressed()));
+                || (volSlider != null && (volSlider.isTouching() || volSlider.isPressed()))
+                || modulePage.anyCustomSliderTouching();
         if (StreamMenuCatalog.items(currentOffered).equals(offeredItems)
                 && (more ? modulePage.notesMatch(module, o) : modulePage.primaryNotesMatch(o))) {
             if (!sliding) refreshToggles(currentOffered);
@@ -1031,7 +1095,10 @@ public final class StreamMenu {
             if (!more) return;
             modulePage.showEncoderLoad(o.encoderLoad);
             modulePage.refreshBitrate(o, false);
-            if (ControlCenterModel.QUICK.equals(module)) modulePage.showColours(o);
+            if (ControlCenterModel.QUICK.equals(module)) {
+                modulePage.showColours(o);
+                modulePage.showQuickCustomState(o, sliding);
+            }
             if (ControlCenterModel.CLIPS.equals(module)) modulePage.showDvr(o.dvr);
             if (ControlCenterModel.AUDIO.equals(module)) modulePage.showLocalAudio(o, sliding);
             if (ControlCenterModel.PICTURE.equals(module)) modulePage.showMonitorSwitch(o);

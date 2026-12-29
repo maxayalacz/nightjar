@@ -46,14 +46,17 @@ final class PadPainterControls {
         armFill(canvas, state.press[2], l, cy - arm / 2, l + reachX + r, cy + arm / 2, r);
         armFill(canvas, state.press[3], l + w - reachX - r, cy - arm / 2, l + w, cy + arm / 2, r);
         canvas.drawCircle(cx, cy, arm * .18f, skin.fill(PadSkin70.SOCKET_WELL));
-        canvas.drawCircle(cx, cy, arm * .18f, skin.line(PadSkin70.alpha(skin.rim, .65f), p.density));
-        skin.shapeRim(canvas, path, 0);
-        // A held arm's own stretch of the rim lights with it.
-        float out = skin.rimWidth;
-        armRim(canvas, state.press[0], l - out, t - out, l + w + out, cy - arm / 2);
-        armRim(canvas, state.press[1], l - out, cy + arm / 2, l + w + out, t + h + out);
-        armRim(canvas, state.press[2], l - out, t - out, cx - arm / 2, t + h + out);
-        armRim(canvas, state.press[3], cx + arm / 2, t - out, l + w + out, t + h + out);
+        if (skin.rimWidth > 0f) {
+            canvas.drawCircle(cx, cy, arm * .18f,
+                    skin.line(PadSkin70.alpha(skin.rim, .65f), skin.scaledStroke(p.density)));
+            skin.shapeRim(canvas, path, 0);
+            // A held arm's own stretch of the rim lights with it.
+            float out = skin.rimWidth;
+            armRim(canvas, state.press[0], l - out, t - out, l + w + out, cy - arm / 2);
+            armRim(canvas, state.press[1], l - out, cy + arm / 2, l + w + out, t + h + out);
+            armRim(canvas, state.press[2], l - out, t - out, cx - arm / 2, t + h + out);
+            armRim(canvas, state.press[3], cx + arm / 2, t - out, l + w + out, t + h + out);
+        }
         float chevron = arm * .24f, insetX = reachX * .5f, insetY = reachY * .5f;
         chevron(canvas, cx, t + insetY, 0, -1, chevron);
         chevron(canvas, cx, t + h - insetY, 0, 1, chevron);
@@ -269,7 +272,9 @@ final class PadPainterControls {
             float dot = Math.min(7 * p.density, size * .1f);
             canvas.drawCircle(fx, fy, dot * 1.9f, skin.line(PadSkin70.alpha(skin.pressedRim, .3f), dot * .8f));
             canvas.drawCircle(fx, fy, dot, skin.fill(skin.pressedRim));
-            canvas.drawCircle(fx, fy, dot, skin.line(skin.label, 1.5f * p.density));
+            if (skin.rimWidth > 0f) {
+                canvas.drawCircle(fx, fy, dot, skin.line(skin.label, skin.scaledStroke(1.5f * p.density)));
+            }
         }
     }
 
@@ -301,7 +306,10 @@ final class PadPainterControls {
         float inset = Math.max(4 * p.density, Math.min(radius * .45f, size * .14f));
         p.rect.set(area.left + inset, area.top + inset, area.left + inset + w, area.top + inset + h);
         canvas.drawRoundRect(p.rect, h / 2, h / 2, skin.fill(skin.shadow));
-        canvas.drawRoundRect(p.rect, h / 2, h / 2, skin.line(PadSkin70.alpha(skin.rim, .6f), p.density));
+        if (skin.rimWidth > 0f) {
+            canvas.drawRoundRect(p.rect, h / 2, h / 2,
+                    skin.line(PadSkin70.alpha(skin.rim, .6f), skin.scaledStroke(p.density)));
+        }
         skin.text(canvas, word, p.rect.centerX(), p.rect.centerY(), textSize);
     }
 

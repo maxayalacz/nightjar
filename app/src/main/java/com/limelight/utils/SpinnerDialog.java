@@ -130,6 +130,9 @@ public class SpinnerDialog implements Runnable,OnCancelListener {
             content.setPadding(padding, padding / 2, padding, padding);
             CircularProgressIndicator indicator = new CircularProgressIndicator(activity);
             indicator.setIndeterminate(true);
+            com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(activity);
+            indicator.setIndicatorColor(palette.accent);
+            indicator.setTrackColor(com.limelight.ui.AppThemePalette.withAlphaInt(palette.secondaryText, 0x38));
             indicator.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             content.addView(indicator);
             progress = new NavigationDialogBuilder(activity)

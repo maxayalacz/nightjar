@@ -176,7 +176,7 @@ public class ControlCenterSurfaceTest {
                 assertEquals(1, next.listens);
                 assertNotNull(next.listener);
                 assertEquals("the see-through fill only over a blur",
-                        ContextCompat.getColor(activity, R.color.nj_surface_control_center_fill), surface.glass().fillColor());
+                        AppThemePalette.getCurrent(activity).getDialogSurfaceColor(true), surface.glass().fillColor());
                 assertEquals("the stream's own window gets nothing", views, views(activity.getWindow().getDecorView()));
                 // Never the whole screen: the blur lies under the panel, at its bounds.
                 View window = menu.sheet().getWindow().getDecorView();
@@ -261,8 +261,11 @@ public class ControlCenterSurfaceTest {
 
                     assertEquals(event, ControlCenterModel.BAKED, surface.kind());
                     assertEquals(event, ControlCenterModel.BAKED, surface.glass().kind());
-                    assertEquals(event, ContextCompat.getColor(activity, R.color.nj_surface_control_center_baked_fill),
-                            surface.glass().fillColor());
+                    int bakedFill = surface.glass().fillColor();
+                    int expectedBaked = AppThemePalette.getCurrent(activity).getDialogSurfaceColor(false);
+                    assertEquals(event, expectedBaked & 0x00FFFFFF, bakedFill & 0x00FFFFFF);
+                    assertTrue(event + ": opaque enough to read over any game",
+                            android.graphics.Color.alpha(bakedFill) >= 0xE0);
                     assertFalse(event + ": the window is removed", blur.isShowing());
                     assertNull(event, surface.blurWindow());
                     assertFalse(event + ": no flash, the opaque panel came first", order.isEmpty());

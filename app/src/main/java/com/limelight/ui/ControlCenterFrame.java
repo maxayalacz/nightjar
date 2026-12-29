@@ -48,6 +48,9 @@ final class ControlCenterFrame extends ViewGroup implements NestedScrollingParen
 
         /** The window has another size: the placement may be another now. */
         void onResized(int width, int height);
+
+        /** Bottom system-bar/gesture inset changed while in sheet mode. */
+        default void onBottomInsetChanged(int bottomInset) { }
     }
 
     /** The share of the window's height the sheet takes, whatever its page holds: it does not jump between modules. */
@@ -65,6 +68,7 @@ final class ControlCenterFrame extends ViewGroup implements NestedScrollingParen
     private final RectF holeRect = new RectF();
     private final int[] at = new int[2], mine = new int[2];
     private boolean sheet, compact, primary;
+    private boolean dockOnRight = true;
     private float[] radii = new float[8];
     private View page;
     // The sheet's way down from where it rests, in pixels.
@@ -105,8 +109,46 @@ final class ControlCenterFrame extends ViewGroup implements NestedScrollingParen
     /** What the window keeps for the system bars and a cutout: the panel stays clear of it. */
     void setInsets(int left, int top, int right, int bottom) {
         if (insets.left == left && insets.top == top && insets.right == right && insets.bottom == bottom) return;
+        boolean bottomChanged = insets.bottom != bottom;
         insets.set(left, top, right, bottom);
+        if (bottomChanged) listener.onBottomInsetChanged(bottom);
         requestLayout();
+    }
+
+    int bottomInset() {
+        return insets.bottom;
+    }
+
+    /** Anchors the wide/landscape dock on the Right (true) or Left (false) edge. */
+    void setDockOnRight(boolean right, boolean animate) {
+        if (this.dockOnRight == right) return;
+        this.dockOnRight = right;
+        if (sheet) return;
+        requestLayout();
+        invalidate();
+        if (animate && settleMs > 0) {
+            float density = getResources().getDisplayMetrics().density;
+            float enterOffset = (right ? 1f : -1f) * 44f * density;
+            panel.animate().cancel();
+            panel.setTranslationX(enterOffset);
+            panel.animate()
+                    .translationX(0f)
+                    .setDuration(220L)
+                    .setInterpolator(new android.view.animation.PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f))
+                    .setUpdateListener(a -> {
+                        invalidate();
+                        listener.onPanelMoved();
+                    })
+                    .withEndAction(() -> {
+                        invalidate();
+                        listener.onPanelMoved();
+                    })
+                    .start();
+        }
+    }
+
+    boolean isDockOnRight() {
+        return dockOnRight;
     }
 
     // Above the gesture bar, and never closer to the edge than the design's foot.
@@ -115,7 +157,7 @@ final class ControlCenterFrame extends ViewGroup implements NestedScrollingParen
     }
 
     /**
-     * A sheet at the bottom, or a dock at the end edge, {@code compact} at a handheld's and a TV's width. {@code radii} are the
+     * A sheet at the bottom, or a dock at the left/right edge, {@code compact} at a handheld's and a TV's width. {@code radii} are the
      * panel's corners, {@code page} the part of it that scrolls.
      */
     void place(boolean sheet, boolean compact, float[] radii, View page) {
@@ -126,6 +168,8 @@ final class ControlCenterFrame extends ViewGroup implements NestedScrollingParen
         cancelSettle();
         offset = 0;
         gone = false;
+        panel.animate().cancel();
+        panel.setTranslationX(0);
         panel.setTranslationY(0);
         requestLayout();
         invalidate();
@@ -167,9 +211,9 @@ final class ControlCenterFrame extends ViewGroup implements NestedScrollingParen
         int width = MeasureSpec.getSize(widthSpec), height = MeasureSpec.getSize(heightSpec);
         setMeasuredDimension(width, height);
         if (sheet) {
-            int room = height - insets.top - topGap - sheetFoot();
+            int room = height - insets.top - topGap;
             int tall = Math.max(least, Math.round(height * SHEET_SHARE));
-            panel.measure(exactly(width - insets.left - insets.right - margin * 2), panelHeight(Math.min(room, tall)));
+            panel.measure(exactly(width - insets.left - insets.right), panelHeight(Math.min(room, tall)));
         } else {
             panel.measure(exactly(dockWidth(width)), panelHeight(height - insets.top - insets.bottom - dockEnds * 2));
         }
@@ -180,11 +224,9 @@ final class ControlCenterFrame extends ViewGroup implements NestedScrollingParen
         int width = r - l, height = b - t;
         int wide = panel.getMeasuredWidth(), tall = panel.getMeasuredHeight();
         if (sheet) {
-            int foot = height - sheetFoot();
-            panel.layout(insets.left + margin, foot - tall, insets.left + margin + wide, foot);
+            panel.layout(insets.left, height - tall, insets.left + wide, height);
         } else {
-            boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
-            int left = rtl ? insets.left + dockSide : width - insets.right - dockSide - wide;
+            int left = dockOnRight ? width - insets.right - dockSide - wide : insets.left + dockSide;
             panel.layout(left, insets.top + dockEnds, left + wide, insets.top + dockEnds + tall);
         }
         listener.onPanelMoved();

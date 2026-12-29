@@ -345,10 +345,9 @@ public class ControlCenterTest {
             assertTrue(dock.frame().sheet());
             View frame = dock.frame(), panel = dock.panel();
             assertTrue(frame.getWidth() > 0 && frame.getHeight() > frame.getWidth());
-            int margin = res.getDimensionPixelSize(R.dimen.control_center_margin);
-            assertEquals("floating, the game at both sides", margin, panel.getLeft());
-            assertEquals(frame.getWidth() - margin, panel.getRight());
-            assertEquals("and under it", frame.getHeight() - res.getDimensionPixelSize(R.dimen.control_center_sheet_foot), panel.getBottom());
+            assertEquals("edge-to-edge sheet flush left", 0, panel.getLeft());
+            assertEquals("edge-to-edge sheet flush right", frame.getWidth(), panel.getRight());
+            assertEquals("anchored to bottom edge", frame.getHeight(), panel.getBottom());
             assertTrue("the top of the picture stays in sight", panel.getTop() >= 56 * density);
             assertTrue("as tall whatever its page holds", panel.getHeight() <= Math.round(frame.getHeight() * 0.72f));
 
@@ -710,16 +709,19 @@ public class ControlCenterTest {
         int[] day = colours(R.style.AppTheme), night = colours(R.style.StreamTheme);
         assertArrayEquals("the app's day theme changes nothing over a stream", night, day);
         Context app = RuntimeEnvironment.getApplication();
-        assertEquals("the baked panel", ContextCompat.getColor(app, R.color.nj_surface_control_center_baked_fill), day[0]);
+        AppThemePalette palette = AppThemePalette.getCurrent(app);
+        int expectedBaked = palette.getDialogSurfaceColor(false);
+        assertEquals("the baked panel RGB", expectedBaked & 0x00FFFFFF, day[0] & 0x00FFFFFF);
+        assertTrue("the baked panel alpha floor", android.graphics.Color.alpha(day[0]) >= 0xE0);
         assertTrue("a dark surface", ColorUtils.calculateLuminance(day[1]) < 0.1);
         assertTrue("light ink on it", ColorUtils.calculateLuminance(day[2]) > 0.6);
         assertEquals(ContextCompat.getColor(app, R.color.night_primary), day[3]);
-        assertEquals(ContextCompat.getColor(app, R.color.nj_surface_control_center_label), day[4]);
-        assertEquals(ContextCompat.getColor(app, R.color.nj_surface_control_center_card_fill), day[5]);
-        assertEquals("flat, without a rim", 0, day[6]);
-        assertEquals("a switch that is on", ContextCompat.getColor(app, R.color.nj_surface_control_center_card_fill_on), day[7]);
-        assertEquals(0, day[8]);
-        assertEquals("and says so in its own ink", ContextCompat.getColor(app, R.color.nj_surface_control_center_card_rim_on), day[13]);
+        assertEquals(palette.getPrimaryTextColor(), day[4]);
+        assertEquals(palette.getFrostedCardTint(0x52121826), day[5]);
+        assertEquals("themed card rim", palette.getCardRimColor(), day[6]);
+        assertEquals("a switch that is on", AppThemePalette.withAlphaInt(palette.accent, 0x48), day[7]);
+        assertEquals(palette.highlight, day[8]);
+        assertEquals("and says so in its own ink", palette.highlight, day[13]);
         assertTrue("a row's ink is light", ColorUtils.calculateLuminance(day[12]) > 0.6);
     }
 

@@ -120,6 +120,30 @@ public final class TileGrid extends ViewGroup {
             super(context, null, style);
             dp = context.getResources().getDisplayMetrics().density;
             key = new KeyCap(context);
+            boolean contrast = AppTheme.isHighContrast(context);
+            AppThemePalette palette = AppThemePalette.getCurrent(context);
+            int primaryInk = contrast
+                    ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_label)
+                    : palette.getPrimaryTextColor();
+            int accent = contrast
+                    ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_moon)
+                    : palette.accent;
+            setTextColor(primaryInk);
+            setIconTint(android.content.res.ColorStateList.valueOf(primaryInk));
+            setRippleColor(android.content.res.ColorStateList.valueOf(
+                    AppThemePalette.withAlphaInt(accent, 0x38)));
+            if (style == com.google.android.material.R.attr.materialButtonOutlinedStyle) {
+                int fill = contrast ? 0 : palette.getFrostedCardTint(0x52121826);
+                int rim = contrast
+                        ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_rim)
+                        : palette.getCardRimColor();
+                float strokePx = contrast
+                        ? 2f * dp
+                        : com.limelight.utils.UiHelper.getCardOutlineWidthPx(context, 1.0f);
+                setBackgroundTintList(android.content.res.ColorStateList.valueOf(fill));
+                setStrokeColor(android.content.res.ColorStateList.valueOf(rim));
+                setStrokeWidth(Math.round(strokePx));
+            }
         }
 
         /** The controller button that runs it, {@code "Y"}, or null. */

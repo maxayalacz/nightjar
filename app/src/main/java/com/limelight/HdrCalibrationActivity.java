@@ -194,7 +194,36 @@ public class HdrCalibrationActivity extends AppCompatActivity {
         btnNext.setOnClickListener(v -> goNextOrSave());
 
         applyState(HdrCalibrationStore.pattern(currentStep, volume));
+        applyHudTheme();
         valueSlider.requestFocus();
+    }
+
+    private void applyHudTheme() {
+        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(this);
+        android.graphics.drawable.GradientDrawable hudBg = new android.graphics.drawable.GradientDrawable();
+        hudBg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        hudBg.setCornerRadius(UiHelper.dpToPx(this, 20f));
+        hudBg.setColor(com.limelight.ui.AppThemePalette.withAlphaInt(palette.surface, 0xE6));
+        int strokePx = Math.round(UiHelper.getCardOutlineWidthPx(this, 1f));
+        if (strokePx > 0) hudBg.setStroke(strokePx, palette.getCardRimColor());
+        hudCard.setBackground(hudBg);
+        stepBadge.setTextColor(palette.accent);
+        displayBadge.setTextColor(palette.getSecondaryTextColor());
+        stepTitle.setTextColor(palette.getPrimaryTextColor());
+        stepHint.setTextColor(palette.getSecondaryTextColor());
+        valueReadout.setTextColor(palette.getPrimaryTextColor());
+        pqReadout.setTextColor(palette.getSecondaryTextColor());
+        summaryReadout.setTextColor(palette.getSecondaryTextColor());
+        valueSlider.setProgressTintList(android.content.res.ColorStateList.valueOf(palette.accent));
+        valueSlider.setThumbTintList(android.content.res.ColorStateList.valueOf(palette.highlight));
+        valueSlider.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(
+                com.limelight.ui.AppThemePalette.withAlphaInt(palette.secondaryText, 0x44)));
+        for (Button btn : new Button[] {btnCoarseDown, btnFineDown, btnFineUp, btnCoarseUp, btnBack, btnReset, btnEnterValues, btnClear, btnNext}) {
+            if (btn instanceof com.google.android.material.button.MaterialButton) {
+                com.limelight.ui.OneUiThemeApplier.styleMaterialButton(
+                        (com.google.android.material.button.MaterialButton) btn, palette);
+            }
+        }
     }
 
     private void hideSystemBars() {

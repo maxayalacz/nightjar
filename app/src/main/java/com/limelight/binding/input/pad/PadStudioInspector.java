@@ -1,24 +1,24 @@
 package com.limelight.binding.input.pad;
 
+import android.content.Context;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.Space;
 
 import androidx.appcompat.widget.TooltipCompat;
+import androidx.core.graphics.ColorUtils;
 
 import com.google.android.material.button.MaterialButton;
 import com.limelight.R;
+import com.limelight.ui.AppThemePalette;
 
 /**
- * The Touch Controller Studio's floating micro-toolbar: the bar of {@link PadEditor}'s dock. Beside the grip it holds
- * the layout's tools (Add, which opens the tray of the controls the layout leaves out; Preset; the mirror lock; Undo;
- * More, which opens the tray with every control's size and opacity, the glyphs and where Done saves) and Reset, Cancel
- * and Done. Picking a control closes the trays and shows that control in their place, so the dock is only its bar
- * until there is something to show.
- *
- * <p>Every tool is an icon with its name as description and tooltip, takes a full 48 dp touch and the focus of a
- * controller or keyboard; one that is on is lit ruby like a pressed control, one with nothing to do is faint. On a
- * surface too narrow for one row the tools stand above the actions. {@link PadEditorPanel} places the dock, moves it
- * by the grip and fills the tray.
+ * The Touch Controller Studio's floating pill and expanded toolbar: when collapsed, shows only
+ * grip, Tools expand toggle, Cancel, and Done. When expanded, exposes all Studio tools (Add,
+ * Preset, Mirror lock, Undo, More, Reset, Cancel, Done) plus the companion mode capsule (Test, Redo).
  */
 final class PadStudioInspector {
     /** What the tray under the bar shows while no control is picked: nothing, the Add tiles, the layout's other choices. */
@@ -27,13 +27,14 @@ final class PadStudioInspector {
      * In dp, and not in the tokens: the dock's width with tools and actions on one row and on two, and the room it
      * leaves to each edge of the surface.
      */
-    static final float ROW_WIDTH_DP = 480, STACKED_WIDTH_DP = 400, MARGIN_DP = 16;
+    static final float ROW_WIDTH_DP = 528, STACKED_WIDTH_DP = 400, MARGIN_DP = 16;
 
     private final PadEditor editor;
     private final PadEditorPanel panel;
     private final LinearLayout bar;
-    private final View tools, actions, grip;
-    private final MaterialButton add, mirror, undo, redo, test, more;
+    private final View lead, tools, actions, grip;
+    private final Space actionsSpacer;
+    private final MaterialButton expandToggle, add, preset, mirror, undo, redo, test, more, reset, cancel, done;
     private final int rowWidth, toolsWidth, gripWidth;
     private int tray = NONE;
 
@@ -41,11 +42,18 @@ final class PadStudioInspector {
         this.editor = editor;
         this.panel = panel;
         bar = dock.findViewById(R.id.pad_studio_bar);
+        lead = dock.findViewById(R.id.pad_studio_lead);
         tools = dock.findViewById(R.id.pad_studio_tools);
         actions = dock.findViewById(R.id.pad_editor_actions);
+        actionsSpacer = dock.findViewById(R.id.pad_editor_actions_spacer);
+        expandToggle = dock.findViewById(R.id.pad_editor_expand_toggle);
         add = tool(dock, R.id.pad_studio_add);
+        preset = tool(dock, R.id.pad_editor_preset);
         mirror = tool(dock, R.id.pad_studio_mirror);
         undo = tool(dock, R.id.pad_studio_undo);
+        reset = tool(dock, R.id.pad_editor_reset);
+        cancel = tool(dock, R.id.pad_editor_cancel);
+        done = dock.findViewById(R.id.pad_editor_done);
         redo = modeCapsule.findViewById(R.id.pad_studio_redo);
         String redoLabel = cleanRedoLabel(dock.getContext().getString(R.string.stylus_action_key_ctrl_y));
         redo.setContentDescription(redoLabel);
@@ -53,6 +61,8 @@ final class PadStudioInspector {
         test = modeCapsule.findViewById(R.id.pad_studio_test);
         TooltipCompat.setTooltipText(test, dock.getContext().getString(R.string.controller_live_start));
         more = tool(dock, R.id.pad_studio_more);
+
+        expandToggle.setOnClickListener(v -> panel.setCollapsed(!panel.isCollapsed()));
         add.setOnClickListener(v -> {
             if (editor.isTestMode()) editor.setTestMode(false);
             show(tray == ADD ? NONE : ADD);
@@ -75,27 +85,77 @@ final class PadStudioInspector {
             editor.redo();
         });
         test.setOnClickListener(v -> editor.setTestMode(test.isChecked()));
-        tool(dock, R.id.pad_editor_preset).setOnClickListener(v -> {
+        preset.setOnClickListener(v -> {
             if (editor.isTestMode()) editor.setTestMode(false);
             editor.choosePreset();
         });
-        tool(dock, R.id.pad_editor_reset).setOnClickListener(v -> {
+        reset.setOnClickListener(v -> {
             if (editor.isTestMode()) editor.setTestMode(false);
             editor.resetDraft();
         });
-        tool(dock, R.id.pad_editor_cancel).setOnClickListener(v -> editor.finishEditing(false));
-        View done = dock.findViewById(R.id.pad_editor_done);
+        cancel.setOnClickListener(v -> editor.finishEditing(false));
         done.setOnClickListener(v -> editor.finishEditing(true));
-        // Keep the grip and every icon a full touch. Allow longer translations and larger text
-        // to widen the bar or put the actions on their own row.
+
+        // Measure the expanded bar dimensions (even though tools/reset start GONE when collapsed).
+        int prevTools = tools.getVisibility();
+        int prevReset = reset.getVisibility();
+        CharSequence prevText = expandToggle.getText();
+        tools.setVisibility(View.VISIBLE);
+        reset.setVisibility(View.VISIBLE);
+        expandToggle.setText("");
         int free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
-        tools.measure(free, free);
+        lead.measure(free, free);
         actions.measure(free, free);
         float density = dock.getResources().getDisplayMetrics().density;
         grip = dock.findViewById(R.id.pad_editor_grip);
-        gripWidth = grip.getMeasuredWidth();
-        toolsWidth = dock.getPaddingLeft() + tools.getMeasuredWidth() + dock.getPaddingRight();
+        gripWidth = grip.getMeasuredWidth() > 0 ? grip.getMeasuredWidth() : Math.round(48 * density);
+        View content = dock.findViewById(R.id.pad_studio_dock_content);
+        int hPad = content != null ? content.getPaddingLeft() + content.getPaddingRight()
+                : dock.getPaddingLeft() + dock.getPaddingRight();
+        toolsWidth = hPad + lead.getMeasuredWidth();
         rowWidth = Math.max(Math.round(ROW_WIDTH_DP * density), toolsWidth + actions.getMeasuredWidth());
+        tools.setVisibility(prevTools);
+        reset.setVisibility(prevReset);
+        expandToggle.setText(prevText);
+    }
+
+    /** Applies AppThemePalette colors across all Studio toolbar and capsule buttons (zero static amber/ruby). */
+    void applyTheme(AppThemePalette palette, Context context) {
+        int primaryText = palette.getPrimaryTextColor();
+        int disabledText = ColorUtils.setAlphaComponent(primaryText, 0x61);
+        int checkedBg = ColorUtils.setAlphaComponent(palette.accent, 0x33);
+
+        ColorStateList iconTint = new ColorStateList(
+                new int[][] {
+                        new int[] {-android.R.attr.state_enabled},
+                        new int[] {android.R.attr.state_checked},
+                        new int[] {}
+                },
+                new int[] {disabledText, palette.accent, primaryText});
+        ColorStateList fillTint = new ColorStateList(
+                new int[][] {
+                        new int[] {android.R.attr.state_checked},
+                        new int[] {}
+                },
+                new int[] {checkedBg, Color.TRANSPARENT});
+
+        for (MaterialButton btn : new MaterialButton[] {expandToggle, add, preset, mirror, undo, more, reset, cancel, redo}) {
+            btn.setIconTint(iconTint);
+            btn.setTextColor(iconTint);
+        }
+        for (MaterialButton btn : new MaterialButton[] {add, mirror, more, test}) {
+            btn.setBackgroundTintList(fillTint);
+        }
+        test.setIconTint(iconTint);
+        test.setTextColor(iconTint);
+        expandToggle.setBackgroundTintList(ColorStateList.valueOf(
+                panel.isCollapsed() ? ColorUtils.setAlphaComponent(palette.accent, 0x26) : Color.TRANSPARENT));
+
+        int onAccent = ColorUtils.calculateLuminance(palette.accent) > 0.5 ? 0xFF0B1020 : 0xFFFFFFFF;
+        done.setBackgroundTintList(ColorStateList.valueOf(palette.accent));
+        done.setTextColor(onAccent);
+        done.setIconTint(ColorStateList.valueOf(onAccent));
+        done.setStrokeWidth(0);
     }
 
     /** Strips keyboard-shortcut suffix like {@code " (Ctrl+Y)"} from the localized Redo label. */
@@ -168,15 +228,51 @@ final class PadStudioInspector {
         return Math.min(surfaceWidth, Math.max(toolsWidth, Math.round(Math.min(STACKED_WIDTH_DP * density, most))));
     }
 
-    /** Arranges the bar: tools and actions on one row, or the tools above the actions. */
-    void arrange(boolean row, int width) {
+    /** Arranges the bar for either the compact collapsed pill or the full expanded Studio bar. */
+    void arrange(boolean row, int width, boolean collapsed) {
+        Context ctx = bar.getContext();
+        float d = ctx.getResources().getDisplayMetrics().density;
+        if (collapsed) {
+            tools.setVisibility(View.GONE);
+            reset.setVisibility(View.GONE);
+            actionsSpacer.setVisibility(View.GONE);
+            expandToggle.setText(R.string.pad_edit_tools);
+            expandToggle.setIconResource(R.drawable.ic_expand_more);
+            expandToggle.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_END);
+            expandToggle.setIconPadding(Math.round(4 * d));
+            expandToggle.setPadding(Math.round(10 * d), 0, Math.round(10 * d), 0);
+            CharSequence desc = ctx.getString(R.string.pad_edit_tools);
+            expandToggle.setContentDescription(desc);
+            TooltipCompat.setTooltipText(expandToggle, desc);
+            grip.getLayoutParams().width = gripWidth;
+            bar.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams above = (LinearLayout.LayoutParams) lead.getLayoutParams();
+            above.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+            lead.setLayoutParams(above);
+            LinearLayout.LayoutParams below = (LinearLayout.LayoutParams) actions.getLayoutParams();
+            below.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+            below.weight = 0;
+            actions.setLayoutParams(below);
+            return;
+        }
+        tools.setVisibility(View.VISIBLE);
+        reset.setVisibility(View.VISIBLE);
+        actionsSpacer.setVisibility(View.VISIBLE);
+        expandToggle.setText("");
+        expandToggle.setIconResource(R.drawable.ic_expand_less);
+        expandToggle.setIconGravity(MaterialButton.ICON_GRAVITY_TEXT_START);
+        expandToggle.setIconPadding(0);
+        expandToggle.setPadding(0, 0, 0, 0);
+        CharSequence desc = ctx.getString(R.string.pad_edit_collapse);
+        expandToggle.setContentDescription(desc);
+        TooltipCompat.setTooltipText(expandToggle, desc);
         grip.getLayoutParams().width = Math.min(gripWidth, Math.max(0, width - toolsWidth + gripWidth));
         bar.setOrientation(row ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams above = (LinearLayout.LayoutParams) tools.getLayoutParams();
-        above.width = row ? LinearLayout.LayoutParams.WRAP_CONTENT : LinearLayout.LayoutParams.MATCH_PARENT;
-        tools.setLayoutParams(above);
+        LinearLayout.LayoutParams above = (LinearLayout.LayoutParams) lead.getLayoutParams();
+        above.width = row ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT;
+        lead.setLayoutParams(above);
         LinearLayout.LayoutParams below = (LinearLayout.LayoutParams) actions.getLayoutParams();
-        below.width = row ? 0 : LinearLayout.LayoutParams.MATCH_PARENT;
+        below.width = row ? 0 : ViewGroup.LayoutParams.MATCH_PARENT;
         below.weight = row ? 1 : 0;
         actions.setLayoutParams(below);
     }

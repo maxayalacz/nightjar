@@ -237,6 +237,123 @@ final class ControlCenterPage {
         return ControlCenterCards.problem(context, content, text);
     }
 
+    /** A switch row inside a themed card tile, matching Control Center typography and focus styling. */
+    com.google.android.material.materialswitch.MaterialSwitch addSwitchCard(
+            CharSequence label, boolean checked, java.util.function.Consumer<Boolean> onChanged) {
+        LinearLayout card = ControlCenterCards.sliderTile(context, content, 0);
+        int gap = context.getResources().getDimensionPixelSize(R.dimen.control_center_gap);
+        card.setPadding(gap, 0, gap, 0);
+        card.setMinimumHeight(context.getResources().getDimensionPixelSize(R.dimen.stream_menu_row_height));
+        com.google.android.material.materialswitch.MaterialSwitch row =
+                ActionSheetRows.addSwitchRow(context, card, label, checked);
+        row.setBackground(null);
+        row.setOnCheckedChangeListener((button, isChecked) -> {
+            Haptics.feedback(button, Haptics.Event.TOGGLE);
+            if (onChanged != null) onChanged.accept(isChecked);
+        });
+        return row;
+    }
+
+    /** A themed segmented-choice card (e.g. Off/Auto/On or 30/60/90/120/Max). */
+    LinearLayout addSegmentedCard(
+            CharSequence label, String[] values, String[] labels, String initialValue,
+            java.util.function.Consumer<String> onSelected) {
+        android.content.res.Resources res = context.getResources();
+        int gap = res.getDimensionPixelSize(R.dimen.control_center_gap);
+        float density = res.getDisplayMetrics().density;
+        boolean contrast = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+
+        LinearLayout card = ControlCenterCards.sliderTile(context, content, 0);
+        card.setAddStatesFromChildren(false);
+        card.setPadding(gap * 3 / 2, gap, gap * 3 / 2, gap);
+
+        TextView title = new TextView(context);
+        title.setText(label);
+        title.setTextAppearance(context, R.style.TextAppearance_Nightjar_RowName);
+        title.setTextColor(ActionSheetRows.primaryInk(context));
+        title.setMaxLines(1);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        card.addView(title, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout capsule = new LinearLayout(context);
+        capsule.setOrientation(LinearLayout.HORIZONTAL);
+        int pad = Math.round(3 * density);
+        capsule.setPadding(pad, pad, pad, pad);
+        android.graphics.drawable.GradientDrawable capsuleBg = new android.graphics.drawable.GradientDrawable();
+        capsuleBg.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        capsuleBg.setCornerRadius(res.getDimension(R.dimen.nj_radius_control));
+        capsuleBg.setColor(contrast
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_night)
+                : AppThemePalette.withAlpha(palette.surface, palette.isLight ? 0.55f : 0.42f));
+        capsuleBg.setStroke(Math.max(1, Math.round(density)), contrast
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_rim)
+                : palette.getDividerColor());
+        capsule.setBackground(capsuleBg);
+
+        final MaterialButton[] tabs = new MaterialButton[values.length];
+        final String[] selected = { initialValue != null ? initialValue : values[0] };
+        int selectedInk = contrast
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_label)
+                : palette.getPrimaryTextColor();
+        int restInk = contrast
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_label_secondary)
+                : palette.getSecondaryTextColor();
+        android.content.res.ColorStateList ink = new android.content.res.ColorStateList(
+                new int[][] { new int[] { android.R.attr.state_selected }, new int[] {} },
+                new int[] { selectedInk, restInk });
+
+        Runnable refreshTabs = () -> {
+            for (int i = 0; i < values.length; i++) {
+                tabs[i].setSelected(values[i].equalsIgnoreCase(selected[0]));
+            }
+        };
+
+        int touch = Math.round(34 * density);
+        for (int i = 0; i < values.length; i++) {
+            final String val = values[i];
+            MaterialButton tab = new MaterialButton(context, null, androidx.appcompat.R.attr.borderlessButtonStyle);
+            tab.setText(labels[i]);
+            tab.setAllCaps(false);
+            tab.setTextAppearance(context, R.style.TextAppearance_Nightjar_Caption);
+            tab.setTextColor(ink);
+            tab.setRippleColor(android.content.res.ColorStateList.valueOf(
+                    AppThemePalette.withAlphaInt(palette.accent, 0x38)));
+            tab.setMaxLines(1);
+            tab.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            tab.setGravity(android.view.Gravity.CENTER);
+            tab.setMinHeight(touch);
+            tab.setMinimumHeight(touch);
+            tab.setMinWidth(0);
+            tab.setMinimumWidth(0);
+            tab.setInsetTop(0);
+            tab.setInsetBottom(0);
+            tab.setPadding(Math.round(4 * density), 0, Math.round(4 * density), 0);
+            tab.setStateListAnimator(null);
+            tab.setBackground(new ControlCenterCards.Tint(context, ControlCenterCards.Tint.Kind.MODULE,
+                    res.getDimension(R.dimen.nj_radius_tab_inset)));
+            tab.setOnClickListener(pressed -> {
+                Haptics.feedback(pressed, Haptics.Event.FOCUS_TICK);
+                selected[0] = val;
+                refreshTabs.run();
+                if (onSelected != null) onSelected.accept(val);
+            });
+            tabs[i] = tab;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.setMarginStart(Math.round(2 * density));
+            capsule.addView(tab, lp);
+        }
+        refreshTabs.run();
+
+        LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        capLp.topMargin = Math.round(6 * density);
+        card.addView(capsule, capLp);
+        return card;
+    }
+
     /** A tile over the page that shows only at times, so never the one D-pad focus starts on. */
     TileGrid.Tile addPassingTile(CharSequence label, CharSequence detail) {
         return ControlCenterCards.updateTile(context, content, label, detail, windowHeightDp());

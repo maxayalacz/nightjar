@@ -212,4 +212,11 @@
     <string name="pad_slider_spring">Spring back on release</string>
     <string name="pad_slider_lt">Left trigger</string>
     <string name="pad_slider_rt">Right trigger</string>
+    <string name="pad_edit_tools">Tools</string>
+    <string name="pad_edit_collapse">Collapse</string>
+    <string name="pad_edit_nudge">Nudge</string>
+    <string name="pad_edit_nudge_left">Nudge left</string>
+    <string name="pad_edit_nudge_up">Nudge up</string>
+    <string name="pad_edit_nudge_down">Nudge down</string>
+    <string name="pad_edit_nudge_right">Nudge right</string>
 </resources>

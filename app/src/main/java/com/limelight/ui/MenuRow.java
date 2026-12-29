@@ -97,8 +97,10 @@ public final class MenuRow extends MaterialButton {
     void setChoice(boolean chosen) {
         mark = chosen ? AppCompatResources.getDrawable(getContext(), R.drawable.ic_check).mutate() : null;
         if (mark != null) {
-            mark.setTint(androidx.core.content.ContextCompat.getColor(getContext(),
-                    AppTheme.isHighContrast(getContext()) ? R.color.nj_hc_color_moon : R.color.nj_color_moon_ink));
+            boolean contrast = AppTheme.isHighContrast(getContext());
+            mark.setTint(contrast
+                    ? androidx.core.content.ContextCompat.getColor(getContext(), R.color.nj_hc_color_moon)
+                    : AppThemePalette.getCurrent(getContext()).highlight);
         }
         androidx.core.view.ViewCompat.setStateDescription(this, getContext().getString(chosen
                 ? R.string.stream_choice_selected : R.string.stream_choice_not_selected));

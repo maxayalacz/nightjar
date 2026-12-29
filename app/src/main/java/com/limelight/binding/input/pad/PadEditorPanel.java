@@ -1,8 +1,11 @@
 package com.limelight.binding.input.pad;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Color;
 import android.graphics.RectF;
+import android.graphics.drawable.GradientDrawable;
 import android.transition.ChangeBounds;
 import android.transition.Fade;
 import android.transition.Transition;
@@ -16,10 +19,10 @@ import android.view.ViewGroup;
 import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import androidx.core.content.ContextCompat;
 import androidx.core.graphics.ColorUtils;
 import androidx.core.widget.TextViewCompat;
 
@@ -28,23 +31,32 @@ import com.google.android.material.chip.Chip;
 import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.slider.Slider;
 import com.limelight.R;
+import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.ui.AppThemePalette;
+import com.limelight.ui.FlowingAuroraView;
 import com.limelight.ui.Motion;
+import com.limelight.ui.OneUiThemeApplier;
+import com.limelight.ui.PortalBackgroundHelper;
+import com.limelight.ui.PortalShaderView;
+import com.limelight.utils.UiHelper;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * Manages {@link PadEditor}'s floating dock under its bar ({@link PadStudioInspector}): where it stands on tall and
- * short surfaces, its grip drag and per-orientation saved placement, how it steps back while a control is moved, the
- * tray with the picked control or one of the layout's trays, smooth transitions between them, the grouped Add tiles
- * and control/glyph labels.
+ * Manages {@link PadEditor}'s floating frosted pill and expanded Studio dock: starts collapsed as
+ * a compact frosted pill with drag grip, Tools expand toggle, Cancel, and Done; expands on explicit
+ * tap to expose all Studio tools, mode capsule, selected-control precision nudge/scale rows, Add
+ * tiles, and More options; applies live stream blur via {@link UiHelper#attachPanelBackdropBlur}
+ * inside {@code Game} and {@link OneUiThemeApplier#applyFrostedCard} in menu previews.
  */
 final class PadEditorPanel {
     /** A surface lower than this (a phone held sideways) gets the tray without the hint and its options in one row. */
-    private static final float SHORT_SURFACE_DP = 480;
+    static final float SHORT_SURFACE_DP = 480;
     /** How long the panel takes to come in and to change between the picked control and the layout. */
     private static final long PANEL_MS = 200;
+    private static final float PANEL_RADIUS_DP = 20f;
     private static final Interpolator EASE = new PathInterpolator(.2f, 0, 0, 1);
     /** How much of the dock shows while a finger moves or sizes a control: that control and its guides show through. */
     static final float STEPPED_BACK = .3f;
@@ -55,7 +67,7 @@ final class PadEditorPanel {
     private final float density;
     private final PadStudioInspector inspector;
     private PadCustomInspector customInspector;
-    private final View panel, modeCapsule, tray, sizeRow, opacityRow, controlSection, pointerMode, mouseCard, cameraCard;
+    private final View panel, modeCapsule, tray, sizeRow, nudgeRow, opacityRow, controlSection, pointerMode, mouseCard, cameraCard;
     private final MaterialSwitch thisGame, thisController, autoHideDesktop, dragAimSwitch;
     /** The Touch area row (#172): its slider in percent of the box, and the value at its end. */
     private final View reachRow;
@@ -63,10 +75,13 @@ final class PadEditorPanel {
     private final TextView reachText;
     private boolean settingReach, settingDragAim, settingScope;
     private final LinearLayout layoutSection, options, addSection;
-    private final TextView selection, sizeText, opacityText, hint;
-    private final MaterialButton hide, split, join, hapticsButton;
+    private final TextView selection, sizeText, opacityText, hint, nudgeLabel, opacityLabel, reachLabel;
+    private final MaterialButton hide, split, join, hapticsButton, forgetController, smallerButton, largerButton;
+    private final MaterialButton nudgeLeft, nudgeUp, nudgeDown, nudgeRight;
+    private final ImageView gripIcon;
     private final Chip glyphs;
     private final Slider opacity;
+    private boolean collapsed = true;
     private boolean oneRow = true, shortSurface, settingOpacity, steppedBack;
     /** The controls the Add tiles show, so they are built again only when that changes. */
     private String addShown = "";
@@ -99,12 +114,14 @@ final class PadEditorPanel {
         this.editor = editor;
         this.surface = surface;
         this.density = density;
-        // Its surface is baked into the layout: an opaque fill and a rim, nothing that blurs or shades the stream.
         panel = LayoutInflater.from(context).inflate(R.layout.pad_editor_panel, editor, false);
         modeCapsule = LayoutInflater.from(context).inflate(R.layout.pad_editor_mode_capsule, editor, false);
         inspector = new PadStudioInspector(panel, modeCapsule, editor, this);
         editor.addView(panel, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        FrameLayout.LayoutParams topMarginLp = (FrameLayout.LayoutParams) panel.getLayoutParams();
+        topMarginLp.topMargin = Math.round(12 * density);
+        panel.setLayoutParams(topMarginLp);
         FrameLayout.LayoutParams capsuleParams = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
@@ -112,13 +129,12 @@ final class PadEditorPanel {
         editor.addView(modeCapsule, capsuleParams);
         bar = new PadEditorBar(modeCapsule, editor);
         panel.findViewById(R.id.pad_editor_grip).setOnTouchListener((grip, event) -> dragPanel(event));
+        gripIcon = panel.findViewById(R.id.pad_editor_grip_icon);
         // A panel that grows or shrinks (the picked control's rows), or a surface that turns or folds, keeps a
         // placed panel whole on the surface.
         panel.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (panelPlaced) showPlacedPanel();
-            else if (editor.hasSelection() && (r - l != or - ol || b - t != ob - ot)) {
-                // Picking a control can turn the small bar into a tall inspector. Recheck its
-                // measured size, even with motion disabled and no transition-end callback.
+            else if (!collapsed && editor.hasSelection() && (r - l != or - ol || b - t != ob - ot)) {
                 panel.post(this::keepClear);
             }
         });
@@ -126,14 +142,25 @@ final class PadEditorPanel {
         if (placed != null) placePanel(placed[0], placed[1]);
         tray = panel.findViewById(R.id.pad_editor_scroll);
         sizeRow = panel.findViewById(R.id.pad_studio_size_row);
+        nudgeRow = panel.findViewById(R.id.pad_studio_nudge_row);
+        nudgeLabel = panel.findViewById(R.id.pad_studio_nudge_label);
         opacityRow = panel.findViewById(R.id.pad_studio_opacity_row);
+        opacityLabel = panel.findViewById(R.id.pad_studio_opacity_label);
+        reachLabel = panel.findViewById(R.id.pad_studio_reach_label);
         selection = panel.findViewById(R.id.pad_editor_selection);
         sizeText = panel.findViewById(R.id.pad_editor_size);
+        smallerButton = panel.findViewById(R.id.pad_editor_smaller);
+        largerButton = panel.findViewById(R.id.pad_editor_larger);
+        nudgeLeft = panel.findViewById(R.id.pad_editor_nudge_left);
+        nudgeUp = panel.findViewById(R.id.pad_editor_nudge_up);
+        nudgeDown = panel.findViewById(R.id.pad_editor_nudge_down);
+        nudgeRight = panel.findViewById(R.id.pad_editor_nudge_right);
         controlSection = panel.findViewById(R.id.pad_editor_control);
         layoutSection = panel.findViewById(R.id.pad_editor_layout);
         addSection = panel.findViewById(R.id.pad_editor_add);
         options = panel.findViewById(R.id.pad_editor_options);
         hide = panel.findViewById(R.id.pad_editor_hide);
+        forgetController = panel.findViewById(R.id.pad_editor_forget_controller);
         glyphs = panel.findViewById(R.id.pad_editor_glyphs);
         glyphs.setContentDescription(context.getString(R.string.pad_edit_glyphs));
         glyphs.setOnClickListener(v -> editor.chooseGlyphs());
@@ -159,8 +186,12 @@ final class PadEditorPanel {
         });
         hint = panel.findViewById(R.id.pad_editor_hint);
         opacity = panel.findViewById(R.id.pad_editor_opacity);
-        panel.findViewById(R.id.pad_editor_smaller).setOnClickListener(v -> editor.scaleBy(-PadEditor.SCALE_STEP));
-        panel.findViewById(R.id.pad_editor_larger).setOnClickListener(v -> editor.scaleBy(PadEditor.SCALE_STEP));
+        smallerButton.setOnClickListener(v -> editor.scaleBy(-PadEditor.SCALE_STEP));
+        largerButton.setOnClickListener(v -> editor.scaleBy(PadEditor.SCALE_STEP));
+        nudgeLeft.setOnClickListener(v -> editor.nudgeSelected(-1, 0));
+        nudgeUp.setOnClickListener(v -> editor.nudgeSelected(0, -1));
+        nudgeDown.setOnClickListener(v -> editor.nudgeSelected(0, 1));
+        nudgeRight.setOnClickListener(v -> editor.nudgeSelected(1, 0));
         hide.setOnClickListener(v -> editor.toggleHidden());
         MaterialSwitch gameSwitch = panel.findViewById(R.id.pad_editor_this_game);
         thisGame = gameSwitch;
@@ -177,52 +208,192 @@ final class PadEditorPanel {
         reachRow = panel.findViewById(R.id.pad_studio_reach_row);
         reach = panel.findViewById(R.id.pad_editor_reach);
         reachText = panel.findViewById(R.id.pad_studio_reach_value);
-        // The app's 7.0 slider: a round thumb on the thin track, and a ring around it while a controller or a
-        // keyboard has it, as wide as a finger's touch. Its value stands at the row's end, so none floats over it;
-        // TalkBack reads the same text.
-        com.limelight.ui.AppThemePalette palette = com.limelight.ui.AppThemePalette.getCurrent(context);
-        ColorStateList accentCsl = ColorStateList.valueOf(palette.accent);
-        ColorStateList haloCsl = ColorStateList.valueOf(ColorUtils.setAlphaComponent(palette.accent, 0x55));
         int thumb = context.getResources().getDimensionPixelSize(R.dimen.nj_size_slider_thumb);
         opacity.setThumbRadius(thumb / 2);
         opacity.setHaloRadius(Math.round(PadLayout.MIN_TOUCH_DP / 2 * density));
-        opacity.setThumbTintList(accentCsl);
-        opacity.setTrackActiveTintList(accentCsl);
-        opacity.setHaloTintList(haloCsl);
         opacity.setLabelFormatter(value -> percent(Math.round(value)));
         opacity.addOnChangeListener((slider, value, fromUser) -> {
             opacityText.setText(percent(Math.round(value)));
             if (fromUser && !settingOpacity) editor.setOpacity(Math.round(value));
         });
-        // The Touch area slider looks and reads as the opacity one.
         reach.setThumbRadius(thumb / 2);
         reach.setHaloRadius(Math.round(PadLayout.MIN_TOUCH_DP / 2 * density));
-        reach.setThumbTintList(accentCsl);
-        reach.setTrackActiveTintList(accentCsl);
-        reach.setHaloTintList(haloCsl);
         reach.setLabelFormatter(value -> percent(Math.round(value)));
         reach.addOnChangeListener((slider, value, fromUser) -> {
             reachText.setText(percent(Math.round(value)));
             if (fromUser && !settingReach) editor.setReach(Math.round(value));
         });
-        if (!com.limelight.ui.PortalBackgroundHelper.isRobolectric()) {
-            com.limelight.ui.PortalShaderView psv = com.limelight.ui.PortalBackgroundHelper.getShaderView(
-                    com.limelight.ui.PortalBackgroundHelper.activityOf(context));
-            com.limelight.ui.OneUiThemeApplier.applyFrostedCard(
-                    panel, psv, com.limelight.ui.FlowingAuroraView.CornerMode.ALL, 20f);
-            int[][] swStates = new int[][] {new int[] {android.R.attr.state_checked}, new int[] {}};
-            ColorStateList thumbCsl = new ColorStateList(swStates, new int[] {
-                    palette.getPrimaryTextColor(), palette.getSecondaryTextColor()});
-            ColorStateList trackCsl = new ColorStateList(swStates, new int[] {
-                    palette.accent, com.limelight.ui.AppThemePalette.withAlphaInt(palette.surfaceVariant, 0x88)});
-            for (MaterialSwitch sw : new MaterialSwitch[] {gameSwitch, autoHideDesktop}) {
-                sw.setThumbTintList(thumbCsl);
-                sw.setTrackTintList(trackCsl);
+        refreshTheme();
+    }
+
+    boolean isCollapsed() {
+        return collapsed;
+    }
+
+    /** Explicitly expands or collapses the floating pill window; stays in that state until tapped again. */
+    void setCollapsed(boolean nextCollapsed) {
+        if (this.collapsed == nextCollapsed) return;
+        this.collapsed = nextCollapsed;
+        if (nextCollapsed) {
+            if (editor.isTestMode()) editor.setTestMode(false);
+            inspector.picked();
+        }
+        transition();
+        applyPanelWidth();
+        update();
+        refreshTheme();
+        if (!nextCollapsed) {
+            editor.post(this::keepClear);
+        }
+    }
+
+    private void applyPanelWidth() {
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) panel.getLayoutParams();
+        int desired = collapsed
+                ? ViewGroup.LayoutParams.WRAP_CONTENT
+                : inspector.width(editor.getWidth() > 0 ? editor.getWidth() : Math.round(PadStudioInspector.ROW_WIDTH_DP * density), density);
+        if (params.width != desired) {
+            params.width = desired;
+            panel.setLayoutParams(params);
+        }
+    }
+
+    void refreshTheme() {
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int primaryText = palette.getPrimaryTextColor();
+        int secondaryText = palette.getSecondaryTextColor();
+        ColorStateList accentCsl = ColorStateList.valueOf(palette.accent);
+        ColorStateList haloCsl = ColorStateList.valueOf(ColorUtils.setAlphaComponent(palette.accent, 0x55));
+        ColorStateList dividerCsl = ColorStateList.valueOf(palette.getDividerColor());
+        ColorStateList primaryCsl = ColorStateList.valueOf(primaryText);
+
+        applyFrostedSurface(panel, PANEL_RADIUS_DP);
+        applyFrostedSurface(modeCapsule, PANEL_RADIUS_DP);
+
+        inspector.applyTheme(palette, context);
+        bar.applyTheme(palette);
+
+        if (gripIcon != null) {
+            gripIcon.setColorFilter(secondaryText);
+        }
+        selection.setTextColor(primaryText);
+        sizeText.setTextColor(primaryText);
+        opacityText.setTextColor(primaryText);
+        reachText.setTextColor(primaryText);
+        nudgeLabel.setTextColor(secondaryText);
+        opacityLabel.setTextColor(secondaryText);
+        reachLabel.setTextColor(secondaryText);
+        hint.setTextColor(secondaryText);
+
+        for (MaterialButton btn : new MaterialButton[] {smallerButton, largerButton, nudgeLeft, nudgeUp, nudgeDown, nudgeRight}) {
+            btn.setIconTint(primaryCsl);
+            btn.setBackgroundTintList(ColorStateList.valueOf(Color.TRANSPARENT));
+        }
+        int tonalFill = palette.getFrostedCardTint(0x40121826);
+        int tonalRim = palette.getCardRimColor();
+        int strokePx = PadCustomInspector.outlinePx(context, density, 1f);
+        for (MaterialButton btn : new MaterialButton[] {split, join, hide, hapticsButton, forgetController}) {
+            btn.setBackgroundTintList(ColorStateList.valueOf(tonalFill));
+            btn.setStrokeColor(ColorStateList.valueOf(tonalRim));
+            btn.setStrokeWidth(strokePx);
+            btn.setTextColor(primaryText);
+            btn.setIconTint(primaryCsl);
+        }
+        glyphs.setChipBackgroundColor(ColorStateList.valueOf(tonalFill));
+        glyphs.setChipStrokeColor(ColorStateList.valueOf(tonalRim));
+        glyphs.setChipStrokeWidth(strokePx);
+        glyphs.setTextColor(primaryText);
+        glyphs.setChipIconTint(primaryCsl);
+
+        for (Slider s : new Slider[] {opacity, reach}) {
+            s.setThumbTintList(accentCsl);
+            s.setTrackActiveTintList(accentCsl);
+            s.setTrackInactiveTintList(dividerCsl);
+            s.setHaloTintList(haloCsl);
+        }
+
+        int[][] swStates = new int[][] {new int[] {android.R.attr.state_checked}, new int[] {}};
+        ColorStateList thumbCsl = new ColorStateList(swStates, new int[] {
+                palette.getPrimaryTextColor(), palette.getSecondaryTextColor()});
+        ColorStateList trackCsl = new ColorStateList(swStates, new int[] {
+                palette.accent, AppThemePalette.withAlphaInt(palette.surfaceVariant, 0x88)});
+        for (MaterialSwitch sw : new MaterialSwitch[] {thisGame, autoHideDesktop, thisController, dragAimSwitch}) {
+            sw.setTextColor(primaryText);
+            sw.setThumbTintList(thumbCsl);
+            sw.setTrackTintList(trackCsl);
+        }
+
+        // Theme inner mode cards (Mouse / Camera) dynamically with frosted/translucent AppThemePalette drawables.
+        int cardContentSelected = palette.isLight ? palette.accent : palette.accentLight;
+        ColorStateList cardContentCsl = new ColorStateList(
+                new int[][] {new int[] {android.R.attr.state_selected}, new int[] {}},
+                new int[] {cardContentSelected, primaryText});
+        mouseCard.setBackground(PadCustomInspector.cardBackground(context, density));
+        cameraCard.setBackground(PadCustomInspector.cardBackground(context, density));
+        ((ImageView) panel.findViewById(R.id.pad_editor_mode_mouse_icon)).setImageTintList(cardContentCsl);
+        ((ImageView) panel.findViewById(R.id.pad_editor_mode_camera_icon)).setImageTintList(cardContentCsl);
+        ((TextView) panel.findViewById(R.id.pad_editor_mode_mouse_title)).setTextColor(cardContentCsl);
+        ((TextView) panel.findViewById(R.id.pad_editor_mode_camera_title)).setTextColor(cardContentCsl);
+        ((TextView) panel.findViewById(R.id.pad_editor_mode_mouse_summary)).setTextColor(secondaryText);
+        ((TextView) panel.findViewById(R.id.pad_editor_mode_camera_summary)).setTextColor(secondaryText);
+
+        for (PadEditor.Tile tile : tiles) {
+            tile.refreshTheme();
+        }
+        if (customInspector != null) {
+            customInspector.refreshTheme();
+        }
+        addShown = "";
+        updateAdd();
+    }
+
+    /**
+     * Applies frosted live blur backed by {@link OneUiThemeApplier#applyFrostedCard} in menu previews
+     * (where {@link PortalShaderView} exists) or by {@link UiHelper#attachPanelBackdropBlur} over
+     * a live stream in {@code Game}. Fully guarded for Robolectric compatibility.
+     */
+    private void applyFrostedSurface(View target, float radiusDp) {
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        float radiusPx = radiusDp * density;
+        int fill = palette.getFrostedCardTint(0x52121826);
+        int rim = palette.getCardRimColor();
+        int strokePx = PadCustomInspector.outlinePx(context, density, 1f);
+
+        GradientDrawable base = new GradientDrawable();
+        base.setShape(GradientDrawable.RECTANGLE);
+        base.setCornerRadius(radiusPx);
+        base.setColor(fill);
+        if (strokePx > 0) {
+            base.setStroke(strokePx, rim);
+        }
+        if (PortalBackgroundHelper.isRobolectric()) {
+            target.setBackground(base);
+            return;
+        }
+        Activity activity = PortalBackgroundHelper.activityOf(context);
+        PortalShaderView psv = PortalBackgroundHelper.getShaderView(activity);
+        if (psv != null) {
+            OneUiThemeApplier.applyFrostedCard(
+                    target, psv, FlowingAuroraView.CornerMode.ALL, radiusDp);
+        } else {
+            target.setBackground(base);
+            if (activity != null && target.isAttachedToWindow()) {
+                UiHelper.attachPanelBackdropBlur(activity, target, radiusPx);
             }
-            if (thisController != null) {
-                thisController.setThumbTintList(thumbCsl);
-                thisController.setTrackTintList(trackCsl);
-            }
+        }
+    }
+
+    /** Attaches live stream backdrop blur once {@link PadEditor} is attached to its window. */
+    void attachStreamBlurIfNeeded() {
+        if (PortalBackgroundHelper.isRobolectric()) return;
+        Activity activity = PortalBackgroundHelper.activityOf(context);
+        if (activity == null || PortalBackgroundHelper.getShaderView(activity) != null) return;
+        float radiusPx = PANEL_RADIUS_DP * density;
+        if (panel.isAttachedToWindow()) {
+            UiHelper.attachPanelBackdropBlur(activity, panel, radiusPx);
+        }
+        if (modeCapsule.isAttachedToWindow()) {
+            UiHelper.attachPanelBackdropBlur(activity, modeCapsule, radiusPx);
         }
     }
 
@@ -236,15 +407,16 @@ final class PadEditorPanel {
 
     void animateEntrance() {
         if (!PadEditor.transitions || Motion.reduced(context)) return;
-        // The dimmed surface and the panel come in quickly rather than at once.
         surface.setAlpha(0);
         surface.animate().alpha(1).setDuration(PANEL_MS).setInterpolator(EASE).start();
         panel.setAlpha(0);
         panel.setScaleX(.96f);
         panel.setScaleY(.96f);
         panel.animate().alpha(1).scaleX(1).scaleY(1).setDuration(PANEL_MS).setInterpolator(EASE).start();
-        modeCapsule.setAlpha(0);
-        modeCapsule.animate().alpha(1).setDuration(PANEL_MS).setInterpolator(EASE).start();
+        if (!collapsed) {
+            modeCapsule.setAlpha(0);
+            modeCapsule.animate().alpha(1).setDuration(PANEL_MS).setInterpolator(EASE).start();
+        }
     }
 
     /**
@@ -273,25 +445,21 @@ final class PadEditorPanel {
     }
 
     void onEditorSizeChanged(int w, int h, int oldw, int oldh) {
-        // As wide as its bar on one row where the surface has the room, else with the tools above the actions and
-        // never wider than a phone in portrait leaves room for. A short surface (a phone in landscape) gets a lower
-        // tray without the hint, so it covers fewer controls.
         boolean shortSurface = h < SHORT_SURFACE_DP * density, oneRow = inspector.oneRow(w, density);
-        int width = inspector.width(w, density);
+        int width = collapsed ? ViewGroup.LayoutParams.WRAP_CONTENT : inspector.width(w, density);
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) panel.getLayoutParams();
         if (params.width != width || oneRow != this.oneRow || shortSurface != this.shortSurface) {
             params.width = width;
             editor.post(() -> {
                 this.oneRow = oneRow;
                 this.shortSurface = shortSurface;
-                inspector.arrange(oneRow, width);
+                inspector.arrange(oneRow, width, collapsed);
                 update();
                 panel.setLayoutParams(params);
                 keepClear();
             });
         }
         if (oldw != 0 && oldh != 0 && (w > h) != (oldw > oldh)) {
-            // Turned while editing: the panel goes where it was left in this orientation, or back to the middle.
             editor.post(() -> {
                 int[] placed = editor.panelPosition();
                 if (placed != null) {
@@ -304,8 +472,6 @@ final class PadEditorPanel {
             editor.post(this::showPlacedPanel);
         }
         editor.post(bar::restore);
-        // Keep the bottom mode capsule in the open center bay: flush bottom-center in landscape,
-        // lifted above the lower stick/D-pad row in portrait so it never covers controls.
         int desiredBottomMargin = h > w ? Math.round(h * 0.21f) : Math.round(10 * density);
         FrameLayout.LayoutParams capParams = (FrameLayout.LayoutParams) modeCapsule.getLayoutParams();
         if (capParams != null && capParams.bottomMargin != desiredBottomMargin) {
@@ -326,18 +492,12 @@ final class PadEditorPanel {
         thisController.setOnCheckedChangeListener((button, checked) -> {
             if (!settingScope) editor.setForController(checked);
         });
-        // The layout showing is that controller's own: it can go without touching the other layouts.
         if (!on) return;
-        MaterialButton forget = panel.findViewById(R.id.pad_editor_forget_controller);
-        forget.setText(forget.getContext().getString(R.string.pad_edit_forget_controller, name));
-        forget.setVisibility(View.VISIBLE);
-        forget.setOnClickListener(v -> editor.forgetControllerLayout());
+        forgetController.setText(forgetController.getContext().getString(R.string.pad_edit_forget_controller, name));
+        forgetController.setVisibility(View.VISIBLE);
+        forgetController.setOnClickListener(v -> editor.forgetControllerLayout());
     }
 
-    /**
-     * Where the glyph chip and the game switch go in the More tray, so it stays low on a short surface: in one row
-     * there, the switch taking what the chip leaves; on a tall surface the chip above the switch.
-     */
     private void arrangeLayout() {
         options.setOrientation(shortSurface ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         options.setGravity(shortSurface ? Gravity.CENTER_VERTICAL : Gravity.NO_GRAVITY);
@@ -348,11 +508,9 @@ final class PadEditorPanel {
         thisGame.setLayoutParams(game);
     }
 
-    /** The grip: dragging it moves the panel anywhere on the surface; letting go remembers where, per orientation. */
     private boolean dragPanel(MotionEvent event) {
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                // Raw coordinates: the grip moves with the panel, so its own would chase the finger.
                 gripRawX = event.getRawX();
                 gripRawY = event.getRawY();
                 gripFromX = panel.getX();
@@ -370,11 +528,9 @@ final class PadEditorPanel {
         }
     }
 
-    /** Puts the panel's top-left corner at ({@code x}, {@code y}), kept whole on the surface, and leaves it there. */
     private void placePanel(float x, float y) {
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) panel.getLayoutParams();
         if (!panelPlaced || params.gravity != (Gravity.TOP | Gravity.START)) {
-            // The layout puts it in the top-left corner; its translation carries the place, so a drag lays out nothing.
             params.gravity = Gravity.TOP | Gravity.START;
             params.leftMargin = params.topMargin = params.rightMargin = params.bottomMargin = 0;
             panel.setLayoutParams(params);
@@ -385,7 +541,6 @@ final class PadEditorPanel {
         showPlacedPanel();
     }
 
-    /** Shows a placed panel where it was put, moved only as far as it takes to keep it whole on the surface. */
     private void showPlacedPanel() {
         if (!panelPlaced) return;
         float x = Math.max(0, Math.min(maxPanelX(), panelX)), y = Math.max(0, Math.min(maxPanelY(), panelY));
@@ -393,14 +548,14 @@ final class PadEditorPanel {
         panel.setTranslationY(y - panel.getTop());
     }
 
-    /** Back to the panel's own place in the middle, moving out of the picked control's way by itself. */
     private void unplacePanel() {
         panelPlaced = false;
         panel.setTranslationX(0);
         panel.setTranslationY(0);
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) panel.getLayoutParams();
-        params.gravity = Gravity.CENTER;
-        params.leftMargin = params.topMargin = params.rightMargin = params.bottomMargin = 0;
+        params.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        params.leftMargin = params.rightMargin = params.bottomMargin = 0;
+        params.topMargin = Math.round(12 * density);
         panel.setLayoutParams(params);
         keepClear();
     }
@@ -413,10 +568,6 @@ final class PadEditorPanel {
         return editor.getHeight() > 0 && panel.getHeight() > 0 ? Math.max(0, editor.getHeight() - panel.getHeight()) : Float.MAX_VALUE;
     }
 
-    /**
-     * Animates the panel's next change: what goes fades out, what comes fades in and the rest, the panel too, moves to
-     * its new place; once played, the panel moves out of the picked control's way.
-     */
     void transition() {
         if (!PadEditor.transitions || !editor.isLaidOut() || Motion.reduced(context)) return;
         TransitionSet set = new TransitionSet().setOrdering(TransitionSet.ORDERING_TOGETHER)
@@ -428,23 +579,19 @@ final class PadEditorPanel {
         TransitionManager.beginDelayedTransition(editor, set);
     }
 
-    /** Moves the panel to the other half when the picked control sits under it, until the player places it. */
     void keepClear() {
         PadLayout.Control selected = editor.selected();
-        if (!editor.hasSelection() || panel.getWidth() == 0 || panelPlaced || steppedBack) return;
+        if (collapsed || !editor.hasSelection() || panel.getWidth() == 0 || panelPlaced || steppedBack) return;
         float[] box = selected != null
                 ? editor.draft().bounds(selected, editor.getWidth(), editor.getHeight(), density, new float[4])
                 : PadCustomInspector.selectedBox(editor, editor.getWidth(), editor.getHeight(), density, new float[4]);
         if (box == null) return;
         RectF control = new RectF(box[0], box[1], box[0] + box[2], box[1] + box[3]);
-        // Include the corner handles in the clearance, not just the visible control.
-        float gap = (PadEditorSurface.OUTLINE_DP + 3) * density;
+        float gap = (PadEditorSurface.OUTLINE_DP + 10) * density;
         control.inset(-gap, -gap);
         RectF under = new RectF(panel.getLeft(), panel.getTop(), panel.getRight(), panel.getBottom());
         if (!RectF.intersects(control, under)) return;
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) panel.getLayoutParams();
-        // On a landscape phone even a top-aligned tray can cover the bottom controls. Pick
-        // the roomier axis, comparing how much of the control would still be under the dock.
         float horizontal = Math.max(control.left, editor.getWidth() - control.right) - panel.getWidth();
         float vertical = Math.max(control.top, editor.getHeight() - control.bottom) - panel.getHeight();
         boolean side = horizontal / control.width() > vertical / control.height();
@@ -470,6 +617,12 @@ final class PadEditorPanel {
         PadTouchZone selectedZone = editor.selectedZone();
         PadCustomButton selectedButton = editor.selectedButton();
         PadLayout.Spec spec = editor.reference();
+        int expandedWidth = inspector.width(
+                editor.getWidth() > 0 ? editor.getWidth() : Math.round(PadStudioInspector.ROW_WIDTH_DP * density),
+                density);
+        inspector.arrange(oneRow, expandedWidth, collapsed);
+        modeCapsule.setVisibility(collapsed ? View.GONE : View.VISIBLE);
+
         String name;
         if (selectedZone != null) {
             name = PadCustomInspector.kindName(context, selectedZone.kind);
@@ -497,26 +650,25 @@ final class PadEditorPanel {
         reach.setValue(Math.max(100, Math.min(300, Math.round(spec.reach * 4) * 25)));
         settingReach = false;
         reachText.setText(percent(Math.round(reach.getValue())));
-        // The tray shows the picked control, or with none one of the layout's trays: the Add tiles, or every
-        // control's size and opacity with the glyphs and the game. With neither (or during Live Test Mode)
-        // the dock is its bar alone.
+
         boolean testing = editor.isTestMode();
-        boolean picked = !testing && (selected != null || selectedZone != null || selectedButton != null);
-        if (picked || testing) inspector.picked();
+        boolean picked = !collapsed && !testing && (selected != null || selectedZone != null || selectedButton != null);
+        if (picked || testing || collapsed) inspector.picked();
         inspector.update(updateAdd());
-        boolean adding = !testing && !picked && inspector.tray() == PadStudioInspector.ADD;
-        boolean more = !testing && !picked && inspector.tray() == PadStudioInspector.MORE;
+        boolean adding = !collapsed && !testing && !picked && inspector.tray() == PadStudioInspector.ADD;
+        boolean more = !collapsed && !testing && !picked && inspector.tray() == PadStudioInspector.MORE;
         tray.setVisibility(picked || adding || more ? View.VISIBLE : View.GONE);
         sizeRow.setVisibility(picked || more ? View.VISIBLE : View.GONE);
-        opacityRow.setVisibility(selected != null || more ? View.VISIBLE : View.GONE);
-        reachRow.setVisibility(selected != null || more ? View.VISIBLE : View.GONE);
-        controlSection.setVisibility(selected != null ? View.VISIBLE : View.GONE);
+        nudgeRow.setVisibility(picked ? View.VISIBLE : View.GONE);
+        opacityRow.setVisibility((picked && selected != null) || more ? View.VISIBLE : View.GONE);
+        reachRow.setVisibility((picked && selected != null) || more ? View.VISIBLE : View.GONE);
+        controlSection.setVisibility(picked && selected != null ? View.VISIBLE : View.GONE);
         if (customInspector == null) {
             customInspector = new PadCustomInspector(context, editor,
                     panel.findViewById(R.id.pad_editor_zone_section),
                     panel.findViewById(R.id.pad_editor_kbm_section), density);
         }
-        customInspector.update(selectedZone, selectedButton);
+        customInspector.update(!testing ? selectedZone : null, !testing ? selectedButton : null);
         layoutSection.setVisibility(adding || more ? View.VISIBLE : View.GONE);
         addSection.setVisibility(adding ? View.VISIBLE : View.GONE);
         options.setVisibility(more ? View.VISIBLE : View.GONE);
@@ -542,15 +694,11 @@ final class PadEditorPanel {
         boolean camera = draft.pointerMode() == PadLayout.PointerMode.CAMERA;
         mouseCard.setSelected(!camera);
         cameraCard.setSelected(camera);
-        // The pointer touchpad's line says what Camera does, so the mode is found; the More tray says how to edit
-        // where the surface is tall enough for the line.
         hint.setText(pointerPad ? R.string.pad_edit_hint_camera : R.string.pad_edit_hint);
-        hint.setVisibility(pointerPad || (more && !shortSurface) ? View.VISIBLE : View.GONE);
-        // Split for a shown face cluster or D-pad; Join for one of the members that stand in for it.
+        hint.setVisibility((picked && pointerPad) || (more && !shortSurface) ? View.VISIBLE : View.GONE);
         split.setVisibility(selected != null && PadLayout.members(selected).length > 0 && !spec.hidden ? View.VISIBLE : View.GONE);
         join.setVisibility(selected != null && selected.cluster() != null ? View.VISIBLE : View.GONE);
         glyphs.setText(glyphName(context, draft.glyph()));
-        // Use for game moves the scope too: the switches show where Done will keep the layout.
         settingScope = true;
         thisGame.setChecked(editor.perGame());
         thisController.setChecked(editor.forController());
@@ -558,10 +706,6 @@ final class PadEditorPanel {
         arrangeLayout();
     }
 
-    /**
-     * Builds the Add tiles again when the controls the layout leaves out changed, and redraws them otherwise. Says
-     * whether there is any control to add.
-     */
     private boolean updateAdd() {
         PadLayout draft = editor.draft();
         StringBuilder shown = new StringBuilder();
@@ -581,17 +725,17 @@ final class PadEditorPanel {
         addSection.removeAllViews();
         tiles.clear();
         if (!hasAny) return false;
-        // Each group its name over its tiles; the groups side by side as far as the dock is wide.
         int gap = Math.round(PadEditor.TILE_GAP_DP * density);
         TileFlow groups = new TileFlow(context, Math.round(PadEditor.GROUP_GAP_DP * density), gap);
         addSection.addView(groups, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
+        int secondaryText = AppThemePalette.getCurrent(context).getSecondaryTextColor();
         for (int group : new int[] {PadEditor.GAMEPAD, PadEditor.KEYBOARD_MOUSE, PadEditor.EXTRAS}) {
             TileFlow flow = null;
             for (PadLayout.Control control : out) {
                 if (PadEditor.addGroup(control) != group) continue;
                 if (flow == null) {
-                    flow = ensureAddGroup(groups, group, gap);
+                    flow = ensureAddGroup(groups, group, gap, secondaryText);
                 }
                 PadEditor.Tile tile = editor.newTile(control);
                 tiles.add(tile);
@@ -599,11 +743,11 @@ final class PadEditorPanel {
             }
             if (group == PadEditor.KEYBOARD_MOUSE) {
                 if (draft.touchZones().size() < PadTouchZone.MAX_ZONES) {
-                    if (flow == null) flow = ensureAddGroup(groups, group, gap);
+                    if (flow == null) flow = ensureAddGroup(groups, group, gap, secondaryText);
                     flow.addView(PadCustomInspector.makeAddTile(context, editor, density, true));
                 }
                 if (draft.customButtons().size() < PadCustomButton.MAX_CUSTOM_BUTTONS) {
-                    if (flow == null) flow = ensureAddGroup(groups, group, gap);
+                    if (flow == null) flow = ensureAddGroup(groups, group, gap, secondaryText);
                     flow.addView(PadCustomInspector.makeAddTile(context, editor, density, false));
                 }
             }
@@ -611,11 +755,10 @@ final class PadEditorPanel {
         return true;
     }
 
-    private TileFlow ensureAddGroup(TileFlow groups, int group, int gap) {
+    private TileFlow ensureAddGroup(TileFlow groups, int group, int gap, int color) {
         LinearLayout block = new LinearLayout(context);
         block.setOrientation(LinearLayout.VERTICAL);
-        block.addView(heading(groupName(group), R.style.TextAppearance_Nightjar_Caption,
-                R.color.nj_color_label_secondary));
+        block.addView(heading(groupName(group), R.style.TextAppearance_Nightjar_Caption, color));
         TileFlow flow = new TileFlow(context, gap, gap);
         block.addView(flow);
         groups.addView(block);
@@ -625,7 +768,7 @@ final class PadEditorPanel {
     private TextView heading(int text, int appearance, int color) {
         TextView view = new TextView(context);
         TextViewCompat.setTextAppearance(view, appearance);
-        view.setTextColor(ContextCompat.getColor(context, color));
+        view.setTextColor(color);
         view.setText(text);
         view.setPadding(0, Math.round(6 * density), 0, Math.round(4 * density));
         return view;
@@ -654,7 +797,6 @@ final class PadEditorPanel {
         }
     }
 
-    /** The control's name for people: its label, or what it is when it has none; a face button's in its glyph set. */
     static String name(Context context, PadLayout.Control control, PadLayout.Glyph glyph) {
         if (control.shape == PadLayout.Shape.FACE_BUTTON) {
             return context.getString(R.string.pad_face_button, PadGlyphs.face(glyph, control.memberIndex()));
@@ -689,7 +831,6 @@ final class PadEditorPanel {
     public static final class TileFlow extends ViewGroup {
         private final int across, down;
 
-        /** Selected control actions. Long labels can move to the next row without squeezing their neighbours. */
         public TileFlow(Context context, android.util.AttributeSet attrs) {
             super(context, attrs);
             across = getResources().getDimensionPixelSize(R.dimen.space_xs);

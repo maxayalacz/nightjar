@@ -51,13 +51,14 @@ public final class PcKeyboardOverlay extends android.widget.FrameLayout {
         this.sizePercent = sizePercent;
         float density = context.getResources().getDisplayMetrics().density;
         float corner = 18 * density;
-        background = GlassPanelDrawable.hud(context, new float[] {corner, corner, corner, corner, 0, 0, 0, 0});
+        float[] radii = new float[] {corner, corner, corner, corner, 0, 0, 0, 0};
+        background = GlassPanelDrawable.hud(context, radii);
         background.setFillOpacity(Math.max(0f, Math.min(1f, opacityPercent / 100f)));
         setBackground(background);
         if (!PortalBackgroundHelper.isRobolectric()) {
             android.app.Activity hostActivity = PortalBackgroundHelper.activityOf(context);
             if (hostActivity != null) {
-                com.limelight.utils.UiHelper.attachPanelBackdropBlur(hostActivity, this, corner);
+                com.limelight.utils.UiHelper.attachPanelBackdropBlur(hostActivity, this, radii);
             }
         }
         // Keys must not take focus from the stream or draw the system focus ring around the panel.
@@ -169,7 +170,7 @@ public final class PcKeyboardOverlay extends android.widget.FrameLayout {
     private ImageButton headerButton(int icon, int name, Runnable click) {
         ImageButton button = new ImageButton(getContext());
         button.setImageResource(icon);
-        button.setColorFilter(androidx.core.content.ContextCompat.getColor(getContext(), R.color.nj_color_label));
+        button.setColorFilter(AppThemePalette.getCurrent(getContext()).getPrimaryTextColor());
         button.setBackground(null);
         button.setContentDescription(getContext().getString(name));
         button.setFocusable(false);
@@ -193,13 +194,21 @@ public final class PcKeyboardOverlay extends android.widget.FrameLayout {
         TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(view, smallest,
                 Math.max(smallest + 1, Math.round(view.getTextSize())), 1, TypedValue.COMPLEX_UNIT_PX);
         Context glass = StreamGlass.themed(getContext());
+        AppThemePalette palette = AppThemePalette.getCurrent(getContext());
         int[] checked = {android.R.attr.state_checked};
         StateListDrawable look = new StateListDrawable();
-        look.addState(checked, fill(glass, R.attr.glassSelectedFill, AppThemePalette.withAlphaInt(AppThemePalette.getCurrent(getContext()).accent, 0x47), density));
-        look.addState(new int[0], fill(glass, R.attr.glassControlFill, 0x1FFFFFFF, density));
+        GradientDrawable checkedShape = new GradientDrawable();
+        checkedShape.setColor(AppThemePalette.withAlphaInt(palette.accent, 0x47));
+        checkedShape.setCornerRadius(glass.getResources().getDimension(R.dimen.nj_radius_control));
+        int inset = Math.round(4 * density);
+        look.addState(checked, new InsetDrawable(checkedShape, 0, inset, 0, inset));
+        GradientDrawable uncheckedShape = new GradientDrawable();
+        uncheckedShape.setColor(palette.getFrostedCardTint(0x2E121826));
+        uncheckedShape.setCornerRadius(glass.getResources().getDimension(R.dimen.nj_radius_control));
+        look.addState(new int[0], new InsetDrawable(uncheckedShape, 0, inset, 0, inset));
         view.setBackground(look);
         view.setTextColor(new ColorStateList(new int[][] {checked, new int[0]},
-                new int[] {MaterialColors.getColor(glass, R.attr.glassOnSelected, AppThemePalette.getCurrent(getContext()).highlight), keys.secondaryLabel()}));
+                new int[] {palette.highlight, palette.getSecondaryTextColor()}));
         // Struck through while hidden, so the state does not rest on color alone.
         view.setPaintFlags(view.getPaintFlags() | Paint.STRIKE_THRU_TEXT_FLAG);
         view.setContentDescription(getContext().getString(name));
@@ -226,11 +235,9 @@ public final class PcKeyboardOverlay extends android.widget.FrameLayout {
     public void setPanelOpacityPercent(int percent) {
         float clamped = Math.max(0f, Math.min(1f, percent / 100f));
         background.setOpacity(clamped);
-        if (getChildCount() > 1) {
-            android.view.View first = getChildAt(0);
-            if (!(first instanceof LinearLayout)) {
-                first.setAlpha(clamped);
-            }
+        android.view.View backdrop = findViewWithTag("oneui_dialog_blur_backdrop");
+        if (backdrop != null) {
+            backdrop.setAlpha(clamped);
         }
         invalidate();
     }

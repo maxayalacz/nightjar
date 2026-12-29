@@ -56,8 +56,8 @@ public class GroupedListViewTest {
             Activity activity = controller.get();
             activity.setTheme(R.style.StreamTheme);
             GroupedListView list = new GroupedListView(activity);
-            assertTrue(list.isVerticalFadingEdgeEnabled());
-            assertEquals(activity.getResources().getDimensionPixelSize(R.dimen.settings_top_fade), list.getVerticalFadingEdgeLength());
+            assertFalse(list.isVerticalFadingEdgeEnabled());
+            assertEquals(0, list.getVerticalFadingEdgeLength());
             assertEquals(0f, list.getBottomFadingEdgeStrength(), 0f);
         }
     }

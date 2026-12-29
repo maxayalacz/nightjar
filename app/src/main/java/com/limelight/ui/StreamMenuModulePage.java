@@ -42,6 +42,9 @@ final class StreamMenuModulePage {
 
         /** Add was chosen. */
         void addShortcut();
+
+        /** Re-themes the dock panel, header, and live blur after a glass/outline/battery-saver toggle. */
+        default void refreshAppearance() { }
     }
 
     private final Activity activity;
@@ -66,6 +69,14 @@ final class StreamMenuModulePage {
     private String hostUpdateShown;
     private MenuRow monitorSwitchRow;
     private TileGrid.Tile streamMuteCard, privacyCurtainCard;
+    // Portal unified Quick / Controller / Display custom controls (non-model; refreshed in place).
+    private TileGrid.Tile quickTouchModeCard, quickOscCard, quickMuteCard;
+    private MenuRow quickResolutionRow;
+    private StepSlider quickBitrateSlider;
+    private TextView quickBitrateShown;
+    private boolean quickBitratePyroWave;
+    private final List<StepSlider> customSliders = new ArrayList<>();
+    private boolean customQuickShown, customControllerShown, customPictureShown;
     // What Clips shows of Instant Replay's state; null on another page.
     private String dvrShown;
     // What Picture says about generated frames; null without them.
@@ -98,11 +109,33 @@ final class StreamMenuModulePage {
         keepPlayingTile = null;
         monitorSwitchRow = null;
         streamMuteCard = privacyCurtainCard = null;
+        quickTouchModeCard = quickOscCard = quickMuteCard = null;
+        quickResolutionRow = null;
+        quickBitrateSlider = null;
+        quickBitrateShown = null;
+        quickBitratePyroWave = false;
+        customSliders.clear();
+        customQuickShown = customControllerShown = customPictureShown = false;
         dvrShown = frameGenerationShown = null;
         padPresetRowShown = false;
         padPresetNameShown = null;
         spatialSoundNote = null;
         streamVolumeShown = streamMuteShown = privacyCurtainShown = monitorSwitchShown = screenshotShown = false;
+    }
+
+    boolean anyCustomSliderTouching() {
+        if (quickBitrateSlider != null && (quickBitrateSlider.isTouching() || quickBitrateSlider.isPressed()
+                || BitrateSlider.editing(quickBitrateSlider))) {
+            return true;
+        }
+        for (StepSlider s : customSliders) {
+            if (s.isTouching() || s.isPressed()) return true;
+        }
+        return false;
+    }
+
+    boolean hasQuickBitrateSlider() {
+        return quickBitrateSlider != null;
     }
 
     TileGrid grid() {
@@ -183,6 +216,9 @@ final class StreamMenuModulePage {
         boolean screenshot = quick && o.screenshotAvailable;
         boolean keepPlaying = quick && o.keepPlayingOffered;
         boolean call = quick && o.callPaused && !o.keepPlayingOffered;
+        boolean quickCustom = quick && hasQuickCustomControls(o);
+        boolean controllerCustom = ControlCenterModel.CONTROLLER.equals(module) && hasControllerCustomControls(o);
+        boolean pictureCustom = ControlCenterModel.PICTURE.equals(module) && o.uiGlassTuningAvailable;
         return audio == (audioNote != null) && notice == (launchNotice != null) && encoder == (encoderLoad != null)
                 && java.util.Objects.equals(wrong, problems == null ? null : problems.getText().toString())
                 && (wrong != null && o.problemsReconnect) == problemsReconnectShown
@@ -198,7 +234,29 @@ final class StreamMenuModulePage {
                 && curtain == privacyCurtainShown
                 && monitorSwitch == monitorSwitchShown
                 && screenshot == screenshotShown
+                && quickCustom == customQuickShown
+                && controllerCustom == customControllerShown
+                && pictureCustom == customPictureShown
                 && keepPlaying == (keepPlayingTile != null) && call == (callNote != null);
+    }
+
+    private boolean hasQuickCustomControls(Options o) {
+        boolean touch = !ControlCenterCards.television(context);
+        return o.pickResolution != null
+                || (o.touchCycleAvailable && o.cycleTouchMode != null)
+                || (touch && o.localOutput && o.canSendInput && o.toggleOscSessionOnly != null)
+                || (touch && o.editOscLayout != null)
+                || (o.streamMuteAvailable && o.toggleStreamMute != null)
+                || o.openStreamDoctor != null
+                || (o.canSendInput && o.pcKeyboardOpacityChange != null && o.pcKeyboardKeysOpacityChange != null)
+                || (o.mediaStream() && o.bitrateKbps > 0 && o.bitrateChange != null);
+    }
+
+    private boolean hasControllerCustomControls(Options o) {
+        boolean touch = !ControlCenterCards.television(context);
+        return (touch && !o.onscreenControls && o.editOscLayout != null)
+                || (o.oscTuningAvailable && o.localOutput)
+                || (o.trackpadTuningAvailable && o.canSendInput);
     }
 
     private static String frameGeneration(String module, Options o) {
@@ -239,17 +297,19 @@ final class StreamMenuModulePage {
         if (ControlCenterModel.QUICK.equals(page.module) && (o.problems != null || !o.colours.isEmpty() || (o.launchNotice != null && !o.launchNotice.isEmpty())
                 || (o.hostUpdateVersion != null && !o.hostUpdateVersion.isEmpty())
                 || (o.role == com.limelight.nvstream.http.NvApp.Role.STREAM && o.hostAudioUnread)
-                || o.screenshotAvailable || o.callPaused)) return true;
+                || o.screenshotAvailable || o.callPaused
+                || o.pickResolution != null || o.touchCycleAvailable || o.openStreamDoctor != null)) return true;
         if (ControlCenterModel.AUDIO.equals(page.module) && (o.streamVolumeChange != null || o.streamMuteAvailable
                 || o.spatialSound != null)) {
             return true;
         }
         if (ControlCenterModel.PICTURE.equals(page.module)
-                && o.monitorDisplays != null && o.monitorDisplays.canSwitch()) {
+                && ((o.monitorDisplays != null && o.monitorDisplays.canSwitch()) || o.uiGlassTuningAvailable)) {
             return true;
         }
         if (ControlCenterModel.PC.equals(page.module) && o.privacyCurtainOffered) return true;
-        if (ControlCenterModel.CONTROLLER.equals(page.module) && o.padPresetSwitch != null) return true;
+        if (ControlCenterModel.CONTROLLER.equals(page.module) && (o.padPresetSwitch != null
+                || o.oscTuningAvailable || o.trackpadTuningAvailable)) return true;
         for (StreamMenuModel.Cell card : page.cards) {
             if (card.kind != StreamMenuModel.Cell.Kind.TILE || StreamMenuCatalog.find(offered, card.id) != null) return true;
         }
@@ -490,6 +550,330 @@ final class StreamMenuModulePage {
                 presetRow.setOnClickListener(pressed -> o.padPresetSwitch.run());
             }
         }
+        if (quick) addQuickCustomControls(o, capsShown);
+        if (ControlCenterModel.CONTROLLER.equals(page.module)) addControllerCustomControls(o);
+        if (ControlCenterModel.PICTURE.equals(page.module)) addPictureCustomControls(o);
+    }
+
+    private void addQuickCustomControls(Options o, boolean capsShown) {
+        if (!hasQuickCustomControls(o)) return;
+        customQuickShown = true;
+        boolean touch = !ControlCenterCards.television(context);
+
+        TileGrid extraGrid = view.addCardGrid();
+        if (o.touchCycleAvailable && o.cycleTouchMode != null) {
+            quickTouchModeCard = ControlCenterCards.card(context,
+                    PortalQuickMenu.resolveTouchModeIcon(o.touchMode),
+                    activity.getString(R.string.stream_tile_touch_mode),
+                    touchModeLabel(o.touchMode),
+                    o.touchMode != com.limelight.binding.input.touch.TouchMode.OFF,
+                    null, capsShown, view.windowHeightDp());
+            quickTouchModeCard.setOnClickListener(pressed -> {
+                Haptics.feedback(pressed, Haptics.Event.TOGGLE);
+                o.cycleTouchMode.run();
+                showQuickCustomState(host.current(), false);
+            });
+            extraGrid.addView(quickTouchModeCard);
+        }
+        if (touch && o.localOutput && o.canSendInput && o.toggleOscSessionOnly != null) {
+            quickOscCard = ControlCenterCards.card(context,
+                    R.drawable.ic_gamepad,
+                    activity.getString(R.string.stream_tile_onscreen_controls),
+                    ControlCenterCards.switchState(activity, o.onscreenControls),
+                    o.onscreenControls,
+                    null, capsShown, view.windowHeightDp());
+            quickOscCard.setOnClickListener(pressed -> {
+                Haptics.feedback(pressed, Haptics.Event.TOGGLE);
+                o.toggleOscSessionOnly.run();
+                showQuickCustomState(host.current(), false);
+            });
+            extraGrid.addView(quickOscCard);
+        }
+        if (o.streamMuteAvailable && o.toggleStreamMute != null) {
+            quickMuteCard = ControlCenterCards.card(context,
+                    o.streamAudioMuted ? R.drawable.ic_volume_off : R.drawable.ic_speaker,
+                    activity.getString(R.string.stream_audio_mute),
+                    ControlCenterCards.switchState(activity, o.streamAudioMuted),
+                    o.streamAudioMuted,
+                    null, capsShown, view.windowHeightDp());
+            quickMuteCard.setOnClickListener(pressed -> {
+                Haptics.feedback(pressed, Haptics.Event.TOGGLE);
+                o.toggleStreamMute.run();
+                showQuickCustomState(host.current(), false);
+            });
+            extraGrid.addView(quickMuteCard);
+        }
+        if (extraGrid.getChildCount() == 0) {
+            view.content().removeView(extraGrid);
+        }
+
+        // PyroWave-capable live Bitrate slider directly on Quick (without duplicating Picture's row map entry).
+        if (o.mediaStream() && o.bitrateKbps > 0 && o.bitrateChange != null) {
+            quickBitratePyroWave = o.bitratePyroWave;
+            quickBitrateSlider = BitrateSlider.inline(context, o.bitrateKbps, quickBitratePyroWave,
+                    text -> { if (quickBitrateShown != null) quickBitrateShown.setText(text); },
+                    o.bitrateChange);
+            BitrateSlider.limit(quickBitrateSlider, o.bitrateLimitKbps);
+            quickBitrateSlider.showValueAboveOnly();
+            quickBitrateSlider.setEnabled(!o.automaticBitrateOn && !o.bitrateWaiting);
+            quickBitrateShown = view.addSliderCard(
+                    activity.getString(R.string.stream_bitrate),
+                    BitrateSlider.text(context, o.bitrateKbps),
+                    quickBitrateSlider);
+        }
+
+        // Inline PC keyboard opacity sliders (live-updating PcKeyboardOverlay).
+        if (o.canSendInput && o.pcKeyboardOpacityChange != null && o.pcKeyboardKeysOpacityChange != null) {
+            addPercentSlider(R.string.control_center_keyboard_opacity, 0, 100, 5,
+                    o.pcKeyboardOpacity, o.pcKeyboardOpacityChange, null);
+            addPercentSlider(R.string.control_center_keyboard_keys_opacity, 10, 100, 5,
+                    o.pcKeyboardKeysOpacity, o.pcKeyboardKeysOpacityChange, null);
+        }
+
+        // Resolution selector, Edit OSC Layout (always visible on touch devices), and Stream Doctor shortcut.
+        boolean showRes = o.pickResolution != null;
+        boolean showEditOsc = touch && o.editOscLayout != null;
+        boolean showDoctor = o.openStreamDoctor != null;
+        if (showRes || showEditOsc || showDoctor) {
+            LinearLayout group = view.addRowGroup();
+            if (showRes) {
+                quickResolutionRow = view.addStatusRow(group,
+                        activity.getString(R.string.control_center_resolution),
+                        resolutionLabel(o), null);
+                quickResolutionRow.setOnClickListener(pressed -> {
+                    Haptics.feedback(pressed, Haptics.Event.CONFIRM);
+                    o.pickResolution.run();
+                });
+            }
+            if (showEditOsc) {
+                MenuRow editOscRow = view.addStatusRow(group,
+                        activity.getString(R.string.stream_controls_layout), null, null);
+                editOscRow.setOnClickListener(pressed -> {
+                    Haptics.feedback(pressed, Haptics.Event.CONFIRM);
+                    o.editOscLayout.run();
+                });
+            }
+            if (showDoctor) {
+                MenuRow doctorRow = view.addStatusRow(group,
+                        activity.getString(R.string.health_title), null, null);
+                doctorRow.setOnClickListener(pressed -> {
+                    Haptics.feedback(pressed, Haptics.Event.CONFIRM);
+                    o.openStreamDoctor.run();
+                });
+            }
+        }
+    }
+
+    private void addControllerCustomControls(Options o) {
+        if (!hasControllerCustomControls(o)) return;
+        customControllerShown = true;
+        boolean touch = !ControlCenterCards.television(context);
+
+        if (touch && !o.onscreenControls && o.editOscLayout != null) {
+            LinearLayout group = view.addRowGroup();
+            MenuRow editOscRow = view.addStatusRow(group,
+                    activity.getString(R.string.stream_controls_layout), null, null);
+            editOscRow.setOnClickListener(pressed -> {
+                Haptics.feedback(pressed, Haptics.Event.CONFIRM);
+                o.editOscLayout.run();
+            });
+        }
+
+        if (o.oscTuningAvailable && o.localOutput) {
+            view.addSection(R.string.control_center_osc_section);
+            if (o.oscOpacityChange != null) {
+                addPercentSlider(R.string.control_center_osc_opacity, 0, 100, 1,
+                        o.oscOpacity, o.oscOpacityChange, null);
+            }
+            if (o.oscOutlineThicknessChange != null) {
+                addPercentSlider(R.string.control_center_osc_outline, 0, 250, 5,
+                        o.oscOutlineThicknessPercent, o.oscOutlineThicknessChange, null);
+            }
+            if (o.oscVibrateChange != null) {
+                view.addSwitchCard(activity.getString(R.string.control_center_osc_vibrate),
+                        o.oscVibrate, o.oscVibrateChange);
+            }
+            if (o.oscFloatingSticksChange != null) {
+                view.addSwitchCard(activity.getString(R.string.control_center_osc_free_stick),
+                        o.oscFloatingSticks, o.oscFloatingSticksChange);
+            }
+            if (o.oscLiveBlurChange != null) {
+                final View[] blurAmountCard = new View[1];
+                final View[] blurResCard = new View[1];
+                final View[] blurFpsCard = new View[1];
+                view.addSwitchCard(activity.getString(R.string.control_center_osc_live_blur),
+                        o.oscLiveBlur, enabled -> {
+                            o.oscLiveBlurChange.accept(enabled);
+                            setTreeEnabled(blurAmountCard[0], enabled);
+                            setTreeEnabled(blurResCard[0], enabled);
+                            setTreeEnabled(blurFpsCard[0], enabled);
+                        });
+                if (o.oscBlurAmountChange != null) {
+                    blurAmountCard[0] = addPercentSlider(R.string.control_center_osc_blur_amount, 0, 100, 1,
+                            o.oscBlurAmountPercent, o.oscBlurAmountChange, null);
+                    setTreeEnabled(blurAmountCard[0], o.oscLiveBlur);
+                }
+                if (o.oscBlurResolutionChange != null) {
+                    blurResCard[0] = addPercentSlider(R.string.control_center_osc_blur_resolution, 5, 50, 1,
+                            o.oscBlurResolutionPercent, o.oscBlurResolutionChange, null);
+                    setTreeEnabled(blurResCard[0], o.oscLiveBlur);
+                }
+                if (o.oscBlurFramerateChange != null) {
+                    blurFpsCard[0] = view.addSegmentedCard(
+                            activity.getString(R.string.control_center_osc_blur_framerate),
+                            new String[] { "30", "60", "90", "120", "max" },
+                            new String[] { "30", "60", "90", "120", activity.getString(R.string.control_center_max) },
+                            o.oscBlurFramerate,
+                            o.oscBlurFramerateChange);
+                    setTreeEnabled(blurFpsCard[0], o.oscLiveBlur);
+                }
+            }
+        }
+
+        if (o.trackpadTuningAvailable && o.canSendInput) {
+            view.addSection(R.string.control_center_trackpad_section);
+            if (o.trackpadSensitivityXChange != null) {
+                addPercentSlider(R.string.control_center_trackpad_sens_x, 10, 300, 10,
+                        o.trackpadSensitivityX, o.trackpadSensitivityXChange, null);
+            }
+            if (o.trackpadSensitivityYChange != null) {
+                addPercentSlider(R.string.control_center_trackpad_sens_y, 10, 300, 10,
+                        o.trackpadSensitivityY, o.trackpadSensitivityYChange, null);
+            }
+            if (o.trackpadSwapAxisChange != null) {
+                view.addSwitchCard(activity.getString(R.string.control_center_trackpad_swap_axis),
+                        o.trackpadSwapAxis, o.trackpadSwapAxisChange);
+            }
+        }
+    }
+
+    private void addPictureCustomControls(Options o) {
+        if (!o.uiGlassTuningAvailable) return;
+        customPictureShown = true;
+        view.addSection(R.string.control_center_ui_glass_section);
+        String offLabel = activity.getString(R.string.native_off);
+        String onLabel = activity.getString(R.string.native_on);
+        if (o.uiPerformanceModeChange != null) {
+            view.addSegmentedCard(
+                    activity.getString(R.string.control_center_ui_perf_mode),
+                    new String[] { "off", "on" },
+                    new String[] { offLabel, onLabel },
+                    o.uiPerformanceMode ? "on" : "off",
+                    val -> o.uiPerformanceModeChange.accept("on".equals(val)));
+        }
+        if (o.uiBatterySaverModeChange != null) {
+            view.addSegmentedCard(
+                    activity.getString(R.string.control_center_ui_battery_saver),
+                    new String[] { "off", "auto", "on" },
+                    new String[] { offLabel, activity.getString(R.string.control_center_auto), onLabel },
+                    o.uiBatterySaverMode,
+                    mode -> {
+                        o.uiBatterySaverModeChange.accept(mode);
+                        GlassSpec.invalidateCache();
+                        host.refreshAppearance();
+                    });
+        }
+        if (o.cardOutlineThicknessChange != null) {
+            addPercentSlider(R.string.control_center_card_outline, 0, 250, 5,
+                    o.cardOutlineThicknessPercent,
+                    val -> {
+                        o.cardOutlineThicknessChange.accept(val);
+                        GlassSpec.invalidateCache();
+                    },
+                    host::refreshAppearance);
+        }
+        if (o.disableWarningsChange != null) {
+            view.addSwitchCard(activity.getString(R.string.control_center_disable_warnings),
+                    o.disableWarnings, o.disableWarningsChange);
+        }
+    }
+
+    private View addPercentSlider(
+            int labelRes, int minVal, int maxVal, int step, int initialVal,
+            java.util.function.IntConsumer onChanged, Runnable afterChange) {
+        int safeStep = Math.max(1, step);
+        int clamped = Math.max(minVal, Math.min(maxVal, initialVal));
+        int maxPos = Math.max(1, (maxVal - minVal) / safeStep);
+        int initPos = Math.max(0, Math.min(maxPos, Math.round((clamped - minVal) / (float) safeStep)));
+        StepSlider slider = new StepSlider(context);
+        slider.setMax(maxPos);
+        slider.setKeyStep(safeStep == 1 && maxPos >= 20 ? 5 : 1);
+        slider.setPosition(initPos);
+        slider.showValueAboveOnly();
+        slider.setPositionText(pos -> Math.min(maxVal, minVal + pos * safeStep) + "%");
+        TextView shown = view.addSliderCard(activity.getString(labelRes), clamped + "%", slider);
+        slider.setOnPositionChangeListener((bar, pos) -> {
+            int val = Math.min(maxVal, minVal + pos * safeStep);
+            shown.setText(val + "%");
+            if (onChanged != null) onChanged.accept(val);
+            if (afterChange != null) afterChange.run();
+        });
+        customSliders.add(slider);
+        View card = shown;
+        android.view.ViewGroup content = view.content();
+        while (card.getParent() instanceof View parent && parent != content) {
+            card = parent;
+        }
+        return card;
+    }
+
+    private static void setTreeEnabled(View view, boolean enabled) {
+        if (view == null) return;
+        view.setAlpha(enabled ? 1f : 0.38f);
+        view.setEnabled(enabled);
+        if (view instanceof android.view.ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                setTreeEnabled(group.getChildAt(i), enabled);
+            }
+        }
+    }
+
+    private String touchModeLabel(int mode) {
+        String[] names = activity.getResources().getStringArray(R.array.stream_touch_modes);
+        return (mode >= 0 && mode < names.length) ? names[mode] : activity.getString(R.string.stream_tile_touch_mode);
+    }
+
+    private static String resolutionLabel(Options o) {
+        int w = o.streamWidth > 0 ? o.streamWidth : o.targetStreamWidth;
+        int h = o.streamHeight > 0 ? o.streamHeight : o.targetStreamHeight;
+        return w > 0 && h > 0 ? (w + " × " + h) : "—";
+    }
+
+    /** Updates Quick tab custom tiles, resolution value, and live bitrate slider in place. */
+    void showQuickCustomState(Options o, boolean sliding) {
+        if (quickTouchModeCard != null) {
+            boolean active = o.touchMode != com.limelight.binding.input.touch.TouchMode.OFF;
+            quickTouchModeCard.setChecked(active);
+            quickTouchModeCard.setIconResource(PortalQuickMenu.resolveTouchModeIcon(o.touchMode));
+            ControlCenterCards.write(quickTouchModeCard,
+                    activity.getString(R.string.stream_tile_touch_mode),
+                    touchModeLabel(o.touchMode));
+        }
+        if (quickOscCard != null) {
+            quickOscCard.setChecked(o.onscreenControls);
+            ControlCenterCards.write(quickOscCard,
+                    activity.getString(R.string.stream_tile_onscreen_controls),
+                    ControlCenterCards.switchState(activity, o.onscreenControls));
+        }
+        if (quickMuteCard != null) {
+            quickMuteCard.setChecked(o.streamAudioMuted);
+            quickMuteCard.setIconResource(o.streamAudioMuted ? R.drawable.ic_volume_off : R.drawable.ic_speaker);
+            ControlCenterCards.write(quickMuteCard,
+                    activity.getString(R.string.stream_audio_mute),
+                    ControlCenterCards.switchState(activity, o.streamAudioMuted));
+        }
+        if (quickResolutionRow != null) {
+            quickResolutionRow.setValue(resolutionLabel(o));
+        }
+        if (quickBitrateSlider != null && o.bitrateKbps > 0) {
+            quickBitrateSlider.setEnabled(!o.automaticBitrateOn && !o.bitrateWaiting);
+            if (!sliding && !BitrateSlider.editing(quickBitrateSlider)) {
+                BitrateSlider.moveTo(quickBitrateSlider, o.bitrateKbps, quickBitratePyroWave);
+                if (quickBitrateShown != null) {
+                    quickBitrateShown.setText(BitrateSlider.text(context, o.bitrateKbps));
+                }
+            }
+        }
     }
 
     /**
@@ -546,6 +930,15 @@ final class StreamMenuModulePage {
 
     void refreshBitrate(Options o, boolean answered) {
         if (bitrate != null) bitrate.refresh(o, answered);
+        if (quickBitrateSlider != null && o.bitrateKbps > 0) {
+            quickBitrateSlider.setEnabled(!o.automaticBitrateOn && !o.bitrateWaiting);
+            if (!BitrateSlider.editing(quickBitrateSlider)) {
+                BitrateSlider.moveTo(quickBitrateSlider, o.bitrateKbps, quickBitratePyroWave);
+                if (quickBitrateShown != null) {
+                    quickBitrateShown.setText(BitrateSlider.text(context, o.bitrateKbps));
+                }
+            }
+        }
     }
 
     void showStartBitrate() {
@@ -650,6 +1043,13 @@ final class StreamMenuModulePage {
                     activity.getString(R.string.stream_audio_mute),
                     ControlCenterCards.switchState(activity, o.streamAudioMuted));
         }
+        if (quickMuteCard != null) {
+            quickMuteCard.setChecked(o.streamAudioMuted);
+            quickMuteCard.setIconResource(o.streamAudioMuted ? R.drawable.ic_volume_off : R.drawable.ic_speaker);
+            ControlCenterCards.write(quickMuteCard,
+                    activity.getString(R.string.stream_audio_mute),
+                    ControlCenterCards.switchState(activity, o.streamAudioMuted));
+        }
         int pct = Math.max(0, Math.min(100, o.streamVolumePct));
         if (volumeSlider != null) {
             volumeSlider.setEnabled(o.streamVolumeSupported);
@@ -728,6 +1128,16 @@ final class StreamMenuModulePage {
     /** The stream's bitrate while the page is open: the slider and the bitrate row show it, without sending anything. */
     void showBitrate(int kbps, boolean usable) {
         if (bitrate != null) bitrate.showRate(kbps, usable);
+        if (quickBitrateSlider != null && kbps > 0) {
+            boolean editable = !host.current().automaticBitrateOn && usable;
+            quickBitrateSlider.setEnabled(editable);
+            if (!BitrateSlider.editing(quickBitrateSlider)) {
+                BitrateSlider.moveTo(quickBitrateSlider, kbps, quickBitratePyroWave);
+                if (quickBitrateShown != null) {
+                    quickBitrateShown.setText(BitrateSlider.text(context, kbps));
+                }
+            }
+        }
     }
 
     /** The encoder's load as the PC says it now. */

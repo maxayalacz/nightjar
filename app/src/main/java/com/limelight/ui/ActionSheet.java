@@ -39,6 +39,8 @@ public final class ActionSheet extends BottomSheetDialog {
     // The page blurred behind a sheet, or behind a panel that stands on a page; never over a stream.
     private PageBlur pageBlur;
     private boolean pageBlurAsked;
+    private StreamPanelBlur streamBlur;
+    private StreamPanelBlur.BackdropDrawable streamBackdrop;
     private PanelFrame frame;
     private android.view.View firstAction;
     private Runnable backHandler;
@@ -146,7 +148,13 @@ public final class ActionSheet extends BottomSheetDialog {
         rows.topMargin = -ring;
         body.addView(scroll, rows);
         if (panel) {
-            body.setBackground(GlassPanelDrawable.menu(context, false));
+            if (!StreamGlass.overStream(context)) {
+                GlassPanelDrawable panelGlass = GlassPanelDrawable.menuOnPage(context);
+                panelGlass.setHostView(body);
+                body.setBackground(panelGlass);
+            } else {
+                body.setBackground(GlassPanelDrawable.menu(context, false));
+            }
             body.setClipToOutline(true);
             body.setElevation(spacing);
             frame = new PanelFrame(context, body, context.getResources().getDimensionPixelSize(R.dimen.stream_menu_margin));
@@ -587,15 +595,47 @@ public final class ActionSheet extends BottomSheetDialog {
         if (sheet != null && television) {
             floatOnTelevision(sheet);
         } else if (sheet != null) {
-            GlassPanelDrawable glass = GlassPanelDrawable.sheet(getContext());
-            sheet.setBackground(glass);
+            android.graphics.drawable.Drawable bg = createSheetBackground(sheet,
+                    StreamPanelBlur.topRadii(getContext().getResources().getDimension(R.dimen.nj_radius_sheet)));
+            sheet.setBackground(bg);
+            sheet.setClipToOutline(true);
             // Material installs its surface during the first layout, replacing any other.
             sheet.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                if (view.getBackground() != glass) view.setBackground(glass);
+                if (view.getBackground() != bg) view.setBackground(bg);
             });
-            }
+        }
         if (getWindow() != null) getWindow().setDimAmount(GlassPanelDrawable.backdropDim(getContext()));
         if (!content.isInTouchMode() && firstAction != null) firstAction.requestFocus();
+    }
+
+    private android.graphics.drawable.Drawable createSheetBackground(android.view.View target, float[] radii) {
+        android.app.Activity owner = getOwnerActivity();
+        boolean overStream = StreamGlass.overStream(getContext()) || (owner instanceof StreamWindow);
+        if (overStream && owner != null && !PortalBackgroundHelper.isRobolectric()) {
+            stopStreamBlur();
+            streamBlur = new StreamPanelBlur(owner);
+            streamBackdrop = new StreamPanelBlur.BackdropDrawable(getContext(), streamBlur, radii, true);
+            streamBackdrop.attachView(target);
+            if (streamBlur.isBlurActive()) streamBlur.start();
+            return streamBackdrop;
+        }
+        boolean squareBottom = radii[4] <= 0f;
+        GlassPanelDrawable glass = squareBottom
+                ? GlassPanelDrawable.sheet(getContext())
+                : GlassPanelDrawable.dialog(getContext());
+        glass.setHostView(target);
+        return glass;
+    }
+
+    private void stopStreamBlur() {
+        if (streamBackdrop != null) {
+            streamBackdrop.detach();
+            streamBackdrop = null;
+        }
+        if (streamBlur != null) {
+            streamBlur.stop();
+            streamBlur = null;
+        }
     }
 
     /** The gap a TV's sheet keeps from the screen's top and bottom edges. */
@@ -617,8 +657,9 @@ public final class ActionSheet extends BottomSheetDialog {
         if (body.getLayoutParams() instanceof android.view.ViewGroup.MarginLayoutParams) {
             ((android.view.ViewGroup.MarginLayoutParams) body.getLayoutParams()).bottomMargin = gap;
         }
-        GlassPanelDrawable dialogGlass = GlassPanelDrawable.dialog(getContext());
-        body.setBackground(dialogGlass);
+        android.graphics.drawable.Drawable dialogBg = createSheetBackground(body,
+                StreamPanelBlur.uniformRadii(getContext().getResources().getDimension(R.dimen.nj_radius_panel)));
+        body.setBackground(dialogBg);
         body.setClipToOutline(true);
         scroll.setVerticalFadingEdgeEnabled(true);
         scroll.setFadingEdgeLength(spacing * 3);
@@ -628,7 +669,15 @@ public final class ActionSheet extends BottomSheetDialog {
     // The bottom sheet becomes a still, see-through layer over the whole window: the panel frame in it places the panel
     // and closes it on a tap beside it. Back, Escape and B close it as they close a sheet.
     private void startPanel() {
-        if (getOwnerActivity() != null) keepSystemBarsHidden(this, getOwnerActivity());
+        android.app.Activity owner = getOwnerActivity();
+        if (owner != null) keepSystemBarsHidden(this, owner);
+        boolean overStream = StreamGlass.overStream(getContext()) || (owner instanceof StreamWindow);
+        if (overStream && owner != null && !PortalBackgroundHelper.isRobolectric()) {
+            android.graphics.drawable.Drawable bg = createSheetBackground(body,
+                    StreamPanelBlur.uniformRadii(getContext().getResources().getDimension(R.dimen.nj_radius_panel)));
+            body.setBackground(bg);
+            body.setClipToOutline(true);
+        }
         BottomSheetBehavior<?> behavior = getBehavior();
         behavior.setDraggable(false);
         behavior.setSkipCollapsed(true);
@@ -671,6 +720,7 @@ public final class ActionSheet extends BottomSheetDialog {
 
     @Override
     protected void onStop() {
+        stopStreamBlur();
         super.onStop();
         if (onClosed != null) onClosed.run();
     }

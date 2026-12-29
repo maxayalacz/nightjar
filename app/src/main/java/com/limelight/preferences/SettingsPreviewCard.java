@@ -127,6 +127,8 @@ public class SettingsPreviewCard extends LinearLayout {
         inks.linesOnly = look == AppTheme.Look.HIGH_CONTRAST;
         inks.dayTheme = look == AppTheme.Look.DAY;
         inks.chosen = chosen;
+        inks.accentBright = inks.linesOnly ? label : palette.highlight;
+        inks.accentDeep = inks.linesOnly ? label : palette.accent;
         if (chosen) {
             inks.accent = inks.linesOnly ? label : palette.highlight;
             inks.neutral = inks.linesOnly ? label : secondary;

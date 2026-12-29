@@ -109,10 +109,19 @@ final class StreamMenuShortcutsPage {
         TextView failure = null;
         android.content.Context context = sheet.context();
         android.widget.LinearLayout group = sheet.addGroup();
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        boolean contrast = AppTheme.isHighContrast(context);
+        int primaryInk = contrast ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_label) : palette.getPrimaryTextColor();
+        int secondaryInk = contrast ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_label_secondary) : palette.getSecondaryTextColor();
         com.google.android.material.textfield.TextInputLayout box = new com.google.android.material.textfield.TextInputLayout(context);
         box.setHint(activity.getString(R.string.keyboard_shortcuts_name));
+        box.setHintTextColor(android.content.res.ColorStateList.valueOf(secondaryInk));
+        box.setDefaultHintTextColor(android.content.res.ColorStateList.valueOf(secondaryInk));
+        box.setBoxStrokeColor(contrast ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_moon) : palette.accent);
         com.google.android.material.textfield.TextInputEditText name = new com.google.android.material.textfield.TextInputEditText(box.getContext());
         name.setSingleLine(true);
+        name.setTextColor(primaryInk);
+        name.setHintTextColor(secondaryInk);
         name.setText(draftName);
         name.setFilters(new android.text.InputFilter[] {new android.text.InputFilter.LengthFilter(80)});
         name.addTextChangedListener(new android.text.TextWatcher() {
@@ -125,6 +134,7 @@ final class StreamMenuShortcutsPage {
         group.addView(box);
         draftChord = new TextView(context);
         draftChord.setTextAppearance(context, R.style.TextAppearance_Nightjar_ScreenTitle);
+        draftChord.setTextColor(primaryInk);
         draftChord.setPadding(spacing / 2, spacing * 2, spacing / 2, spacing * 3 / 2);
         group.addView(draftChord);
         List<StreamMenuModel.Key> picker;
@@ -241,7 +251,13 @@ final class StreamMenuShortcutsPage {
         cap.setText(label);
         cap.setAllCaps(false);
         cap.setTextAppearance(context, R.style.TextAppearance_Nightjar_Label);
-        cap.setTextColor(androidx.core.content.ContextCompat.getColor(context, R.color.nj_surface_control_center_label));
+        boolean contrast = AppTheme.isHighContrast(context);
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        cap.setTextColor(contrast
+                ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_label)
+                : palette.getPrimaryTextColor());
+        cap.setRippleColor(android.content.res.ColorStateList.valueOf(
+                AppThemePalette.withAlphaInt(palette.accent, 0x38)));
         cap.setSingleLine(true);
         cap.setInsetTop(0);
         cap.setInsetBottom(0);

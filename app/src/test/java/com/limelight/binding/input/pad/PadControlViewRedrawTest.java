@@ -91,6 +91,98 @@ public class PadControlViewRedrawTest extends ModernControllerHarness {
         controller.destroy();
     }
 
+    /**
+     * In floating-stick mode, down/up inside the deadzone flips base ownership between PadControlView and KnobLayer:
+     * both views must invalidate on every transition so the base never duplicates on down or vanishes on up.
+     */
+    @Test
+    public void floatingStickDownAndUpInsideDeadzoneInvalidateBothBaseAndKnobLayer() {
+        prefs.oscFloatingSticks = true;
+        ModernController controller = controller(GAME);
+        PadControlView stick = controller.view(PadLayout.Control.LEFT_STICK);
+        float w = stick.getWidth(), h = stick.getHeight();
+        float touchX = w * 0.65f, touchY = h * 0.5f;
+        Bitmap rest = drawFrame();
+        assertFalse(stick.stickBaseOnKnobLayer());
+
+        stick.down(0, touchX, touchY, 100);
+        assertTrue("Floating stick moves base ownership to knobLayer on down", stick.stickBaseOnKnobLayer());
+        assertEquals("Both base and knobLayer must redraw on down even inside deadzone",
+                views(stick, stick.knobLayer()), dirty());
+        Bitmap downFrame = drawFrame();
+        // Resting left edge is clear when the floating base shifts right; shifted base shows at right side.
+        int leftRestSampleX = stick.getLeft() + Math.round(w * 0.08f);
+        int sampleY = stick.getTop() + Math.round(h * 0.5f);
+        int rightShiftedSampleX = stick.getLeft() + Math.round(w * 0.65f);
+        assertTrue("Base exists at rest", android.graphics.Color.alpha(rest.getPixel(leftRestSampleX, sampleY)) > 0
+                || android.graphics.Color.alpha(rest.getPixel(stick.getLeft() + Math.round(w * 0.5f), sampleY)) > 0);
+        assertEquals("Stale resting circle must not remain behind floating base",
+                0, android.graphics.Color.alpha(downFrame.getPixel(stick.getLeft() + Math.round(w * 0.12f), sampleY)));
+        assertTrue("Floating base is rendered at touch point",
+                android.graphics.Color.alpha(downFrame.getPixel(rightShiftedSampleX, sampleY)) > 0);
+
+        stick.up(0, 150);
+        assertFalse("Floating stick returns base ownership to PadControlView on up", stick.stickBaseOnKnobLayer());
+        assertEquals("Both base and knobLayer must redraw on up even inside deadzone",
+                views(stick, stick.knobLayer()), dirty());
+        Bitmap upFrame = drawFrame();
+        assertTrue("Resting circle must remain visible after releasing inside deadzone",
+                android.graphics.Color.alpha(upFrame.getPixel(stick.getLeft() + Math.round(w * 0.5f), sampleY)) > 0);
+        controller.destroy();
+    }
+
+    @Test
+    public void floatingStickCancelRestoresRestingBase() {
+        prefs.oscFloatingSticks = true;
+        ModernController controller = controller(GAME);
+        PadControlView stick = controller.view(PadLayout.Control.LEFT_STICK);
+        float w = stick.getWidth(), h = stick.getHeight();
+        drawFrame();
+        stick.down(0, w * 0.65f, h * 0.5f, 100);
+        assertTrue(stick.stickBaseOnKnobLayer());
+        drawFrame();
+
+        stick.release();
+        assertFalse(stick.stickBaseOnKnobLayer());
+        assertEquals(views(stick, stick.knobLayer(), stick.haloLayer()), dirty());
+        Bitmap restored = drawFrame();
+        int sampleY = stick.getTop() + Math.round(h * 0.5f);
+        assertTrue("Cancel/release restores resting stick base",
+                android.graphics.Color.alpha(restored.getPixel(stick.getLeft() + Math.round(w * 0.5f), sampleY)) > 0);
+        controller.destroy();
+    }
+
+    @Test
+    public void fixedStickUpInsideAndOutsideDeadzone() {
+        prefs.oscFloatingSticks = false;
+        ModernController controller = controller(GAME);
+        PadControlView stick = controller.view(PadLayout.Control.LEFT_STICK);
+        float w = stick.getWidth(), h = stick.getHeight();
+        int sampleY = stick.getTop() + Math.round(h * 0.5f);
+        drawFrame();
+
+        stick.down(0, w / 2f, h / 2f, 100);
+        assertFalse("Fixed stick always keeps base on PadControlView", stick.stickBaseOnKnobLayer());
+        assertEquals(views(stick.knobLayer()), dirty());
+        drawFrame();
+        stick.up(0, 150);
+        assertEquals(views(stick.knobLayer()), dirty());
+        Bitmap afterDeadzoneUp = drawFrame();
+        assertTrue(android.graphics.Color.alpha(afterDeadzoneUp.getPixel(stick.getLeft() + Math.round(w * 0.5f), sampleY)) > 0);
+
+        stick.down(0, w / 2f, h / 2f, 1200);
+        drawFrame();
+        stick.move(0, w / 2f + PadPainter.travel(stick.size()) * .8f, h / 2f);
+        assertFalse(stick.stickBaseOnKnobLayer());
+        assertEquals(views(stick, stick.knobLayer()), dirty());
+        drawFrame();
+        stick.up(0, 1260);
+        assertEquals("Releasing after pushing clears arc on base too", views(stick, stick.knobLayer()), dirty());
+        Bitmap afterPushedUp = drawFrame();
+        assertTrue(android.graphics.Color.alpha(afterPushedUp.getPixel(stick.getLeft() + Math.round(w * 0.5f), sampleY)) > 0);
+        controller.destroy();
+    }
+
     /** At opacity 0 the controls take every touch and draw nothing, so a touch redraws nothing. */
     @Test
     public void atOpacityZeroATouchRedrawsNothing() {
