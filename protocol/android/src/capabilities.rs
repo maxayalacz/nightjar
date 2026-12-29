@@ -57,6 +57,7 @@ fn feature_key(feature: Feature) -> &'static str {
         Feature::CursorShape => "cursor_shape",
         Feature::AutomaticMouse => "automatic_mouse",
         Feature::FrameWarp => "frame_warp",
+        Feature::MotionCover => "motion_cover",
         Feature::NativeApi => "native_api",
         Feature::Sleep => "sleep",
         Feature::PcRestart => "pc_restart",
@@ -83,14 +84,18 @@ fn feature_key(feature: Feature) -> &'static str {
         Feature::ImageClipboard => "image_clipboard",
         Feature::SharedFolders => "shared_folders",
         Feature::Coop => "coop",
-        Feature::NeuralFrameGeneration => "neural_frame_generation",
         Feature::MicOnly => "mic_only",
+        Feature::SpeakersOnly => "speakers_only",
         Feature::ContinueHere => "continue_here",
         Feature::InternetPlay => "internet_play",
         Feature::QuickSuspend => "quick_suspend",
+        Feature::PauseAndPlay => "pause_and_play",
+        Feature::TargetedQuit => "targeted_quit",
+        Feature::TargetedEnd => "targeted_end",
         Feature::StreamDvr => "stream_dvr",
         Feature::StreamDoctorV2 => "stream_doctor_v2",
         Feature::LaunchCurtain => "launch_curtain",
+        Feature::HeadphoneSurround => "headphone_surround",
         Feature::HubSync => "hub_sync",
         Feature::PartyAudio => "party_audio",
         Feature::Gf16Fec => "gf16_fec",
@@ -100,8 +105,20 @@ fn feature_key(feature: Feature) -> &'static str {
         Feature::ChaChaCipher => "chacha_cipher",
         Feature::AeadAudio => "aead_audio",
         Feature::AckedLtr => "acked_ltr",
+        Feature::InputRepeat => "input_repeat",
         Feature::HdrCalibration => "hdr_calibration",
         Feature::GamepadOverride => "gamepad_override",
+        Feature::WorkstationWorkspaces => "workstation_workspaces",
+        Feature::WorkstationControl => "workstation_control",
+        Feature::PairingGuide => "pairing_guide",
+        Feature::WifiKeepAwake => "wifi_keep_awake",
+        Feature::PrivacyCurtain => "privacy_curtain",
+        Feature::MonitorSwitch => "monitor_switch",
+        Feature::FrameGeneration => "frame_generation",
+        Feature::DvrDownload => "dvr_download",
+        Feature::WorkstationAgent => "workstation_agent",
+        Feature::GameUpdates => "game_updates",
+        Feature::ScreenChange => "screen_change",
     }
 }
 
@@ -126,6 +143,7 @@ fn reason_name(reason: Reason) -> &'static str {
 }
 
 pub(crate) fn snapshot(caps: &HostCapabilities) -> Value {
+    let target = caps.quit_target();
     let mut features = Map::new();
     for &feature in &Feature::ALL {
         let entry = match caps.availability(feature) {
@@ -142,11 +160,15 @@ pub(crate) fn snapshot(caps: &HostCapabilities) -> Value {
         "json": caps.to_versioned_json(),
         "family": family_name(caps.family()),
         "host_version": caps.host_version(),
+        "internet_play_version": caps.internet_play_version().unwrap_or(i32::MIN),
         "native_api_version": caps.native_api_version(),
         "hdr_formats": caps.hdr_formats(),
         "max_video_packet": caps.max_video_packet(),
         "nvidia_enhancements": caps.nvidia_enhancements(),
         "native_features": caps.native_features(),
+        "targeted_quit": caps.targeted_quit(),
+        "game_quit_target": target.as_ref().map(ToString::to_string),
+        "game_quit_app_id": target.map(|target| target.app_id),
         "offers_rtx_hdr": caps.offers_enhancement(RTX_HDR),
         "offers_rtx_video": caps.offers_enhancement(RTX_VIDEO),
         "one_byte_server_commands": caps.one_byte_server_commands(),
@@ -251,6 +273,7 @@ mod tests {
         let xml = r#"<root status_code="200"><appversion>7.1.431.-1</appversion><PairStatus>1</PairStatus>
             <RustHostVersion>3.0.0</RustHostVersion><Permission>4294967295</Permission>
             <NativeApiVersion>1</NativeApiVersion><GamepadOverrideVersion>1</GamepadOverrideVersion>
+            <WifiKeepAwakeVersion>1</WifiKeepAwakeVersion>
         </root>"#;
         let out: Value = serde_json::from_str(&call(Some(
             &json!({"op": "from_xml", "xml": xml}).to_string(),
@@ -260,7 +283,17 @@ mod tests {
         let native_json = json!({
             "api_version": 1,
             "host": {"name": "RL", "version": "3.0.0", "unique_id": "rl"},
-            "features": ["power.restart", "power.shutdown", "update", "pairing.approve"],
+            "features": [
+                "power.restart",
+                "power.shutdown",
+                "update",
+                "pairing.approve",
+                "session.privacy_curtain",
+                "session.monitor_switch",
+                "session.frame_generation",
+                "stream.dvr.download",
+                "workstation_agent"
+            ],
             "permissions": {
                 "list": true,
                 "view": true,
@@ -282,6 +315,12 @@ mod tests {
         assert_eq!(ok["features"]["host_update"]["state"], "supported");
         assert_eq!(ok["features"]["pairing_approve"]["state"], "supported");
         assert_eq!(ok["features"]["gamepad_override"]["state"], "supported");
+        assert_eq!(ok["features"]["wifi_keep_awake"]["state"], "supported");
+        assert_eq!(ok["features"]["privacy_curtain"]["state"], "supported");
+        assert_eq!(ok["features"]["monitor_switch"]["state"], "supported");
+        assert_eq!(ok["features"]["frame_generation"]["state"], "supported");
+        assert_eq!(ok["features"]["dvr_download"]["state"], "supported");
+        assert_eq!(ok["features"]["workstation_agent"]["state"], "supported");
 
         let round_json = ok["json"].as_str().unwrap();
         let round: Value = serde_json::from_str(&call(Some(
@@ -292,6 +331,134 @@ mod tests {
         assert_eq!(
             round["ok"]["features"]["gamepad_override"]["state"],
             "supported"
+        );
+        assert_eq!(
+            round["ok"]["features"]["wifi_keep_awake"]["state"],
+            "supported"
+        );
+        assert_eq!(
+            round["ok"]["features"]["privacy_curtain"]["state"],
+            "supported"
+        );
+        assert_eq!(
+            round["ok"]["features"]["monitor_switch"]["state"],
+            "supported"
+        );
+        assert_eq!(
+            round["ok"]["features"]["dvr_download"]["state"],
+            "supported"
+        );
+        assert_eq!(
+            round["ok"]["features"]["workstation_agent"]["state"],
+            "supported"
+        );
+    }
+
+    #[test]
+    fn workstation_workspaces_needs_current_listing_and_live_view_permission() {
+        let xml = r#"<root status_code="200"><PairStatus>1</PairStatus>
+            <RustHostVersion>8.0.0</RustHostVersion><Permission>4294967295</Permission>
+            <NativeApiVersion>1</NativeApiVersion>
+        </root>"#;
+        let out: Value = serde_json::from_str(&call(Some(
+            &json!({"op": "from_xml", "xml": xml}).to_string(),
+        )))
+        .unwrap();
+        let caps_json = out["ok"]["json"].as_str().unwrap().to_owned();
+        let with_native = |features: &str, view: bool, launch: bool, host_control: bool| -> Value {
+            let native = json!({
+                "api_version": 1,
+                "host": {"name": "RL", "version": "8.0.0", "unique_id": "rl"},
+                "features": if features.is_empty() { vec![] } else { vec![features] },
+                "permissions": {
+                    "list": true,
+                    "view": view,
+                    "launch": launch,
+                    "host_control": host_control
+                }
+            })
+            .to_string();
+            serde_json::from_str(&call(Some(
+                &json!({"op": "with_native", "caps": caps_json.as_str(), "native": native})
+                    .to_string(),
+            )))
+            .unwrap()
+        };
+        let advertised = with_native("workstation.workspaces.v1", true, false, false);
+        assert_eq!(
+            advertised["ok"]["features"]["workstation_workspaces"]["state"],
+            "supported"
+        );
+        let unsupported = with_native("", true, true, true);
+        assert_eq!(
+            unsupported["ok"]["features"]["workstation_workspaces"]["state"],
+            "unsupported"
+        );
+        assert!(unsupported["ok"]["features"]["workstation_workspaces"]["reason"].is_null());
+        let lost_view = with_native("workstation.workspaces.v1", false, true, true);
+        assert_eq!(
+            lost_view["ok"]["features"]["workstation_workspaces"]["state"],
+            "unsupported"
+        );
+        assert_eq!(
+            lost_view["ok"]["features"]["workstation_workspaces"]["reason"],
+            "VIEW_PERMISSION"
+        );
+    }
+
+    #[test]
+    fn pairing_guide_wire_projection_is_available_unpaired_only_on_known_version() {
+        let snapshot = |xml: &str| -> Value {
+            let out: Value = serde_json::from_str(&call(Some(
+                &json!({"op": "from_xml", "xml": xml}).to_string(),
+            )))
+            .unwrap();
+            out["ok"].clone()
+        };
+        let unpaired = snapshot(
+            r#"<root status_code="200"><PairStatus>0</PairStatus><Permission>0</Permission>
+                <RustHostVersion>3.1.0</RustHostVersion><PairingGuide>1</PairingGuide></root>"#,
+        );
+        assert_eq!(unpaired["features"]["pairing_guide"]["state"], "supported");
+        assert!(unpaired["features"]["pairing_guide"]["reason"].is_null());
+        let round_json = unpaired["json"].as_str().unwrap().to_owned();
+        let round: Value = serde_json::from_str(&call(Some(
+            &json!({"op": "from_json", "json": round_json}).to_string(),
+        )))
+        .unwrap();
+        assert_eq!(
+            round["ok"]["features"]["pairing_guide"]["state"],
+            "supported"
+        );
+
+        let known_host = r#"<root status_code="200"><RustHostVersion>3.1.0</RustHostVersion>"#;
+        for bad in ["0", "-1", "bad", "", "65536"] {
+            let xml = format!("{known_host}<PairingGuide>{bad}</PairingGuide></root>");
+            let caps = snapshot(&xml);
+            assert_eq!(
+                caps["features"]["pairing_guide"]["state"], "unsupported",
+                "{bad}"
+            );
+            assert!(
+                caps["features"]["pairing_guide"]["reason"].is_null(),
+                "{bad}"
+            );
+        }
+        let absent = snapshot(&format!("{known_host}</root>"));
+        assert_eq!(absent["features"]["pairing_guide"]["state"], "unsupported");
+        let newer = snapshot(&format!(
+            "{known_host}<PairingGuide>2</PairingGuide></root>"
+        ));
+        assert_eq!(newer["features"]["pairing_guide"]["state"], "unsupported");
+        assert!(newer["features"]["pairing_guide"]["reason"].is_null());
+        let unknown =
+            snapshot(r#"<root status_code="200"><appversion>7.1.431.0</appversion></root>"#);
+        assert_eq!(unknown["features"]["pairing_guide"]["state"], "unknown");
+        let unknown_caps: Value =
+            serde_json::from_str(&call(Some(&json!({"op": "unknown"}).to_string()))).unwrap();
+        assert_eq!(
+            unknown_caps["ok"]["features"]["pairing_guide"]["state"],
+            "unknown"
         );
     }
 

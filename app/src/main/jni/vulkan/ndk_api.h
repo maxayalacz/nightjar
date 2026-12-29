@@ -8,6 +8,7 @@
 #include <android/hardware_buffer.h>
 #include <android/choreographer.h>
 #include <android/native_window.h>
+#include <android/surface_control.h>
 #include <media/NdkImage.h>
 #include <media/NdkImageReader.h>
 #include <sys/types.h>
@@ -24,6 +25,40 @@ struct NdkApi {
     jobject (*ANativeWindow_toSurface)(JNIEnv* env, ANativeWindow* window);
     // Optional (API 28): HDR on a swapchain whose colour space the loader cannot list
     int32_t (*ANativeWindow_setBuffersDataSpace)(ANativeWindow* window, int32_t dataSpace);
+    // Optional (API 26-29): a buffer of our own on a layer above the window (vulkan_renderer_linear.cpp)
+    int (*AHardwareBuffer_allocate)(const AHardwareBuffer_Desc* desc, AHardwareBuffer** outBuffer);
+    int (*AHardwareBuffer_isSupported)(const AHardwareBuffer_Desc* desc);
+    int (*AHardwareBuffer_lock)(AHardwareBuffer* buffer, uint64_t usage, int32_t fence, const ARect* rect,
+                                void** outVirtualAddress);
+    int (*AHardwareBuffer_unlock)(AHardwareBuffer* buffer, int32_t* fence);
+    ASurfaceControl* (*ASurfaceControl_createFromWindow)(ANativeWindow* parent, const char* debugName);
+    void (*ASurfaceControl_release)(ASurfaceControl* control);
+    ASurfaceTransaction* (*ASurfaceTransaction_create)();
+    void (*ASurfaceTransaction_delete)(ASurfaceTransaction* transaction);
+    void (*ASurfaceTransaction_apply)(ASurfaceTransaction* transaction);
+    void (*ASurfaceTransaction_reparent)(ASurfaceTransaction* transaction, ASurfaceControl* control,
+                                         ASurfaceControl* newParent);
+    void (*ASurfaceTransaction_setVisibility)(ASurfaceTransaction* transaction, ASurfaceControl* control,
+                                              ASurfaceTransactionVisibility visibility);
+    void (*ASurfaceTransaction_setBuffer)(ASurfaceTransaction* transaction, ASurfaceControl* control,
+                                          AHardwareBuffer* buffer, int acquireFenceFd);
+    void (*ASurfaceTransaction_setGeometry)(ASurfaceTransaction* transaction, ASurfaceControl* control,
+                                            const ARect& source, const ARect& destination, int32_t transform);
+    void (*ASurfaceTransaction_setBufferTransparency)(ASurfaceTransaction* transaction, ASurfaceControl* control,
+                                                      ASurfaceTransactionTransparency transparency);
+    void (*ASurfaceTransaction_setBufferDataSpace)(ASurfaceTransaction* transaction, ASurfaceControl* control,
+                                                   ADataSpace dataSpace);
+    // Optional (API 29): a time for each picture, and what became of it (pyrowave-renderer/direct_screen.cpp)
+    void (*ASurfaceTransaction_setDesiredPresentTime)(ASurfaceTransaction* transaction, int64_t timeNs);
+    void (*ASurfaceTransaction_setOnComplete)(ASurfaceTransaction* transaction, void* context,
+                                              ASurfaceTransaction_OnComplete done);
+    void (*ASurfaceTransaction_setHdrMetadata_smpte2086)(ASurfaceTransaction* transaction, ASurfaceControl* control,
+                                                         AHdrMetadata_smpte2086* metadata);
+    void (*ASurfaceTransaction_setHdrMetadata_cta861_3)(ASurfaceTransaction* transaction, ASurfaceControl* control,
+                                                        AHdrMetadata_cta861_3* metadata);
+    int (*ASurfaceTransactionStats_getPresentFenceFd)(ASurfaceTransactionStats* stats);
+    int (*ASurfaceTransactionStats_getPreviousReleaseFenceFd)(ASurfaceTransactionStats* stats,
+                                                              ASurfaceControl* control);
 
     // libmediandk.so (API 24-26)
     media_status_t (*AImageReader_newWithUsage)(int32_t width, int32_t height, int32_t format,
@@ -58,6 +93,23 @@ struct NdkApi {
     void (*APerformanceHint_closeSession)(APerformanceHintSession* session);
     // Optional (API 34)
     int (*APerformanceHint_setThreads)(APerformanceHintSession* session, const pid_t* threadIds, size_t size);
+
+    // All of the functions for a layer above the window
+    bool hasSurfaceLayers() const {
+        return AHardwareBuffer_allocate && AHardwareBuffer_isSupported && AHardwareBuffer_lock &&
+               AHardwareBuffer_unlock && ASurfaceControl_createFromWindow && ASurfaceControl_release &&
+               ASurfaceTransaction_create && ASurfaceTransaction_delete && ASurfaceTransaction_apply &&
+               ASurfaceTransaction_reparent && ASurfaceTransaction_setVisibility && ASurfaceTransaction_setBuffer &&
+               ASurfaceTransaction_setGeometry && ASurfaceTransaction_setBufferTransparency &&
+               ASurfaceTransaction_setBufferDataSpace;
+    }
+
+    // And those that hand it one picture after another
+    bool hasSurfacePresents() const {
+        return hasSurfaceLayers() && ASurfaceTransaction_setDesiredPresentTime && ASurfaceTransaction_setOnComplete &&
+               ASurfaceTransaction_setHdrMetadata_smpte2086 && ASurfaceTransaction_setHdrMetadata_cta861_3 &&
+               ASurfaceTransactionStats_getPresentFenceFd && ASurfaceTransactionStats_getPreviousReleaseFenceFd;
+    }
 };
 
 // Loads the functions above. Returns nullptr if a required one is missing.

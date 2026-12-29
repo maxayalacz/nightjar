@@ -10,31 +10,49 @@
 
 mod a11y;
 mod app;
+#[cfg(any(target_os = "ios", target_os = "tvos", test))]
+mod apple_page_link;
+mod assist;
 mod autostart;
 mod autostream;
 mod cli;
 mod conn_test;
+mod control_channel;
 #[cfg(windows)]
 mod crash_dump;
 #[cfg(feature = "demo-library")]
 mod demo_driver;
 mod font_loader;
+mod from_moonlight;
 mod game_info;
+mod game_shortcut;
+mod games_outside;
 mod gui;
 mod hdr_calibration_render;
 mod hosts;
 mod hotkey_sdl;
 mod input_source;
+#[cfg(any(target_os = "ios", test))]
+mod iphone;
 mod link_channel;
 mod live_glass;
 mod logfile;
 mod logpipe;
+mod mcp_bridge;
+mod metered_notice;
 mod move_watch;
 mod network_test;
+#[cfg(any(target_os = "ios", target_os = "tvos", test))]
+mod one_pass;
 mod open_play;
 mod page_hosts;
+mod pictures;
 mod pin_clock;
+mod play_link;
 mod power;
+mod private_networks;
+#[cfg(any(target_os = "ios", target_os = "tvos", test))]
+mod queued_event;
 mod self_update;
 mod startup;
 mod tray;
@@ -43,6 +61,7 @@ mod update_check;
 mod update_net;
 mod window_place;
 mod wol;
+mod workstation;
 
 mod crates;
 pub use crates::*;
@@ -52,6 +71,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
+use nightjar_core::console::pictures::ChosenPictures;
 use nightjar_core::http::ClientIdentity;
 use nightjar_core::http::native_api::session::ActionId;
 use sdl3_sys::everything::*;
@@ -72,18 +92,18 @@ use ui::{Combo, Command, ConnectingView, Dialog, Launcher, Screen, View};
 struct App {
     window: *mut SDL_Window,
     renderer: *mut SDL_Renderer,
-    /// Windows: D3D11 device-loss recovery, remake guard, lost devices, and deferred reconnect.
-    #[cfg(windows)]
+    /// Windows/Linux: render device-loss recovery, remake guard, and deferred reconnect.
+    #[cfg(any(windows, target_os = "linux"))]
     recovery: render_device::Recovery,
     gui: Gui,
     /// The software renderer of a stream's overlay plane (`kms_scanout`) the gui's textures are
     /// on; null while they are on `renderer`.
     gui_overlay: *mut SDL_Renderer,
     store: Store,
-    host_store: nightjar_core::hosts::HostStore,
     identity_store: nightjar_core::hosts::IdentityStore,
     hosts: Hosts,
     launcher: Launcher,
+    work: workstation::WorkCoordinator,
     latency_bench: latency_bench::Bench,
     hdr_cal_painter: hdr_calibration_render::Painter,
     pads: Gamepads,
@@ -106,13 +126,9 @@ struct App {
     wake_relay_dirty: bool,
     streaming: Option<(Streaming, TimerResolution)>,
     loop_times: LoopTimes,
-    /// Session-lock observer for the running stream (started in `begin_stream`); while
-    /// the desktop is locked the pump mutes microphone and playback.
-    session_lock: Option<stream::session_lock::SessionLock>,
-    /// The locked state the pump last acted on, so lock handling is edge-triggered.
-    session_locked: bool,
-    /// Whether the microphone was already muted when the current lock began.
-    lock_mic_was_muted: bool,
+    /// Whether the computer is locked, watched from a stream's start (`begin_attempt`) until none
+    /// plays or comes back: meanwhile the streams' microphones and playback are muted.
+    lock_watch: stream::session_lock::LockWatch,
     overlay: StreamOverlay,
     pending_power_handed: std::collections::HashMap<u64, hosts::Handed>,
     /// The request that turns the PC's automatic bitrate off after the last stream, while it may
@@ -126,16 +142,47 @@ struct App {
     /// The launch the PC refused until the user confirms closing the app it runs, while the
     /// launcher asks (`Dialog::ConfirmReplace`).
     pending_replace: Option<Box<LaunchPlan>>,
+    /// The client command run of a start restarted automatically after a full-chroma refusal: its
+    /// start command already ran and its end command stays with the retried stream.
+    pending_client_commands: Option<Arc<nightjar_desktop_media::client_commands::ClientCommandSide>>,
     /// The PC and game being quit because the player chose quit on leave for it.
     quitting_on_leave: Option<(u64, String)>,
+    /// How many PCs had answered when the start's stream tip was last looked for (`tip_step`).
+    tip_pcs: usize,
     /// The message for a stream the PC failed, until the PC said why (`show_pending_end`).
     pending_end: Option<PendingEnd>,
+    /// A PC just added by its address, the page it was added on, and until when its first answer
+    /// starts the pairing (`pair_added_step`).
+    added: Option<(u64, Screen, Instant)>,
+    /// The card that asked for "Pair again" last, and the one its PC was met on (`paired_again`).
+    pair_again: Option<(u64, u64)>,
+    /// That card and the PC that has paired since, and until when it may say which network adapters
+    /// it has (`take_over_step`).
+    taking_over: Option<(u64, u64, Instant)>,
     identity: Option<Receiver<Result<ClientIdentity, String>>>,
     shortcut_file: Option<(bool, sdl::FileChoice)>,
+    /// Moonlight's settings file being chosen, and Moonlight's settings being read.
+    moonlight_file: Option<sdl::FileChoice>,
+    moonlight_read: Option<
+        Receiver<
+            Result<nightjar_core::hosts::moonlight::MoonlightSettings, from_moonlight::Problem>,
+        >,
+    >,
+    /// A backup being saved or restored (`app::backup`).
+    backup: app::backup::BackupStep,
     /// Where Export latency CSV saves the last stream's measurements, being chosen.
     latency_csv_file: Option<sdl::FileChoice>,
+    /// Active `.cube` file picker request for importing a 3D LUT into `(kind, display_id, display_name)`.
+    color_lut_file: Option<(
+        nightjar_policy::color_lut::LutKind,
+        String,
+        String,
+        sdl::FileChoice,
+    )>,
     /// A folder to download into, or a file to upload, being chosen for the shared folder browser.
     folder_pick: Option<(FolderPick, sdl::FileChoice)>,
+    /// A picture being chosen for a game, or loading.
+    choosing: pictures::Choosing,
     /// The network read for a start, which waits for it.
     network_query: Option<Receiver<network::Network>>,
     /// The network as the launcher shows and uses it between starts.
@@ -151,8 +198,16 @@ struct App {
     hdr_wait: Option<Instant>,
     /// The start a failed start's card offers to make again (`Command::RetryLaunch`).
     failed_launch: Option<(u64, i32, bool, LaunchKind)>,
+    /// What the player chose in the stream `failed_launch` goes back to.
+    kept: StreamKept,
     /// A pairing link from the system, until the launcher can ask about it.
     links: Arc<link_channel::Inbox>,
+    /// The page a link to a game opened, while that still means something (`play_link`).
+    link_page: Option<play_link::LinkPage>,
+    /// What the device's own search was told of the games (iPhone and iPad).
+    spotlight: games_outside::Spotlight,
+    /// What `nightjar json` asks this window.
+    control: control_channel::Desk,
     #[cfg(feature = "demo-library")]
     demo: demo_driver::Driver,
     waker: hosts::Waker,
@@ -172,8 +227,9 @@ struct App {
     quit_requested: bool,
     /// Under gamescope, hidden while a controller is in use outside streams.
     pointer: handheld::Pointer,
-    /// The stream being started plays in SDR although HDR was asked for (gamescope without HDR): its start says so.
-    hdr_note: bool,
+    /// Why the stream being started plays in SDR although HDR was asked for (gamescope without HDR,
+    /// or HDR at Auto straight to the display): its start says so.
+    hdr_note: Option<String>,
     /// The launcher keeps the screen awake for a while after controller input or a stream.
     screen_awake: sdl::LauncherAwake,
     /// What the stream being started plays without, straight to the display without the GPU renderer
@@ -189,14 +245,22 @@ struct App {
     dock_vrr_checked: bool,
     /// SteamOS BenQ GR10 dock VRR preflight warning (permission or failure), shown non-blockingly.
     dock_vrr_note: Option<String>,
-    /// The PC (by id) refused full chroma after this start's launch: the start made again for it
-    /// runs without it (`full_chroma::decide`).
-    full_chroma_off: Option<u64>,
+    /// Why the pending launch is resuming without full chroma.
+    full_chroma_off: Option<app::ChromaRetry>,
     running: bool,
     autostream: Option<autostream::Autostream>,
     cli: Option<cli::CliLaunch>,
+    /// The shortcut to a game being made (`game_shortcut`).
+    game_shortcut: Option<game_shortcut::Pending>,
     /// Dual screen mode: the second screen's process, for as long as this stream runs.
     second_screen: Option<second_screen::Companion>,
+    /// Split screen: two PCs' streams sharing the window (`app::split`), from its start until
+    /// one side is left.
+    split: Option<app::SplitScreen>,
+    /// When a split screen side ended for good and the other took the whole screen: for a moment,
+    /// input left from ending the side (a held Start, Escape, B) acts on neither the side left nor
+    /// its reconnect (`App::split_takeover_exit`).
+    split_takeover: Option<std::time::Instant>,
     /// The 4:4:4 and 10-bit decoder check for a decoder and the formats it checked, done at the
     /// first launch that asks: the decoder stays the same while Nightjar runs, and a renderer
     /// switch drops it.
@@ -213,6 +277,10 @@ struct App {
     // Linux & macOS (Unix): Windows manages calibration swapchain switching in `win_renderer.rs`.
     #[cfg(unix)]
     hdr_calibration_swapchain: UnixHdrCalibrationSwapchain,
+    /// Windows: the window's display shows HDR (`App::window_shows_hdr`), kept for the calibration
+    /// page, which asks each frame. Settings, the way to it, and display events refresh it.
+    #[cfg(windows)]
+    calibration_display_hdr: bool,
     /// Active Linux tty/KMS HDR10 calibration planes (`nightjar#313`).
     #[cfg(target_os = "linux")]
     kms_hdr_cal: Option<stream::kms_hdr_calibration::KmsHdrCalibration>,
@@ -235,12 +303,12 @@ struct App {
     renderer_choice_retry: Option<Instant>,
     /// When the SDR renderer after an HDR stream (`leave_hdr_after_stream`) that found the device
     /// still in use asks again.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "tvos"))]
     hdr_leave_retry: Option<Instant>,
     /// The stream start that waits for the PIN screen.
     pin_pending: Option<PinPending>,
     /// Selecting a game waits for the PC to say who plays it.
-    select_read: bool,
+    select_read: SelectRead,
     /// The reads for the open "Now playing on ...".
     move_watch: move_watch::MoveWatch,
     /// This launch's update check (Windows); command-line and test streams make none.
@@ -258,18 +326,67 @@ struct App {
     hdr_probed_for_settings: bool,
     /// A save failed this run and the player was told: the one notice a run gives for it.
     save_failed_told: bool,
+    /// Optional localhost MCP IPC bridge (enabled by settings or `--enable-mcp-bridge`).
+    mcp_bridge: Option<mcp_bridge::McpBridge>,
+    /// CLI flags controlling MCP bridge auto-start and opt-in override without mutating settings.
+    mcp_bridge_cli: cli::McpBridgeCli,
+    /// Last synced MCP settings tuple for zero-allocation hot-path change detection.
+    mcp_settings_sig: (bool, bool, u32, u32, bool, bool),
+    /// When `launcher.assist` was last read from the bridge.
+    assist_viewed: Option<Instant>,
     /// Events queued by iOS's `SDL_AppEvent` callback for the next `SDL_AppIterate` pass.
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+    pending_ios_events: Vec<queued_event::QueuedEvent>,
     #[cfg(target_os = "ios")]
-    pending_ios_events: Vec<SDL_Event>,
+    iphone: iphone::Phone,
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
 mod ios_main {
     use super::*;
     use std::cell::RefCell;
     use std::ffi::{c_char, c_int, c_void};
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+
+    use crate::one_pass::OnePass;
+
+    /// The passes a picture or a controller starts, beside those of SDL's display link.
+    static PASS: OnePass = OnePass::new();
+    /// The app's state for them, null before `app_init` and from `app_quit` on.
+    static STATE: AtomicPtr<IosState> = AtomicPtr::new(std::ptr::null_mut());
+    /// A controller's input changed since the last pass read the controllers.
+    static PAD_MOVED: AtomicBool = AtomicBool::new(false);
+
+    /// Starts a pass soon, from any thread: a decoded picture or a notice waits for one.
+    pub(crate) fn wake() {
+        if PASS.request() {
+            ios_bridge::on_main(run_pass);
+        }
+    }
+
+    /// Whether to read the controllers in this pass, however short ago the last one did.
+    pub(crate) fn take_pad_moved() -> bool {
+        PAD_MOVED.swap(false, Ordering::AcqRel)
+    }
+
+    extern "C" fn pad_moved() {
+        PAD_MOVED.store(true, Ordering::Release);
+        wake();
+    }
+
+    /// The pass `wake` queued, on the main queue.
+    extern "C" fn run_pass() {
+        if !PASS.begin() {
+            return;
+        }
+        let state = STATE.load(Ordering::Acquire);
+        if !state.is_null() {
+            // SAFETY: the live state, on the main thread, which also runs `app_quit`. SDL learns of an
+            // app that ends from its own next pass: `App::running` stays false.
+            let _ = unsafe { app_iterate(state.cast()) };
+        }
+    }
 
     struct IosState {
         app: RefCell<App>,
@@ -277,7 +394,23 @@ mod ios_main {
         need_suspend: AtomicBool,
         need_resume: AtomicBool,
         need_low_mem: AtomicBool,
-        events: Mutex<Vec<SDL_Event>>,
+        events: Mutex<Vec<queued_event::QueuedEvent>>,
+    }
+
+    impl IosState {
+        fn suspend_if_pending(&self) {
+            crate::one_pass::suspend_if_pending(&self.app, &self.need_suspend, |app| {
+                let window = app.window;
+                #[cfg(target_os = "ios")]
+                app.phone_away(false);
+                private_networks::background(app.streaming.is_some() || app.attempts.is_busy());
+                app.ui_feedback.suspend_for_stream();
+                if let Some((streaming, _)) = app.streaming.as_mut() {
+                    streaming.suspend_for_background(window, &mut app.pads);
+                }
+                app.save_for_next_run();
+            });
+        }
     }
 
     pub(super) fn enter() {
@@ -285,7 +418,12 @@ mod ios_main {
         nightjar_core::http::set_app_version(VERSION);
         // SAFETY: SDL_RunApp hands control to UIKit's UIApplicationMain and invokes `sdl_main`.
         let code = unsafe {
-            SDL_RunApp(0, std::ptr::null_mut(), Some(sdl_main), std::ptr::null_mut())
+            SDL_RunApp(
+                0,
+                std::ptr::null_mut(),
+                Some(sdl_main),
+                std::ptr::null_mut(),
+            )
         };
         if code != 0 {
             std::process::exit(code);
@@ -324,6 +462,8 @@ mod ios_main {
             },
             None,
             false,
+            cli::McpBridgeCli::default(),
+            None,
         ) {
             Ok(app) => {
                 let state = Box::new(IosState {
@@ -334,9 +474,18 @@ mod ios_main {
                     need_low_mem: AtomicBool::new(false),
                     events: Mutex::new(Vec::new()),
                 });
+                let state = Box::into_raw(state);
+                STATE.store(state, Ordering::Release);
+                ios_bridge::watch_pads(pad_moved);
                 // SAFETY: `appstate` is owned by SDL until `app_quit` reclaims it.
                 unsafe {
-                    *appstate = Box::into_raw(state).cast();
+                    *appstate = state.cast();
+                    #[cfg(target_os = "ios")]
+                    {
+                        SDL_AddEventWatch(Some(ios_bridge::watch_events), std::ptr::null_mut());
+                        // A connected monitor with the picture has refreshes of its own.
+                        ios_bridge::monitor::set_tick(Some(monitor_tick), *appstate);
+                    }
                 }
                 SDL_APP_CONTINUE
             }
@@ -349,10 +498,7 @@ mod ios_main {
         }
     }
 
-    unsafe extern "C" fn app_event(
-        appstate: *mut c_void,
-        event: *mut SDL_Event,
-    ) -> SDL_AppResult {
+    unsafe extern "C" fn app_event(appstate: *mut c_void, event: *mut SDL_Event) -> SDL_AppResult {
         if appstate.is_null() || event.is_null() {
             return SDL_APP_CONTINUE;
         }
@@ -362,30 +508,29 @@ mod ios_main {
         let kind = SDL_EventType(unsafe { ev.r#type });
         match kind {
             SDL_EVENT_WILL_ENTER_BACKGROUND => {
+                PASS.close();
                 if !state.backgrounded.swap(true, Ordering::SeqCst) {
+                    #[cfg(target_os = "tvos")]
+                    ios_bridge::cover_login(true);
+                    platform_hooks::hide_network_login();
                     ios_bridge::stop_haptics();
-                    if let Ok(mut app) = state.app.try_borrow_mut() {
-                        let app = &mut *app;
-                        let window = app.window;
-                        app.ui_feedback.suspend_for_stream();
-                        if let Some((streaming, _)) = app.streaming.as_mut() {
-                            streaming.suspend_for_background(window, &mut app.pads);
-                        }
-                        app.save_for_next_run();
-                    } else {
-                        state.need_suspend.store(true, Ordering::SeqCst);
-                    }
+                    state.need_suspend.store(true, Ordering::SeqCst);
+                    state.suspend_if_pending();
                 }
                 SDL_APP_CONTINUE
             }
             SDL_EVENT_DID_ENTER_BACKGROUND => {
                 state.backgrounded.store(true, Ordering::SeqCst);
+                #[cfg(target_os = "tvos")]
+                sdl::forget_tv_hdr();
                 SDL_APP_CONTINUE
             }
             SDL_EVENT_WILL_ENTER_FOREGROUND => SDL_APP_CONTINUE,
             SDL_EVENT_DID_ENTER_FOREGROUND => {
+                if let Ok(mut events) = state.events.lock() {
+                    events.retain(queued_event::QueuedEvent::survives_background);
+                }
                 state.backgrounded.store(false, Ordering::SeqCst);
-                state.need_suspend.store(false, Ordering::SeqCst);
                 state.need_resume.store(true, Ordering::SeqCst);
                 SDL_APP_CONTINUE
             }
@@ -409,7 +554,8 @@ mod ios_main {
             }
             _ => {
                 if let Ok(mut q) = state.events.lock() {
-                    q.push(ev);
+                    // SAFETY: SDL delivers it now; nothing has pumped since.
+                    q.push(unsafe { queued_event::QueuedEvent::new(&ev) });
                 }
                 SDL_APP_CONTINUE
             }
@@ -422,25 +568,20 @@ mod ios_main {
         }
         // SAFETY: `appstate` points to the live `IosState` on the UIKit main thread.
         let state = unsafe { &*(appstate as *const IosState) };
+        state.suspend_if_pending();
         if state.backgrounded.load(Ordering::SeqCst) {
-            if state.need_suspend.swap(false, Ordering::SeqCst)
-                && let Ok(mut app) = state.app.try_borrow_mut()
-            {
-                let app = &mut *app;
-                let window = app.window;
-                app.ui_feedback.suspend_for_stream();
-                if let Some((streaming, _)) = app.streaming.as_mut() {
-                    streaming.suspend_for_background(window, &mut app.pads);
-                }
-                app.save_for_next_run();
-            }
             // Never submit Metal / GPU commands while iOS has backgrounded the app.
             return SDL_APP_CONTINUE;
         }
         let Ok(mut app) = state.app.try_borrow_mut() else {
+            // Something in a pass ran the main run loop, a system dialog for instance, and that
+            // started this one inside it.
+            PASS.missed();
             return SDL_APP_CONTINUE;
         };
-        if state.need_resume.swap(false, Ordering::SeqCst) {
+        let resuming = state.need_resume.swap(false, Ordering::SeqCst);
+        if resuming {
+            private_networks::foreground();
             app.window_changed = true;
             let window = app.window;
             if let Some((streaming, _)) = app.streaming.as_mut() {
@@ -457,23 +598,40 @@ mod ios_main {
         {
             app.pending_ios_events.append(&mut q);
         }
+        // A stream can end before its event poll, and a reconnect can fail in this pass.
+        // Discard their page links before either transition can make the launcher ready.
+        if app.apple_page_link_blocked() {
+            app.pending_ios_events
+                .retain(|event| !event.is_apple_page_link());
+        }
         app.step();
+        #[cfg(target_os = "tvos")]
+        if resuming && !state.backgrounded.load(Ordering::SeqCst) {
+            ios_bridge::cover_login(false);
+        }
+        #[cfg(target_os = "tvos")]
+        ios_bridge::back_leaves(
+            app.window,
+            app.launcher.back_leaves && app.streaming.is_none() && !app.start_waits(),
+        );
+        #[cfg(target_os = "ios")]
+        {
+            app.phone_step();
+            app.pace_display();
+            app.hold_edge_swipes();
+            app.follow_monitor_want();
+            let window = app.window;
+            app.gui.follow_screen_reader(window);
+        }
         let keep_running = app.running;
+        let streaming = keep_running && app.streaming.is_some();
         drop(app);
+        if PASS.ended(streaming && !state.backgrounded.load(Ordering::SeqCst)) {
+            ios_bridge::on_main(run_pass);
+        }
         // Drain any background suspend deferred while `app.step()` held the `RefCell` borrow,
         // since UIKit pauses `app_iterate` immediately upon entering the background.
-        if state.backgrounded.load(Ordering::SeqCst)
-            && state.need_suspend.swap(false, Ordering::SeqCst)
-            && let Ok(mut app) = state.app.try_borrow_mut()
-        {
-            let app = &mut *app;
-            let window = app.window;
-            app.ui_feedback.suspend_for_stream();
-            if let Some((streaming, _)) = app.streaming.as_mut() {
-                streaming.suspend_for_background(window, &mut app.pads);
-            }
-            app.save_for_next_run();
-        }
+        state.suspend_if_pending();
         if keep_running {
             SDL_APP_CONTINUE
         } else {
@@ -481,11 +639,35 @@ mod ios_main {
         }
     }
 
+    /// A refresh of the connected monitor: one more turn of the loop, unless one is under way.
+    #[cfg(target_os = "ios")]
+    unsafe extern "C" fn monitor_tick(appstate: *mut c_void) {
+        // SAFETY: the state `app_init` made; `app_quit` stops these calls before it frees it. SDL's
+        // next own turn reads whether the app goes on running.
+        unsafe { app_iterate(appstate) };
+    }
+
     unsafe extern "C" fn app_quit(appstate: *mut c_void, _result: SDL_AppResult) {
+        PASS.close();
+        STATE.store(std::ptr::null_mut(), Ordering::Release);
         if !appstate.is_null() {
+            #[cfg(target_os = "ios")]
+            // SAFETY: on the main thread, before the state goes.
+            unsafe {
+                ios_bridge::monitor::set_tick(None, std::ptr::null_mut());
+                ios_bridge::monitor::hide();
+            }
             // SAFETY: `appstate` was created with `Box::into_raw` in `app_init` and is freed once here.
             let state = unsafe { Box::from_raw(appstate as *mut IosState) };
             let mut app = state.app.into_inner();
+            #[cfg(target_os = "ios")]
+            // SAFETY: unregister the same callback and userdata installed by app_init.
+            unsafe {
+                SDL_RemoveEventWatch(Some(ios_bridge::watch_events), std::ptr::null_mut())
+            };
+            #[cfg(target_os = "ios")]
+            app.phone_away(true);
+            ios_bridge::hold_full_rate(false);
             eprintln!("nightjar: leaving");
             app.shutdown();
         }
@@ -493,13 +675,30 @@ mod ios_main {
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
 fn main() {
+    if private_networks::check_requested() {
+        return;
+    }
     ios_main::enter();
 }
 
-#[cfg(not(target_os = "ios"))]
+/// `screenshots` beside the settings, or on iPhone and iPad, where nobody can open that folder,
+/// `Screenshots` in Nightjar's folder of the Files app.
+fn default_screenshot_dir(store: &Store) -> PathBuf {
+    config::downloads_dir()
+        .filter(|_| cfg!(target_os = "ios"))
+        .map_or_else(
+            || store.dir().join("screenshots"),
+            |folder| folder.join("Screenshots"),
+        )
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 fn main() {
+    if private_networks::check_requested() {
+        return;
+    }
     // Before any thread starts and anything loads Vulkan: the loader sees the bundled driver only.
     #[cfg(target_os = "macos")]
     stream::pyrowave_sdk::own_vulkan::prepare_environment();
@@ -511,16 +710,47 @@ fn main() {
     LAUNCH.get_or_init(std::time::Instant::now);
     // Every request to a host says which Nightjar asks: `User-Agent: Nightjar/<version>`.
     nightjar_core::http::set_app_version(VERSION);
-    // Package checks run without a window: `nightjar --check-pyrowave <report file>`.
+    // Checks of a package and of a device run without a window: `nightjar --check-pyrowave <report
+    // file>`, and on Linux `--check-decoders`.
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|flag| flag == "--check-pyrowave") {
+    let check: Option<fn(&std::path::Path) -> i32> =
+        match args.next().as_deref().and_then(|flag| flag.to_str()) {
+            Some("--check-pyrowave") => Some(stream::pyrowave_mode::package_check),
+            #[cfg(target_os = "linux")]
+            Some("--check-decoders") => Some(|report| {
+                use std::io::Write;
+                use std::os::fd::{AsFd, AsRawFd};
+
+                // Driver and codec libraries can print device names and paths to either file
+                // descriptor. This one-shot command exits immediately after writing the report.
+                let output = std::io::stderr().as_fd().try_clone_to_owned();
+                let Ok(null) = std::fs::File::options().write(true).open("/dev/null") else {
+                    return 1;
+                };
+                for fd in [libc::STDOUT_FILENO, libc::STDERR_FILENO] {
+                    // SAFETY: null stays open, before spawning workers or loading Mesa.
+                    if unsafe { libc::dup2(null.as_raw_fd(), fd) } < 0 {
+                        return 1;
+                    }
+                }
+                amd_decode::request_with(
+                    startup::saved_amd_low_latency_decode(),
+                    amd_decode::system_has_battery(),
+                );
+                let (code, text) = stream::pipeline::check_decoders(report);
+                if let Ok(output) = output {
+                    let _ = std::fs::File::from(output).write_all(text.as_bytes());
+                }
+                code
+            }),
+            _ => None,
+        };
+    if let Some(check) = check {
         let Some(report) = args.next() else {
-            eprintln!("nightjar: --check-pyrowave needs a report file");
+            eprintln!("nightjar: a check needs a report file");
             std::process::exit(64);
         };
-        std::process::exit(stream::pyrowave_mode::package_check(std::path::Path::new(
-            &report,
-        )));
+        std::process::exit(check(std::path::Path::new(&report)));
     }
     // Frontends start a stream directly (see `cli`); a release build has no console to print to.
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -540,6 +770,13 @@ fn main() {
     let (args, kms_flag) = kms::split_flag(args);
     kms::set_flag(kms_flag);
     let (args, disable_ui_gamepad) = cli::split_disable_ui_gamepad(args);
+    let (args, mcp_bridge_cli) = match cli::split_mcp_bridge(args) {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("nightjar: {e}");
+            std::process::exit(64);
+        }
+    };
     let (args, second_screen_join) = second_screen::split_join(args);
     let usage_box = cli::shows_usage_box(cli::HAS_CONSOLE, &args);
     let (mut launch, link) = match cli::parse(args) {
@@ -556,6 +793,11 @@ fn main() {
                 }
             };
             std::process::exit(code);
+        }
+        // `json`: one object on stdout, then out, without a window or the log.
+        Ok(cli::Parsed::Json(request)) => {
+            cli::use_parent_console();
+            std::process::exit(cli::run_json(&request));
         }
         // `wake-relay`: status lines on stdout until stopped, without a window or the log.
         Ok(cli::Parsed::WakeRelay(relay)) => {
@@ -638,6 +880,20 @@ fn main() {
         Ok(dir) => crash_dump::install(&dir),
         Err(e) => eprintln!("nightjar: crash dumps off: no logs folder: {e}"),
     }
+    // A restore waits for a start with nothing open yet. A second screen reads the first's files.
+    let mut restore_failed = None;
+    if !second_screen::this_process()
+        && let Ok(dir) = config::config_dir()
+    {
+        match config::backup::apply_pending(&dir) {
+            Ok(true) => eprintln!("nightjar: the backup is restored"),
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("nightjar: restoring the backup failed: {}", e.why);
+                restore_failed = Some(e);
+            }
+        }
+    }
     let error_box = cli::shows_error_box(launch.as_ref());
     if let Err(e) = run(
         launch,
@@ -647,6 +903,8 @@ fn main() {
         },
         link,
         disable_ui_gamepad,
+        mcp_bridge_cli,
+        restore_failed,
     ) {
         eprintln!("nightjar: {e}");
         if error_box {
@@ -668,14 +926,24 @@ fn main() {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 fn run(
     launch: Option<cli::Launch>,
     started: open_play::Started,
     link: Option<String>,
     cli_disable_ui_gamepad: bool,
+    mcp_bridge_cli: cli::McpBridgeCli,
+    restore_failed: Option<config::backup::RestoreError>,
 ) -> Result<(), String> {
-    let Some(mut app) = init_app_or_restart(launch, started, link, cli_disable_ui_gamepad)? else {
+    let Some(mut app) = init_app_or_restart(
+        launch,
+        started,
+        link,
+        cli_disable_ui_gamepad,
+        mcp_bridge_cli,
+        restore_failed,
+    )?
+    else {
         return Ok(());
     };
     while app.running {
@@ -684,25 +952,43 @@ fn run(
     finish_app(*app)
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 fn init_app_or_restart(
     launch: Option<cli::Launch>,
     started: open_play::Started,
     link: Option<String>,
     cli_disable_ui_gamepad: bool,
+    mcp_bridge_cli: cli::McpBridgeCli,
+    restore_failed: Option<config::backup::RestoreError>,
 ) -> Result<Option<Box<App>>, String> {
-    init_app_inner(launch, started, link, cli_disable_ui_gamepad)
+    init_app_inner(
+        launch,
+        started,
+        link,
+        cli_disable_ui_gamepad,
+        mcp_bridge_cli,
+        restore_failed,
+    )
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
 fn init_app(
     launch: Option<cli::Launch>,
     started: open_play::Started,
     link: Option<String>,
     cli_disable_ui_gamepad: bool,
+    mcp_bridge_cli: cli::McpBridgeCli,
+    restore_failed: Option<config::backup::RestoreError>,
 ) -> Result<Box<App>, String> {
-    init_app_inner(launch, started, link, cli_disable_ui_gamepad)?
-        .ok_or_else(|| "unexpected restart request on iOS".to_owned())
+    init_app_inner(
+        launch,
+        started,
+        link,
+        cli_disable_ui_gamepad,
+        mcp_bridge_cli,
+        restore_failed,
+    )?
+    .ok_or_else(|| "unexpected restart request on iOS".to_owned())
 }
 
 fn init_app_inner(
@@ -710,6 +996,8 @@ fn init_app_inner(
     started: open_play::Started,
     link: Option<String>,
     cli_disable_ui_gamepad: bool,
+    mcp_bridge_cli: cli::McpBridgeCli,
+    restore_failed: Option<config::backup::RestoreError>,
 ) -> Result<Option<Box<App>>, String> {
     startup::register_hooks();
     startup::init_sdl()?;
@@ -722,11 +1010,21 @@ fn init_app_inner(
     } else {
         store
     };
-    let host_store =
-        nightjar_core::hosts::HostStore::open(store.dir()).with_read_only(store.is_read_only());
+    if !second_screen::this_process() && !store.is_read_only() && !cfg!(feature = "demo-library") {
+        nightjar_desktop_media::client_commands::run_pending_notes(&store);
+    }
     let identity_store =
         nightjar_core::hosts::IdentityStore::open(store.dir()).with_read_only(store.is_read_only());
+    // Asked before anything here saves them.
+    let nothing_saved = store.is_new();
+    let new_install = cfg!(target_os = "ios") && nothing_saved;
     let settings = store.settings();
+    private_networks::open(&store, settings.internet_play);
+    if !settings.stream_tips
+        && let Err(error) = store.disable_tips(std::iter::empty())
+    {
+        eprintln!("nightjar: could not finish disabling stream tips: {error}");
+    }
     // Whole frames under VRR Automatic starts on Windows V-Sync for a monitor an earlier run found
     // not refreshing on present, and this run keeps the monitors it finds (`stream::scan_sync`).
     // The folder comes first: the restore drops the output names older versions kept.
@@ -742,8 +1040,7 @@ fn init_app_inner(
     stream::scan_sync::restore(&store.scan_untrusted().displays);
     let profiles = store.profiles();
     let mappings = store.controller_mappings();
-    let hosts =
-        host_store.load_records::<config::HostRecord, _>(config::keep_readable_settings_value);
+    let hosts = store.hosts();
     let (gpu, vulkan_video) = startup::choose_renderer_gpu(&settings, &hosts, &profiles);
 
     // The GPU before the renderer: Windows applies Nightjar's graphics preference at a start, so
@@ -752,7 +1049,7 @@ fn init_app_inner(
     if !second_screen::this_process()
         && gpu_adapters::choose_at_start(
             settings.graphics_card,
-            any_yuv444_asked(&store, &settings),
+            any_yuv444_asked(&settings, &hosts, &profiles),
             store.dir(),
         )
     {
@@ -791,6 +1088,13 @@ fn init_app_inner(
             event.r#type = wake_event;
             SDL_PushEvent(&mut event);
         }
+        #[cfg(any(target_os = "ios", target_os = "tvos"))]
+        ios_main::wake();
+    });
+
+    store.on_late_failure({
+        let waker = waker.clone();
+        move || waker()
     });
 
     let mut gui = Gui::new();
@@ -801,20 +1105,26 @@ fn init_app_inner(
     }
     startup::show_window(window, defer_fullscreen);
     theme::apply(&gui.ctx);
-    let display = display_of(window);
+    let display = stream_display_of(window);
     gui.set_refresh(display.refresh_hz);
     shortcuts::set_hotkeys(store.hotkeys());
     let mut launcher = Launcher::new(settings.clone(), profiles, store.shortcuts(), display);
+    launcher.pad_shortcuts = Some(store.pad_shortcuts());
     launcher.ios = cfg!(target_os = "ios");
+    // The Apple TV app draws the webOS app's TV interface: a remote or a controller, no touch.
+    launcher.tv = cfg!(target_os = "tvos");
     launcher.hdr_display = sdl::display_hdr_capable(window, renderer);
     launcher.profiles.screen = screen_of(window);
     launcher.hdr_calibration_store = store.hdr_calibrations();
+    launcher.color_lut_store = store.color_luts();
     if let Some(screen) = &launcher.profiles.screen {
         launcher.current_display_id = screen.id.clone();
         launcher.current_display_name = screen.name.clone();
     } else {
-        launcher.current_display_id = format!("display:{}x{}", display.width, display.height);
-        launcher.current_display_name = format!("{}x{}", display.width, display.height);
+        // Leave unknown displays unassigned rather than synthesizing a resolution-only ID that
+        // could accidentally share calibration across distinct monitors of the same resolution.
+        launcher.current_display_id.clear();
+        launcher.current_display_name.clear();
     }
     // SAFETY: a live window.
     launcher.fullscreen_modes = fullscreen_modes(unsafe { SDL_GetDisplayForWindow(window) });
@@ -822,6 +1132,8 @@ fn init_app_inner(
     launcher.system_light = sdl::system_light();
     // SAFETY: a query without arguments, on the main thread after SDL_Init.
     launcher.screen_keyboard = unsafe { SDL_HasScreenKeyboardSupport() };
+    launcher.touch_screen = stream::finger_taps::OFFERED && startup::has_touch_screen();
+    launcher.taps_kept = stream::finger_taps::system_keeps_taps();
     #[cfg(target_os = "linux")]
     {
         launcher.wayland = sdl::video_driver() == "wayland";
@@ -841,6 +1153,9 @@ fn init_app_inner(
     } else {
         pin_ui::PinLock::open(store.dir())
     });
+    launcher.game_shortcuts = game_shortcut::offered();
+    launcher.play_links = play_link::offered();
+    launcher.client_commands = nightjar_desktop_media::client_commands::offered();
     launcher.favourites = store.favourites();
     launcher.hidden_games = store.hidden_games();
     launcher.system_languages = sdl::preferred_languages();
@@ -853,25 +1168,39 @@ fn init_app_inner(
     }
     // A frontend's start ends with its stream, and a link waiting behind it would be lost: the
     // link starts its own window then.
-    if launch.is_none()
+    if launch.as_ref().is_none_or(|launch| launch.keep_open)
         && !cfg!(feature = "demo-library")
         && let Err(e) = link_channel::listen(links.clone(), waker.clone())
     {
         eprintln!("nightjar: pairing links do not come to this window: {e}");
     }
+    // Every window that can stream, a frontend's start too: Steam starts those.
+    let control = if cfg!(feature = "demo-library") || second_screen::this_process() {
+        control_channel::Desk::default()
+    } else {
+        control_channel::listen(waker.clone()).unwrap_or_else(|e| {
+            eprintln!("nightjar: `nightjar json` does not reach this window: {e}");
+            control_channel::Desk::default()
+        })
+    };
     #[cfg(not(feature = "demo-library"))]
-    let records =
-        host_store.load_records::<config::HostRecord, _>(config::keep_readable_settings_value);
+    let records = store.hosts();
     #[cfg(feature = "demo-library")]
     let records = ui::demo::records();
     // An install from before Home's setup card that has a PC paired made its first pairing long ago.
     if records
         .iter()
         .any(|record| record.server_certificate.is_some())
-        && launcher.paired_before_setup_card()
+        && launcher.paired_before_setup_card(nothing_saved)
         && let Err(e) = store.save_settings(&launcher.settings)
     {
         eprintln!("nightjar: saving settings failed: {e}");
+    }
+    if new_install && ios_bridge::known_foldable() {
+        launcher.settings.start_on_duo();
+        if let Err(e) = store.save_settings(&launcher.settings) {
+            eprintln!("nightjar: saving settings failed: {e}");
+        }
     }
     // The demo library looks for nobody, and the second screen streams from the first's PC.
     let mut hosts = if cfg!(feature = "demo-library") || second_screen::this_process() {
@@ -879,20 +1208,30 @@ fn init_app_inner(
     } else {
         Hosts::new(records, waker.clone())
     };
-    hosts.set_wake_on_lan(
-        launcher
-            .profiles
-            .settings(
-                &launcher.settings,
-                launcher.network.kind(&launcher.profiles.home_wifi),
-            )
-            .wake_on_lan,
-    );
+    hosts.set_wake_on_lan(launcher.wake_enabled_for(None));
+    hosts.pair_with_key_of(identity_store.clone());
+    let mut by_command_line = false;
     let cli = match launch {
         Some(_) if std::env::var_os("NIGHTJAR_AUTOSTREAM").is_some() => {
             return Err("--host and NIGHTJAR_AUTOSTREAM both ask for a stream; give one".into());
         }
-        Some(launch) => Some(cli::CliLaunch::new(launch, &hosts)?),
+        Some(launch) => {
+            by_command_line = true;
+            let keep_open = launch.keep_open;
+            match cli::CliLaunch::new(launch, &hosts) {
+                Ok(start) => Some(start),
+                // A shortcut to a PC that was removed or unpaired since.
+                Err(why) if keep_open => {
+                    eprintln!("nightjar: the shortcut cannot start: {why}");
+                    launcher.message(
+                        tr("The stream could not start"),
+                        tr("This PC is no longer in your list, or it is not paired."),
+                    );
+                    None
+                }
+                Err(why) => return Err(why),
+            }
+        }
         None => None,
     };
     hosts.load_cached_libraries(&store);
@@ -900,17 +1239,26 @@ fn init_app_inner(
         hosts.load_wake_relay_keys(store.dir());
     }
     hosts.load_cached_hubs(&store);
+    hosts.set_chosen(ChosenPictures::open(store.dir()).list());
+    let choosing = pictures::Choosing::new();
     // SteamGridDB and IGDB with the player's keys; the demo and the second screen stay offline.
     if !cfg!(feature = "demo-library") && !second_screen::this_process() {
         let agent = "Nightjar".to_string();
         let keys = game_info::load_keys(store.dir());
-        hosts.set_game_info(std::sync::Arc::new(game_info::GameInfo::new(
+        let info = Arc::new(game_info::GameInfo::new(
             store.dir(),
             keys,
             Box::new(game_info::Https(update_net::Native::new(agent))),
-        )));
+        ));
+        hosts.set_game_info(info.clone());
+        if !store.is_read_only() {
+            launcher.covers = Some(choosing.service(info, waker.clone()));
+        }
     }
     launcher.game_info_keys = hosts.game_info_keys();
+    if !second_screen::this_process() && !store.is_read_only() {
+        launcher.from_moonlight = from_moonlight::offer();
+    }
     {
         // Open on Home when it is on and some PC has a library to show.
         let hosts_view = hosts.ui_view();
@@ -952,7 +1300,11 @@ fn init_app_inner(
                         crate::strings::tr(crate::strings::PAIRING_KEY_UNREADABLE)
                     );
                     // The first-run screen keeps saying this (identity_error); a toast now, no modal over startup.
-                    launcher.toast(format!("{}: {}", crate::strings::tr("No pairing key"), reason));
+                    launcher.toast(format!(
+                        "{}: {}",
+                        crate::strings::tr("No pairing key"),
+                        reason
+                    ));
                     launcher.identity_error = Some(reason);
                     identity_unreadable = true;
                     None
@@ -965,25 +1317,34 @@ fn init_app_inner(
                     "{} ({e})",
                     crate::strings::tr(crate::strings::PAIRING_KEY_UNREADABLE)
                 );
-                launcher.toast(format!("{}: {}", crate::strings::tr("No pairing key"), reason));
+                launcher.toast(format!(
+                    "{}: {}",
+                    crate::strings::tr("No pairing key"),
+                    reason
+                ));
                 launcher.identity_error = Some(reason);
                 identity_unreadable = true;
                 None
             }
         }
     };
+    if let Some(error) = &restore_failed {
+        let (title, body) = app::backup::restore_failed(error);
+        launcher.notify(title, body);
+    }
     let screenshot_dir = std::env::var_os("NIGHTJAR_SCREENSHOT_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| store.dir().join("screenshots"));
+        .unwrap_or_else(|| default_screenshot_dir(&store));
     let mut pads = Gamepads::default();
     pads.mappings = mappings;
     pads.configure(&settings);
     pads.set_sc26_waker(Some(waker.clone()));
+    let shows_launcher = !cfg!(feature = "demo-library")
+        && cli.is_none()
+        && std::env::var_os("NIGHTJAR_AUTOSTREAM").is_none();
     let updates = update_check::Updates::start(
-        settings.check_updates
-            && !cfg!(feature = "demo-library")
-            && cli.is_none()
-            && std::env::var_os("NIGHTJAR_AUTOSTREAM").is_none(),
+        settings.check_updates && shows_launcher,
+        shows_launcher,
         waker.clone(),
         store.dir().join("update-skipped.txt"),
     );
@@ -992,7 +1353,7 @@ fn init_app_inner(
         &mut launcher,
         &hosts,
         open_play::opened_by_player(
-            cli.is_some(),
+            by_command_line,
             std::env::var_os("NIGHTJAR_AUTOSTREAM").is_some(),
             opened_by_link,
         ),
@@ -1000,18 +1361,34 @@ fn init_app_inner(
     );
     let store_dir = store.dir().to_path_buf();
     let store_read_only = store.is_read_only();
+    let mcp_settings_sig = (
+        settings.mcp_computer_use_enabled,
+        settings.mcp_require_session_approval,
+        settings.mcp_human_takeover_cooldown_ms,
+        settings.mcp_max_actions_per_sec,
+        settings.mcp_spectator_virtual_display,
+        settings.mcp_troubleshooting_enabled,
+    );
+    let mut mcp_bridge = None;
+    (_, launcher.mcp_bridge_status) =
+        mcp_bridge::follow(&mut mcp_bridge, &settings, &mcp_bridge_cli, &waker);
+    if let ui::McpBridgeStatus::Failed(error) = &launcher.mcp_bridge_status
+        && mcp_bridge_cli.asks_for_bridge()
+    {
+        return Err(error.clone());
+    }
     let mut app = App {
         window,
         renderer,
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         recovery: render_device::Recovery::default(),
         gui,
         gui_overlay: std::ptr::null_mut(),
         store,
-        host_store,
         identity_store,
         hosts,
         launcher,
+        work: workstation::WorkCoordinator::new(),
         latency_bench: Default::default(),
         hdr_cal_painter: Default::default(),
         pads,
@@ -1032,21 +1409,29 @@ fn init_app_inner(
         wake_relay_dirty: true,
         streaming: None,
         loop_times: LoopTimes::default(),
-        session_lock: None,
-        session_locked: false,
-        lock_mic_was_muted: false,
+        lock_watch: Default::default(),
         overlay: StreamOverlay::default(),
         pending_power_handed: std::collections::HashMap::new(),
         abr_stops: Vec::new(),
         teardowns: Vec::new(),
         pending_launch: None,
         pending_replace: None,
+        pending_client_commands: None,
         quitting_on_leave: None,
         pending_end: None,
+        added: None,
+        pair_again: None,
+        taking_over: None,
         identity: None,
         shortcut_file: None,
+        moonlight_file: None,
+        moonlight_read: None,
         latency_csv_file: None,
+        backup: Default::default(),
+        game_shortcut: None,
+        color_lut_file: None,
         folder_pick: None,
+        choosing,
         network_query: None,
         network_watch: network::Watch::start(waker.clone()),
         power_probe: Some(power::probe(waker.clone())),
@@ -1055,7 +1440,11 @@ fn init_app_inner(
         network_launch: None,
         hdr_wait: None,
         failed_launch: None,
+        kept: Default::default(),
         links,
+        link_page: None,
+        spotlight: games_outside::Spotlight::default(),
+        control,
         #[cfg(feature = "demo-library")]
         demo: demo_driver::start(waker.clone()),
         waker: waker.clone(),
@@ -1066,17 +1455,18 @@ fn init_app_inner(
         trigger_nav: app::TriggerNav::default(),
         nav_repeat: nav_repeat::NavRepeat::default(),
         cli_disable_ui_gamepad,
-        tray: tray::SystemTray::new(waker),
+        tray: tray::SystemTray::new(waker.clone()),
         ui_feedback: ui_feedback::UiFeedbackPlayer::new(),
         quit_requested: false,
         pointer: handheld::Pointer::new(handheld::gamescope()),
-        hdr_note: false,
+        hdr_note: None,
         screen_awake: sdl::LauncherAwake::default(),
         kms_notes: Vec::new(),
         packed_note: None,
         pyrowave_note: None,
         steamos_vrr_overlay_note: None,
         dock_vrr_checked: false,
+        tip_pcs: 0,
         dock_vrr_note: None,
         full_chroma_off: None,
         running: true,
@@ -1085,6 +1475,8 @@ fn init_app_inner(
         open_play,
         cli,
         second_screen: None,
+        split: None,
+        split_takeover: None,
         color_probed: None,
         base_probed: None,
         base_probe_retried: None,
@@ -1101,6 +1493,8 @@ fn init_app_inner(
         // Linux & macOS (Unix): Windows manages calibration swapchain switching in `win_renderer.rs`.
         #[cfg(unix)]
         hdr_calibration_swapchain: UnixHdrCalibrationSwapchain::default(),
+        #[cfg(windows)]
+        calibration_display_hdr: false,
         #[cfg(target_os = "linux")]
         kms_hdr_cal: None,
         #[cfg(target_os = "linux")]
@@ -1114,18 +1508,24 @@ fn init_app_inner(
         renderer_choice_blocked: None,
         #[cfg(target_os = "linux")]
         renderer_choice_retry: None,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "tvos"))]
         hdr_leave_retry: None,
         pin_pending: None,
-        select_read: false,
+        select_read: SelectRead::default(),
         move_watch: Default::default(),
         title_bar: *theme::NIGHT,
         launcher_window_mode: launcher_mode,
         window_changed: true,
         hdr_probed_for_settings: false,
         save_failed_told,
-        #[cfg(target_os = "ios")]
+        mcp_bridge,
+        mcp_bridge_cli,
+        mcp_settings_sig,
+        assist_viewed: None,
+        #[cfg(any(target_os = "ios", target_os = "tvos"))]
         pending_ios_events: Vec::new(),
+        #[cfg(target_os = "ios")]
+        iphone: iphone::Phone::default(),
     };
     match identity {
         Some(identity) => {
@@ -1153,29 +1553,32 @@ impl App {
     fn step(&mut self) {
         self.sync_wake_relay();
         self.sync_tray();
+        self.sync_mcp_bridge();
+        self.sync_assist();
         self.handle_tray_events();
+        if self.store.failed_late() {
+            self.save_failed();
+        }
+        self.answer_control();
         if !self.running {
             return;
         }
-        self.updates.hold(
-            self.streaming.is_some()
-                || self.attempts.is_connecting()
-                || self.network_launch.is_some()
-                || self.probe.is_some(),
-        );
+        self.updates
+            .hold(self.streaming.is_some() || self.launch_pending());
         if self.streaming.is_some() {
             // The stream watches the network itself (`RoamWatch`), and the launcher's pages are
             // not on screen to show it.
             self.network_watch.pace(network::Pace::Paused);
             self.stream_frame();
         } else {
+            self.poll_mcp_bridge_idle();
             self.launcher_frame();
         }
         self.open_play_step();
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 fn finish_app(mut app: App) -> Result<(), String> {
     eprintln!("nightjar: leaving");
     app.shutdown();

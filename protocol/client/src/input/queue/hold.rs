@@ -1,14 +1,30 @@
 //! Network-grace state holding: captures the latest key, button, controller and contact state
 //! while the host is silent, then replays it once contact returns.
 
-use super::poll::note_sent;
-use super::{InputQueue, InputSink, MAX_MOTION_TYPES, Pending};
+use std::time::Instant;
+
+use super::{InputKind, InputQueue, InputSink, MAX_MOTION_TYPES, Miss, Pending};
 use crate::control::negotiation::feature;
 use crate::control::wire::Delivery;
-use crate::input::packets::{InputEvent, MAX_CONTROLLERS, TouchpadContact, touch_event, touchpad};
+use crate::input::packets::{
+    InputEvent, MAX_CONTROLLERS, TouchpadContact, modifier, touch_event, touchpad,
+};
 
-const HELD_KEYS: usize = 256;
+/// 256 slots for standard keys and 256 slots for keys with `modifier::EXTENDED` set so pairs
+/// sharing the same low virtual-key byte (e.g. main Enter vs keypad Enter) never collide.
+const HELD_KEYS: usize = 512;
 const HELD_MOUSE_BUTTONS: usize = 8;
+/// Some clients allocate fresh pointer IDs for every tap, even during a long interruption.
+const HELD_FINGERS_PER_PAD: usize = 8;
+
+fn held_key_slot(key_code: u16, modifiers: u8) -> usize {
+    let base = usize::from(key_code & 0xFF);
+    if (modifiers & modifier::EXTENDED) != 0 {
+        base + 256
+    } else {
+        base
+    }
+}
 
 /// The latest state of what the host must not lose while it is silent.
 pub(super) struct Held {
@@ -21,6 +37,8 @@ pub(super) struct Held {
     steam_attributes: [Option<Pending>; MAX_CONTROLLERS as usize],
     motion: [[Option<Pending>; MAX_MOTION_TYPES]; MAX_CONTROLLERS as usize],
     batteries: [Option<Pending>; MAX_CONTROLLERS as usize],
+    /// Ends of controller touches, one for each finger.
+    controller_touch_ends: Vec<Pending>,
     touch: Option<Pending>,
     pen: Option<Pending>,
     touchpad: Option<Pending>,
@@ -39,6 +57,7 @@ impl Default for Held {
             steam_attributes: Default::default(),
             motion: Default::default(),
             batteries: Default::default(),
+            controller_touch_ends: Vec::new(),
             touch: None,
             pen: None,
             touchpad: None,
@@ -59,6 +78,31 @@ impl Held {
             *entry = None;
         }
     }
+
+    /// Takes over the newest mask of connected controllers. The host unplugs whom a mask leaves
+    /// out, so a state from before another controller joined must not bring its old one. What was
+    /// held for controllers that are gone goes too.
+    fn set_active(&mut self, mask: u16) {
+        for slot in (0..usize::from(MAX_CONTROLLERS)).filter(|slot| mask & (1 << slot) == 0) {
+            // An identity alone is a controller's that is about to arrive.
+            if self.arrivals[slot].take().is_some() {
+                self.identities[slot] = None;
+            }
+            self.speaker_bindings[slot] = None;
+            self.steam_attributes[slot] = None;
+            self.controllers[slot] = None;
+            self.motion[slot] = Default::default();
+            self.batteries[slot] = None;
+        }
+        self.controller_touch_ends.retain(|end| {
+            matches!(end.event, InputEvent::ControllerTouch { number, .. } if mask & (1 << number) != 0)
+        });
+        for state in self.controllers.iter_mut().flatten() {
+            if let InputEvent::Controller { active_mask, .. } = &mut state.event {
+                *active_mask = mask;
+            }
+        }
+    }
 }
 
 impl InputQueue {
@@ -67,19 +111,23 @@ impl InputQueue {
         self.held.dropped
     }
 
-    pub(super) fn note_held(&mut self) {
+    pub(super) fn note_held(&mut self, kind: Option<InputKind>) {
+        self.watch.missed(kind, Miss::PcSilent, Instant::now());
         self.holding = true;
         self.held.dropped = self.held.dropped.wrapping_add(1);
     }
 
-    pub(super) fn hold(&mut self, mut pending: Pending) {
-        self.note_held();
+    /// `kind`: what the player did, for the log.
+    pub(super) fn hold(&mut self, mut pending: Pending, kind: Option<InputKind>) {
+        self.note_held(kind);
         let touchpad_single = self.feature_flags & feature::TOUCHPAD_EVENTS != 0;
         let held = &mut self.held;
         match pending.event {
-            InputEvent::Keyboard { key_code, .. } => {
-                held.keyboard[usize::from(key_code & 0xFF)] = Some(pending)
-            }
+            InputEvent::Keyboard {
+                key_code,
+                modifiers,
+                ..
+            } => held.keyboard[held_key_slot(key_code, modifiers)] = Some(pending),
             InputEvent::MouseButton { button, .. } => {
                 if let Some(slot) = held.mouse_buttons.get_mut(usize::from(button)) {
                     *slot = Some(pending);
@@ -90,16 +138,7 @@ impl InputQueue {
                 active_mask,
                 ..
             } => {
-                for (slot, binding) in held.speaker_bindings.iter_mut().enumerate() {
-                    if active_mask & (1 << slot) == 0 {
-                        *binding = None;
-                    }
-                }
-                for (slot, attrs) in held.steam_attributes.iter_mut().enumerate() {
-                    if active_mask & (1 << slot) == 0 {
-                        *attrs = None;
-                    }
-                }
+                held.set_active(active_mask);
                 if let Some(slot) = held.controllers.get_mut(usize::from(number)) {
                     *slot = Some(pending);
                 }
@@ -156,6 +195,50 @@ impl InputQueue {
                 if let Some(slot) = held.batteries.get_mut(usize::from(number)) {
                     *slot = Some(pending);
                 }
+            }
+            // The host still has a finger down that was lifted meanwhile. Only that finger's end
+            // goes: after a cancel for all, one that stayed down would be dead until its next touch.
+            InputEvent::ControllerTouch {
+                number,
+                event,
+                touchpad,
+                pointer_id,
+                ..
+            } if touch_event::is_end(event) => {
+                held.controller_touch_ends.retain(|end| {
+                    !matches!(
+                        end.event,
+                        InputEvent::ControllerTouch {
+                            number: n,
+                            event: e,
+                            touchpad: t,
+                            pointer_id: p,
+                            ..
+                        } if n == number
+                            && (event == touch_event::CANCEL_ALL
+                                || e != touch_event::CANCEL_ALL && (t, p) == (touchpad, pointer_id))
+                    )
+                });
+                let same_pad = |end: &Pending| matches!(end.event, InputEvent::ControllerTouch { number: n, .. } if n == number);
+                if held
+                    .controller_touch_ends
+                    .iter()
+                    .filter(|end| same_pad(end))
+                    .count()
+                    >= HELD_FINGERS_PER_PAD
+                {
+                    held.controller_touch_ends.retain(|end| !same_pad(end));
+                    pending.event = InputEvent::ControllerTouch {
+                        number,
+                        event: touch_event::CANCEL_ALL,
+                        touchpad: 0,
+                        pointer_id: 0,
+                        x: 0.,
+                        y: 0.,
+                        pressure: 0.,
+                    };
+                }
+                held.controller_touch_ends.push(pending);
             }
             // Contacts from the silence are cancelled once the host is back.
             InputEvent::Touch { ref mut event, .. } => {
@@ -227,16 +310,13 @@ impl InputQueue {
     }
 
     /// Sends the latest held state: identities and arrivals, then releases before presses, then controller
-    /// state, then touch and pen cancels.
+    /// state and lifted fingers, then touch and pen cancels.
     pub(super) fn release_held<S: InputSink>(&mut self, out: &mut S) {
         let held = std::mem::take(&mut self.held);
         self.holding = false;
-        let frame_warp = self.frame_warp.clone();
-        let sunshine = self.sunshine;
-        let send = |pending: &Option<Pending>, out: &mut S| {
+        let mut send = |pending: &Option<Pending>, out: &mut S| {
             if let Some(p) = pending {
-                note_sent(frame_warp.as_deref(), &p.event);
-                out.push_event(&p.event, sunshine, p.channel, p.delivery);
+                self.put(&p.event, p.channel, p.delivery, out);
             }
         };
         let is_down = |p: &Option<Pending>| {
@@ -282,11 +362,81 @@ impl InputQueue {
             send(&held.motion[number][1], out);
             send(&held.batteries[number], out);
         }
+        for end in held.controller_touch_ends {
+            send(&Some(end), out);
+        }
         send(&held.touch, out);
         send(&held.pen, out);
+        send(&held.touchpad, out);
         if held.touchpad.is_some() {
             self.touchpad_buttons = 0;
         }
-        send(&held.touchpad, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::negotiation::HostCapabilities;
+
+    #[test]
+    fn extended_and_standard_keys_do_not_collide_in_held_table() {
+        let caps = HostCapabilities {
+            app_version: [7, 1, 431, -1],
+            ..Default::default()
+        };
+        let mut queue = InputQueue::new(&caps);
+        let now = Instant::now();
+        let mut out = Vec::new();
+        queue.drain(now, false, &mut out);
+        out.clear();
+
+        // Main Enter (VK_RETURN = 0x0D, non-extended) pressed down, then keypad Enter
+        // (same low byte 0x0D, modifier::EXTENDED) released during host silence.
+        queue.hold(
+            Pending::new(InputEvent::Keyboard {
+                key_code: 0x800D,
+                down: true,
+                modifiers: 0,
+                flags: 0,
+            }),
+            Some(InputKind::Key),
+        );
+        queue.hold(
+            Pending::new(InputEvent::Keyboard {
+                key_code: 0x800D,
+                down: false,
+                modifiers: modifier::EXTENDED,
+                flags: 0,
+            }),
+            Some(InputKind::Key),
+        );
+
+        assert!(queue.held.keyboard[0x0D].is_some());
+        assert!(queue.held.keyboard[0x0D + 256].is_some());
+
+        queue.poll(now, false, &mut out);
+        assert_eq!(out.len(), 2, "both main and keypad Enter must replay");
+        // Release replays before press.
+        assert_eq!(
+            out[0].data,
+            InputEvent::Keyboard {
+                key_code: 0x800D,
+                down: false,
+                modifiers: modifier::EXTENDED,
+                flags: 0,
+            }
+            .encode(true)
+        );
+        assert_eq!(
+            out[1].data,
+            InputEvent::Keyboard {
+                key_code: 0x800D,
+                down: true,
+                modifiers: 0,
+                flags: 0,
+            }
+            .encode(true)
+        );
     }
 }

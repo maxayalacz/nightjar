@@ -21,8 +21,9 @@ use rubylight_protocol::clipboard_sync::{
     MIME_FILE_OFFER, MIME_PNG, content_hash_file_offer, content_hash_rgba, content_hash_text,
 };
 
-use crate::clipboard_files::{ClientStagingGuard, LocalFileOffer};
+use crate::clipboard_files::{ClientStagingGuard, LocalFileOffer, came_from_a_pc};
 use crate::strings::tr;
+use crate::workstation::clipboard::exclude_browser_code;
 
 /// Platform clipboard abstraction used by live clipboard sync (SDL3 + OS file helpers in
 /// production; an in-memory fake in tests).
@@ -220,22 +221,22 @@ impl Clipboard for Sdl {
         crate::clipboard_files::write_os_files(paths)
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
     fn skip_startup_baseline(&self) -> bool {
         true
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
     fn should_read_text(&self) -> bool {
         crate::ios_bridge::pasteboard_has_strings()
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
     fn should_read_png(&self) -> bool {
         crate::ios_bridge::pasteboard_has_image()
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "tvos"))]
     fn change_count(&self) -> Option<i64> {
         Some(crate::ios_bridge::pasteboard_change_count())
     }
@@ -284,17 +285,25 @@ pub enum AsyncAction {
         text: Option<String>,
         local: crate::clipboard::Local,
     },
+    PrepareIncoming {
+        seq: u64,
+        data: Vec<u8>,
+        companion_text: Option<String>,
+    },
     UploadBlob {
+        seq: u64,
         mime: &'static str,
         data: Vec<u8>,
         companion_text: Option<String>,
         content_hash: Option<u64>,
     },
     DownloadBlob {
+        seq: u64,
         blob_ref: BlobRef,
         companion_text: Option<String>,
     },
     DownloadFiles {
+        seq: u64,
         offer: FileOffer,
     },
     ServeFileChunk {
@@ -325,11 +334,13 @@ pub enum AsyncDone {
         result: Result<(Vec<u8>, Option<u64>), String>,
     },
     BlobUploaded {
+        seq: u64,
         blob_ref: BlobRef,
         companion_text: Option<String>,
         content_hash: Option<u64>,
     },
     BlobDownloaded {
+        seq: u64,
         mime: String,
         data: Vec<u8>,
         /// Pre-validated and decoded PNG + pixel hash produced off the SDL main thread.
@@ -337,10 +348,11 @@ pub enum AsyncDone {
         companion_text: Option<String>,
     },
     FilesDownloaded {
+        seq: u64,
         staging: ClientStagingGuard,
         paths: Vec<PathBuf>,
-        offer_hash: u64,
     },
+    InvalidImage(u64, String),
     ChunkServed,
     Failed(String),
 }
@@ -364,8 +376,6 @@ pub struct Sync<C> {
     /// Last synced image pixel hash (baseline, received, or sent) so late OS clipboard
     /// notifications beyond the 5 s echo window never bounce an already-synced image.
     last_pixel_hash: Option<u64>,
-    /// Hash of an in-flight out-of-band upload so duplicate OS notifications do not double-upload.
-    in_flight_upload_hash: Option<u64>,
     /// Active local OS file offer served on demand when the host sends `KIND_FILE_CHUNK_REQ`.
     active_local_offer: Option<LocalFileOffer>,
     /// RAII temp-staging directory for host-copied files currently on this device's clipboard.
@@ -373,12 +383,16 @@ pub struct Sync<C> {
     /// Last observed `Clipboard::change_count()` (iOS `UIPasteboard.changeCount`) to avoid
     /// redundant reads and suppress echoes of our own writes without touching pasteboard contents.
     last_change_count: Option<i64>,
-    /// Monotonic local sequence so superseded off-thread prepare results are discarded safely.
+    /// SDL can announce the leading text after the companion image was queued.
+    written_text: Option<u64>,
+    /// Both local and received copies supersede work queued for older clipboard contents.
     local_seq: u64,
     /// Hash of the startup baseline file offer so initial duplicate change events are suppressed.
     baseline_file_hash: Option<u64>,
     /// False once a remote clipboard write overwrites the startup clipboard.
     baseline_valid: bool,
+    /// The stream is or was a side of a split screen ([`Self::beside_another_pc`]).
+    split_side: bool,
 }
 
 const TOLD_LARGE: u8 = 1;
@@ -417,7 +431,7 @@ impl<C: Clipboard> Sync<C> {
                 startup_actions.push(AsyncAction::PrepareBaselineFiles { paths });
             }
         } else {
-            match clipboard.text() {
+            match clipboard.text().map(exclude_browser_code) {
                 Ok(text) => rules.baseline((!text.is_empty()).then_some(ClipboardItem::Text(text))),
                 Err(error) => eprintln!(
                     "nightjar: clipboard sync: could not read the clipboard at the start: {error}"
@@ -438,22 +452,31 @@ impl<C: Clipboard> Sync<C> {
                 rules,
                 told: 0,
                 last_pixel_hash: None,
-                in_flight_upload_hash: None,
+
                 active_local_offer: None,
                 staging: None,
                 last_change_count,
+                written_text: None,
                 local_seq: 0,
                 baseline_file_hash: None,
                 baseline_valid: true,
+                split_side: false,
             },
             hello,
             startup_actions,
         )
     }
 
-    /// Clears any tracked in-flight upload hash (e.g., if the async worker could not dispatch).
-    pub fn clear_in_flight_upload(&mut self) {
-        self.in_flight_upload_hash = None;
+    /// The stream shares the window with another PC's: files a PC copied stay here from now on. That
+    /// holds until this stream ends, for the side that is left too, as the clipboard may still hold
+    /// what the other PC copied.
+    pub fn beside_another_pc(&mut self) {
+        self.split_side = true;
+    }
+
+    fn next_copy(&mut self) -> u64 {
+        self.local_seq = self.local_seq.wrapping_add(1);
+        self.local_seq
     }
 
     fn tell(&mut self, kind: u8, toast: &'static str) -> Option<&'static str> {
@@ -469,23 +492,38 @@ impl<C: Clipboard> Sync<C> {
                 return Step::default();
             }
             self.last_change_count = Some(count);
+            // A new OS generation is a new copy even if it repeats the text we wrote.
+            self.written_text = None;
         }
         // 1. OS clipboard files: read path list quickly and walk/hash files off the main thread.
-        if self.clipboard.holds_files_for_sync(self.rules.files_upload()) {
+        if self
+            .clipboard
+            .holds_files_for_sync(self.rules.files_upload())
+        {
             self.last_pixel_hash = None;
             if !self.rules.files_upload() {
+                self.next_copy();
                 eprintln!("nightjar: clipboard sync: copied files stay here; not synced");
                 return Step::default();
             }
             let paths = match self.clipboard.read_files() {
-                Ok(paths) if !paths.is_empty() => paths,
-                Ok(_) => return Step::default(),
+                Ok(paths)
+                    if paths.is_empty()
+                        || (self.split_side && came_from_a_pc(&paths))
+                        || self.staging.as_ref().is_some_and(|guard| {
+                            paths.iter().any(|p| p.starts_with(guard.dir()))
+                        }) =>
+                {
+                    return Step::default();
+                }
+                Ok(paths) => paths,
                 Err(error) => {
                     eprintln!("nightjar: clipboard sync: could not read copied files: {error}");
                     return Step::default();
                 }
             };
-            self.local_seq = self.local_seq.wrapping_add(1);
+            self.written_text = None;
+            self.next_copy();
             return Step {
                 actions: vec![AsyncAction::PrepareLocalFiles {
                     seq: self.local_seq,
@@ -499,7 +537,7 @@ impl<C: Clipboard> Sync<C> {
         let text = if !self.clipboard.should_read_text() {
             String::new()
         } else {
-            match self.clipboard.text() {
+            match self.clipboard.text().map(exclude_browser_code) {
                 Ok(text) => text,
                 Err(error) => {
                     eprintln!("nightjar: clipboard sync: could not read the clipboard: {error}");
@@ -526,7 +564,11 @@ impl<C: Clipboard> Sync<C> {
             None
         };
 
-        self.local_seq = self.local_seq.wrapping_add(1);
+        if raw_image.is_none() && self.written_text == Some(content_hash_text(&text)) {
+            return Step::default();
+        }
+        self.written_text = None;
+        self.next_copy();
         if let Some(local) = raw_image {
             let companion_text = (!text.is_empty() && !text.contains('\0')).then_some(text);
             return Step {
@@ -576,7 +618,9 @@ impl<C: Clipboard> Sync<C> {
     pub fn received(&mut self, frame: Frame, now: Instant) -> Step {
         let refused = match self.rules.received(frame, now) {
             Received::Apply(ClipboardItem::Text(text)) => {
-                if self.clipboard.holds_files_for_sync(self.rules.files_upload())
+                if self
+                    .clipboard
+                    .holds_files_for_sync(self.rules.files_upload())
                     && !self.rules.files()
                 {
                     eprintln!(
@@ -584,15 +628,14 @@ impl<C: Clipboard> Sync<C> {
                     );
                     return Step::default();
                 }
-                self.rules
-                    .record_content_hash(content_hash_text(&text), now);
-                self.local_seq = self.local_seq.wrapping_add(1);
+                self.next_copy();
                 self.baseline_valid = false;
                 self.baseline_file_hash = None;
                 self.last_pixel_hash = None;
                 self.staging = None;
                 return match self.clipboard.set_text(&text) {
                     Ok(()) => {
+                        self.written_text = Some(content_hash_text(&text));
                         self.last_change_count = self.clipboard.change_count();
                         Step::default()
                     }
@@ -611,93 +654,9 @@ impl<C: Clipboard> Sync<C> {
                     }
                 };
             }
-            Received::Apply(ClipboardItem::Png(png)) => {
-                let (prepared, pixel_hash) = match crate::clipboard::prepare_png_with_hash(&png) {
-                    Ok(ready) => ready,
-                    Err(error) => {
-                        eprintln!(
-                            "nightjar: clipboard sync: rejected inline PNG from PC: {error}"
-                        );
-                        let toast = self.tell(
-                            TOLD_REFUSED,
-                            tr("Clipboard sync could not use a copy from the PC."),
-                        );
-                        return Step {
-                            toast,
-                            ..Step::default()
-                        };
-                    }
-                };
-                self.rules.record_content_hash(pixel_hash, now);
-                self.local_seq = self.local_seq.wrapping_add(1);
-                self.baseline_valid = false;
-                self.baseline_file_hash = None;
-                self.last_pixel_hash = Some(pixel_hash);
-                self.staging = None;
-                return match self.clipboard.write_prepared_png(prepared, &png) {
-                    Ok(()) => {
-                        self.last_change_count = self.clipboard.change_count();
-                        Step::default()
-                    }
-                    Err(error) => {
-                        eprintln!(
-                            "nightjar: clipboard sync: could not put the PC's image on the clipboard: {error}"
-                        );
-                        let toast = self.tell(
-                            TOLD_WRITE,
-                            tr("Clipboard sync could not put the PC’s copy on this device’s clipboard."),
-                        );
-                        Step {
-                            toast,
-                            ..Step::default()
-                        }
-                    }
-                };
-            }
+            Received::Apply(ClipboardItem::Png(data)) => return self.prepare_incoming(data, None),
             Received::Apply(ClipboardItem::TextAndPng { text, png }) => {
-                let (prepared, pixel_hash) = match crate::clipboard::prepare_png_with_hash(&png) {
-                    Ok(ready) => ready,
-                    Err(error) => {
-                        eprintln!(
-                            "nightjar: clipboard sync: rejected inline compound PNG from PC: {error}"
-                        );
-                        let toast = self.tell(
-                            TOLD_REFUSED,
-                            tr("Clipboard sync could not use a copy from the PC."),
-                        );
-                        return Step {
-                            toast,
-                            ..Step::default()
-                        };
-                    }
-                };
-                self.rules
-                    .record_content_hash(content_hash_text(&text), now);
-                self.rules.record_content_hash(pixel_hash, now);
-                self.last_pixel_hash = Some(pixel_hash);
-                self.staging = None;
-                return match self
-                    .clipboard
-                    .write_text_and_prepared_png(&text, prepared, &png)
-                {
-                    Ok(()) => {
-                        self.last_change_count = self.clipboard.change_count();
-                        Step::default()
-                    }
-                    Err(error) => {
-                        eprintln!(
-                            "nightjar: clipboard sync: could not put the PC's text+image on the clipboard: {error}"
-                        );
-                        let toast = self.tell(
-                            TOLD_WRITE,
-                            tr("Clipboard sync could not put the PC’s copy on this device’s clipboard."),
-                        );
-                        Step {
-                            toast,
-                            ..Step::default()
-                        }
-                    }
-                };
+                return self.prepare_incoming(png, Some(text));
             }
             Received::Apply(ClipboardItem::BlobRef {
                 reference,
@@ -705,6 +664,7 @@ impl<C: Clipboard> Sync<C> {
             }) => {
                 return Step {
                     actions: vec![AsyncAction::DownloadBlob {
+                        seq: self.next_copy(),
                         blob_ref: reference,
                         companion_text: compound_text,
                     }],
@@ -713,7 +673,10 @@ impl<C: Clipboard> Sync<C> {
             }
             Received::Apply(ClipboardItem::Files(offer)) => {
                 return Step {
-                    actions: vec![AsyncAction::DownloadFiles { offer }],
+                    actions: vec![AsyncAction::DownloadFiles {
+                        seq: self.next_copy(),
+                        offer,
+                    }],
                     ..Step::default()
                 };
             }
@@ -767,9 +730,42 @@ impl<C: Clipboard> Sync<C> {
         }
     }
 
+    fn prepare_incoming(&mut self, data: Vec<u8>, companion_text: Option<String>) -> Step {
+        Step {
+            actions: vec![AsyncAction::PrepareIncoming {
+                seq: self.next_copy(),
+                data,
+                companion_text,
+            }],
+            ..Step::default()
+        }
+    }
+
     /// Handles the completion of an out-of-band HTTPS / preparation worker task on the main thread.
     pub fn async_done(&mut self, done: AsyncDone, now: Instant) -> Step {
+        // Dropping a stale file result also releases its staging directory.
+        match &done {
+            AsyncDone::BlobUploaded { seq, .. }
+            | AsyncDone::BlobDownloaded { seq, .. }
+            | AsyncDone::FilesDownloaded { seq, .. }
+            | AsyncDone::InvalidImage(seq, _)
+                if *seq != self.local_seq =>
+            {
+                return Step::default();
+            }
+            _ => {}
+        }
         match done {
+            AsyncDone::InvalidImage(_, error) => {
+                eprintln!("nightjar: clipboard sync: rejected image: {error}");
+                Step {
+                    toast: self.tell(
+                        TOLD_REFUSED,
+                        tr("Clipboard sync could not use a copy from the PC."),
+                    ),
+                    ..Step::default()
+                }
+            }
             AsyncDone::BaselineFiles { offer } => {
                 if let Ok(prepared) = offer
                     && self.baseline_valid
@@ -799,24 +795,20 @@ impl<C: Clipboard> Sync<C> {
                         return Step::default();
                     }
                 };
-                if self.baseline_file_hash == Some(prepared.offer_hash)
-                    || self.rules.is_recent_hash(prepared.offer_hash, now)
+                if self.baseline_file_hash.take() == Some(prepared.offer_hash)
+                    && self.last_change_count.is_none()
                 {
                     return Step::default();
                 }
-                self.baseline_file_hash = None;
                 if prepared.json.len() > INLINE_THRESHOLD_BYTES {
-                    if self.in_flight_upload_hash == Some(prepared.offer_hash) {
-                        return Step::default();
-                    }
-                    self.in_flight_upload_hash = Some(prepared.offer_hash);
                     self.active_local_offer = Some(prepared.offer);
                     return Step {
                         actions: vec![AsyncAction::UploadBlob {
+                            seq,
                             mime: MIME_FILE_OFFER,
                             data: prepared.json.into_bytes(),
                             companion_text: None,
-                            content_hash: Some(prepared.offer_hash),
+                            content_hash: None,
                         }],
                         ..Step::default()
                     };
@@ -901,12 +893,9 @@ impl<C: Clipboard> Sync<C> {
                     };
                 }
                 // Large PNG (> 60 KiB): upload out-of-band via paired HTTPS and emit KIND_REF.
-                if pixel_hash.is_some() && self.in_flight_upload_hash == pixel_hash {
-                    return Step::default();
-                }
-                self.in_flight_upload_hash = pixel_hash;
                 Step {
                     actions: vec![AsyncAction::UploadBlob {
+                        seq,
                         mime: MIME_PNG,
                         data: png,
                         companion_text: text,
@@ -916,11 +905,11 @@ impl<C: Clipboard> Sync<C> {
                 }
             }
             AsyncDone::BlobUploaded {
+                seq: _,
                 blob_ref,
                 companion_text,
                 content_hash,
             } => {
-                self.in_flight_upload_hash = None;
                 let is_png_blob = blob_ref.mime == MIME_PNG;
                 let item = ClipboardItem::BlobRef {
                     reference: blob_ref,
@@ -960,6 +949,7 @@ impl<C: Clipboard> Sync<C> {
                 }
             }
             AsyncDone::BlobDownloaded {
+                seq,
                 mime,
                 data,
                 prepared,
@@ -970,7 +960,7 @@ impl<C: Clipboard> Sync<C> {
                         && self.rules.files_download()
                     {
                         return Step {
-                            actions: vec![AsyncAction::DownloadFiles { offer }],
+                            actions: vec![AsyncAction::DownloadFiles { seq, offer }],
                             ..Step::default()
                         };
                     }
@@ -979,23 +969,14 @@ impl<C: Clipboard> Sync<C> {
                 if mime != MIME_PNG {
                     return Step::default();
                 }
-                let (prepared, pixel_hash) = match prepared {
-                    Some(ready) => ready,
-                    None => match crate::clipboard::prepare_png_with_hash(&data) {
-                        Ok(ready) => ready,
-                        Err(error) => {
-                            eprintln!(
-                                "nightjar: clipboard sync: rejected downloaded image: {error}"
-                            );
-                            return Step::default();
-                        }
-                    },
+                let Some((prepared, pixel_hash)) = prepared else {
+                    return Step::default();
                 };
                 self.rules.record_content_hash(pixel_hash, now);
-                self.local_seq = self.local_seq.wrapping_add(1);
                 self.baseline_valid = false;
                 self.baseline_file_hash = None;
                 self.last_pixel_hash = Some(pixel_hash);
+                self.written_text = None;
                 self.staging = None;
                 let res = if let Some(text) = companion_text {
                     self.rules
@@ -1009,20 +990,24 @@ impl<C: Clipboard> Sync<C> {
                     eprintln!(
                         "nightjar: clipboard sync: could not write downloaded image: {error}"
                     );
+                    let toast = self.tell(TOLD_WRITE, tr("Clipboard sync could not put the PC’s copy on this device’s clipboard."));
+                    return Step {
+                        toast,
+                        ..Step::default()
+                    };
                 } else {
                     self.last_change_count = self.clipboard.change_count();
                 }
                 Step::default()
             }
             AsyncDone::FilesDownloaded {
+                seq: _,
                 staging,
                 paths,
-                offer_hash,
             } => {
-                self.rules.record_content_hash(offer_hash, now);
-                self.local_seq = self.local_seq.wrapping_add(1);
                 self.baseline_valid = false;
                 self.baseline_file_hash = None;
+                self.written_text = None;
                 self.staging = Some(staging);
                 if let Err(error) = self.clipboard.write_files(&paths) {
                     eprintln!(
@@ -1035,7 +1020,6 @@ impl<C: Clipboard> Sync<C> {
             }
             AsyncDone::ChunkServed => Step::default(),
             AsyncDone::Failed(error) => {
-                self.in_flight_upload_hash = None;
                 eprintln!("nightjar: clipboard sync async error: {error}");
                 Step::default()
             }
@@ -1073,16 +1057,12 @@ fn check_image_dimensions(width: u32, height: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn bmp_u32_at(bmp: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bmp.get(at..at + 4)?.try_into().ok()?))
-}
-
 fn validate_bmp_header_dimensions(bmp: &[u8]) -> Result<(), String> {
-    const FILE_HEADER: usize = 14;
+    use crate::clipboard::bmp::{FILE_HEADER, u32_at};
     if !bmp.starts_with(b"BM") {
         return Ok(());
     }
-    let Some(header) = bmp_u32_at(bmp, FILE_HEADER) else {
+    let Some(header) = u32_at(bmp, FILE_HEADER) else {
         return Ok(());
     };
     if header == 12 {
@@ -1097,10 +1077,10 @@ fn validate_bmp_header_dimensions(bmp: &[u8]) -> Result<(), String> {
         return check_image_dimensions(width, height);
     }
     if header >= 40 {
-        let Some(w_raw) = bmp_u32_at(bmp, FILE_HEADER + 4) else {
+        let Some(w_raw) = u32_at(bmp, FILE_HEADER + 4) else {
             return Ok(());
         };
-        let Some(h_raw) = bmp_u32_at(bmp, FILE_HEADER + 8) else {
+        let Some(h_raw) = u32_at(bmp, FILE_HEADER + 8) else {
             return Ok(());
         };
         let width_signed = w_raw as i32;
@@ -1114,83 +1094,13 @@ fn validate_bmp_header_dimensions(bmp: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Adjusts Windows SDL `BI_BITFIELDS` pixel offset when V4/V5 masks are already inline.
-fn normalized_bmp_bytes(bmp: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    const FILE_HEADER: usize = 14;
-    const BI_BITFIELDS: u32 = 3;
-    const V4_HEADER: usize = 108;
-    let (Some(offset), Some(header), Some(compression)) = (
-        bmp_u32_at(bmp, 10),
-        bmp_u32_at(bmp, FILE_HEADER),
-        bmp_u32_at(bmp, FILE_HEADER + 16),
-    ) else {
-        return bmp.into();
-    };
-    let header_end = FILE_HEADER + header as usize;
-    if compression != BI_BITFIELDS
-        || (header as usize) < V4_HEADER
-        || offset as usize != header_end + 12
-    {
-        return bmp.into();
-    }
-    let Some(masks) = bmp.get(FILE_HEADER + 40..FILE_HEADER + 52) else {
-        return bmp.into();
-    };
-    if bmp.get(header_end..header_end + 12) == Some(masks) {
-        return bmp.into();
-    }
-    let mut moved = bmp.to_vec();
-    moved[10..14].copy_from_slice(&(header_end as u32).to_le_bytes());
-    moved.into()
-}
-
-/// Preserves alpha from the fourth byte of a 32-bit `BI_RGB` DIB when any pixel sets it.
-fn apply_bmp_reserved_alpha(bmp: &[u8], image: &mut image::RgbaImage) {
-    const FILE_HEADER: usize = 14;
-    const BI_RGB: u32 = 0;
-    let (Some(offset), Some(height)) = (bmp_u32_at(bmp, 10), bmp_u32_at(bmp, FILE_HEADER + 8))
-    else {
-        return;
-    };
-    let bits = bmp.get(FILE_HEADER + 14..FILE_HEADER + 16);
-    if bits != Some(&32u16.to_le_bytes()[..]) || bmp_u32_at(bmp, FILE_HEADER + 16) != Some(BI_RGB)
-    {
-        return;
-    }
-    let (width, rows) = image.dimensions();
-    let stride = width as usize * 4;
-    let Some(pixels) = bmp
-        .get(offset as usize..)
-        .and_then(|p| p.get(..stride * rows as usize))
-    else {
-        return;
-    };
-    if stride == 0 || pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
-        return;
-    }
-    let top_down = (height as i32) < 0;
-    for (n, row) in pixels.chunks_exact(stride).enumerate() {
-        let y = if top_down { n } else { rows as usize - 1 - n };
-        for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
-            image.get_pixel_mut(x as u32, y as u32)[3] = p[3];
-        }
-    }
-}
-
 /// Decodes a local clipboard BMP directly into validated RGBA8 pixels without any PNG
 /// intermediate or double decode.
 fn decode_local_bmp_rgba(bmp: &[u8]) -> Result<image::RgbaImage, String> {
     validate_bmp_header_dimensions(bmp)?;
-    let normalized = normalized_bmp_bytes(bmp);
-    let mut image = image::load_from_memory_with_format(&normalized, image::ImageFormat::Bmp)
-        .map_err(|e| e.to_string())?
-        .to_rgba8();
+    let image = crate::clipboard::decode_bmp(bmp)?;
     let (width, height) = image.dimensions();
     check_image_dimensions(width, height)?;
-    apply_bmp_reserved_alpha(&normalized, &mut image);
-    if image.pixels().all(|p| p[3] == 0) {
-        image.pixels_mut().for_each(|p| p[3] = 255);
-    }
     Ok(image)
 }
 
@@ -1200,10 +1110,7 @@ fn rgba_pixel_hash(image: &image::RgbaImage) -> u64 {
 }
 
 fn encode_rgba_png(image: &image::RgbaImage) -> Result<Vec<u8>, String> {
-    let mut png = Vec::new();
-    image
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .map_err(|e| e.to_string())?;
+    let png = crate::clipboard::encode_png(image)?;
     if png.len() > MAX_CLIPBOARD_IMAGE_BYTES {
         return Err(format!(
             "encoded PNG is {} bytes, over {MAX_CLIPBOARD_IMAGE_BYTES}",
@@ -1230,13 +1137,34 @@ fn prepare_local_image(local: crate::clipboard::Local) -> Result<(Vec<u8>, Optio
 
 fn prepare_files_off_thread(paths: &[PathBuf]) -> Result<PreparedFiles, String> {
     let offer = LocalFileOffer::collect(paths)?;
-    let offer_hash = content_hash_file_offer(&offer.offer);
+    // Only the startup notification is compared to the baseline. Include source paths and dates.
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut baseline = DefaultHasher::new();
+    content_hash_file_offer(&offer.offer).hash(&mut baseline);
+    paths.hash(&mut baseline);
+    for entry in &offer.offer.files {
+        entry.mtime.hash(&mut baseline);
+    }
+    let offer_hash = baseline.finish();
     let json = offer.offer.encode_json().unwrap_or_default();
     Ok(PreparedFiles {
         offer,
         offer_hash,
         json,
     })
+}
+
+fn prepare_incoming_png(seq: u64, data: Vec<u8>, companion_text: Option<String>) -> AsyncDone {
+    match crate::clipboard::prepare_png_with_hash(&data) {
+        Ok(prepared) => AsyncDone::BlobDownloaded {
+            seq,
+            mime: MIME_PNG.into(),
+            data,
+            prepared: Some(prepared),
+            companion_text,
+        },
+        Err(error) => AsyncDone::InvalidImage(seq, error),
+    }
 }
 
 /// Runs one background clipboard action (`Prepare*`, `UploadBlob`, `DownloadBlob`,
@@ -1246,15 +1174,20 @@ pub fn run_async_action(
     action: AsyncAction,
 ) -> AsyncDone {
     match action {
+        AsyncAction::PrepareIncoming {
+            seq,
+            data,
+            companion_text,
+        } => prepare_incoming_png(seq, data, companion_text),
         AsyncAction::PrepareBaselineFiles { paths } => AsyncDone::BaselineFiles {
             offer: prepare_files_off_thread(&paths),
         },
         AsyncAction::PrepareBaselineImage { local } => {
             let pixel_hash = match local {
                 crate::clipboard::Local::Png(png) => crate::clipboard::png_pixel_hash(&png),
-                crate::clipboard::Local::Bmp(bmp) => {
-                    decode_local_bmp_rgba(&bmp).ok().map(|rgba| rgba_pixel_hash(&rgba))
-                }
+                crate::clipboard::Local::Bmp(bmp) => decode_local_bmp_rgba(&bmp)
+                    .ok()
+                    .map(|rgba| rgba_pixel_hash(&rgba)),
             };
             AsyncDone::BaselineImage { pixel_hash }
         }
@@ -1268,6 +1201,7 @@ pub fn run_async_action(
             result: prepare_local_image(local),
         },
         AsyncAction::UploadBlob {
+            seq,
             mime,
             data,
             companion_text,
@@ -1275,6 +1209,7 @@ pub fn run_async_action(
         } => match client {
             Some(client) => match client.upload_clipboard_blob(mime, &data) {
                 Ok(blob_ref) => AsyncDone::BlobUploaded {
+                    seq,
                     blob_ref,
                     companion_text,
                     content_hash,
@@ -1284,23 +1219,17 @@ pub fn run_async_action(
             None => AsyncDone::Failed("upload blob: not connected".into()),
         },
         AsyncAction::DownloadBlob {
+            seq,
             blob_ref,
             companion_text,
         } => match client {
             Some(client) => match client.download_clipboard_blob(&blob_ref.id) {
                 Ok((mime, data)) => {
                     if mime == MIME_PNG {
-                        match crate::clipboard::prepare_png_with_hash(&data) {
-                            Ok((prepared, hash)) => AsyncDone::BlobDownloaded {
-                                mime,
-                                data,
-                                prepared: Some((prepared, hash)),
-                                companion_text,
-                            },
-                            Err(e) => AsyncDone::Failed(format!("decode downloaded image: {e}")),
-                        }
+                        prepare_incoming_png(seq, data, companion_text)
                     } else {
                         AsyncDone::BlobDownloaded {
+                            seq,
                             mime,
                             data,
                             prepared: None,
@@ -1312,12 +1241,12 @@ pub fn run_async_action(
             },
             None => AsyncDone::Failed("download blob: not connected".into()),
         },
-        AsyncAction::DownloadFiles { offer } => match client {
+        AsyncAction::DownloadFiles { seq, offer } => match client {
             Some(client) => match download_offer_to_staging(client, &offer) {
                 Ok((staging, paths)) => AsyncDone::FilesDownloaded {
+                    seq,
                     staging,
                     paths,
-                    offer_hash: content_hash_file_offer(&offer),
                 },
                 Err(e) => AsyncDone::Failed(format!("download files: {e}")),
             },
@@ -1498,6 +1427,7 @@ mod tests {
             action,
             AsyncAction::PrepareBaselineFiles { .. }
                 | AsyncAction::PrepareBaselineImage { .. }
+                | AsyncAction::PrepareIncoming { .. }
                 | AsyncAction::PrepareLocalFiles { .. }
                 | AsyncAction::PrepareLocalImage { .. }
         )
@@ -1569,6 +1499,18 @@ mod tests {
             (sent.kind, sent.payload.as_slice()),
             (KIND_TEXT, &b"copied"[..])
         );
+    }
+
+    #[test]
+    fn game_sync_skips_a_copied_work_browser_invitation() {
+        let mut fake = Fake::default();
+        let (mut sync, _, _) = Sync::start(&mut fake);
+        let now = Instant::now();
+        crate::workstation::clipboard::remember_browser_code("invite-for-local-browser");
+        sync.clipboard.text = "invite-for-local-browser".into();
+        assert_eq!(changed_sync(&mut sync, now), Step::default());
+        sync.clipboard.text = "ordinary text".into();
+        assert_eq!(sent_frame(&mut sync, now).payload, b"ordinary text");
     }
 
     #[test]
@@ -1701,7 +1643,14 @@ mod tests {
         let mut fake = Fake::default();
         let (mut sync, _, startup) = Sync::start_with_caps(&mut fake, true, true, true);
         let now = Instant::now();
-        drain_local(&mut sync, Step { actions: startup, ..Step::default() }, now);
+        drain_local(
+            &mut sync,
+            Step {
+                actions: startup,
+                ..Step::default()
+            },
+            now,
+        );
         let png = tiny_png([10, 20, 30, 255]);
 
         // 1. Outbound compound text + inline PNG shares one non-zero token after async prepare.
@@ -1727,17 +1676,22 @@ mod tests {
             sync.received(from_pc(55, "from host"), now),
             Step::default()
         );
-        assert_eq!(
-            sync.received(
-                Frame {
-                    kind: KIND_PNG,
-                    token: 55,
-                    payload: png2.clone()
-                },
-                now
-            ),
-            Step::default()
+        let queued = sync.received(
+            Frame {
+                kind: KIND_PNG,
+                token: 55,
+                payload: png2.clone(),
+            },
+            now,
         );
+        assert!(matches!(
+            queued.actions.as_slice(),
+            [AsyncAction::PrepareIncoming { .. }]
+        ));
+        assert_eq!(sync.clipboard.compound_writes, 0);
+        sync.clipboard.png = None;
+        assert_eq!(sync.changed(now), Step::default());
+        assert_eq!(drain_local(&mut sync, queued, now), Step::default());
         assert_eq!(sync.clipboard.compound_writes, 1);
         // Simulate OS re-encoding the exact same pixel image (different PNG bytes, same RGBA).
         let mut reencoded = Vec::new();
@@ -1784,6 +1738,7 @@ mod tests {
         };
         let mut ref_step = sync.async_done(
             AsyncDone::BlobUploaded {
+                seq: sync.local_seq,
                 blob_ref,
                 companion_text: None,
                 content_hash: None,
@@ -1796,6 +1751,30 @@ mod tests {
             ref_step.sends[0],
             ClientMessage::ClipboardSync(Frame { kind: KIND_REF, .. })
         ));
+    }
+
+    /// Split screen: both sides hear of the one clipboard, and the files on it are the other PC's.
+    #[test]
+    fn files_one_pc_copied_never_go_to_the_other() {
+        let staging = ClientStagingGuard::create("0123456789abcdef0123456789abcdef").unwrap();
+        let theirs = staging.safe_join("doc.txt").unwrap();
+        std::fs::write(&theirs, b"from the other PC").unwrap();
+        let mut fake = Fake {
+            file_paths: vec![theirs],
+            ..Fake::default()
+        };
+        let (mut sync, _, _) = Sync::start_with_caps(&mut fake, true, true, true);
+        let offered = |step: Step| {
+            matches!(
+                step.actions.as_slice(),
+                [AsyncAction::PrepareLocalFiles { .. }]
+            )
+        };
+        assert!(offered(sync.changed(Instant::now())), "a stream alone");
+        sync.beside_another_pc();
+        assert_eq!(sync.changed(Instant::now()), Step::default());
+        sync.clipboard.file_paths = vec![std::env::temp_dir().join("own.txt")];
+        assert!(offered(sync.changed(Instant::now())), "copied here");
     }
 
     #[test]
@@ -1817,7 +1796,14 @@ mod tests {
             startup.as_slice(),
             [AsyncAction::PrepareBaselineFiles { .. }]
         ));
-        drain_local(&mut sync, Step { actions: startup, ..Step::default() }, now);
+        drain_local(
+            &mut sync,
+            Step {
+                actions: startup,
+                ..Step::default()
+            },
+            now,
+        );
         assert_eq!(changed_sync(&mut sync, now), Step::default());
 
         // Switching to a new file queues PrepareLocalFiles off the main thread, then sends KIND_FILES.
@@ -1912,7 +1898,7 @@ mod tests {
             },
             now,
         );
-        assert!(refused.toast.is_some());
+        assert!(drain_local(&mut sync, refused, now).toast.is_some());
         assert_eq!(sync.clipboard.image_writes, 0);
 
         // Re-receiving the same offer_id must NOT delete freshly downloaded files on Drop.
@@ -1921,13 +1907,17 @@ mod tests {
         let file1 = staging1.safe_join("a.txt").unwrap();
         {
             use std::io::Write;
-            staging1.create_file("a.txt").unwrap().write_all(b"v1").unwrap();
+            staging1
+                .create_file("a.txt")
+                .unwrap()
+                .write_all(b"v1")
+                .unwrap();
         }
         sync.async_done(
             AsyncDone::FilesDownloaded {
+                seq: sync.local_seq,
                 staging: staging1,
                 paths: vec![file1.clone()],
-                offer_hash: 1,
             },
             now,
         );
@@ -1937,13 +1927,17 @@ mod tests {
         let file2 = staging2.safe_join("a.txt").unwrap();
         {
             use std::io::Write;
-            staging2.create_file("a.txt").unwrap().write_all(b"v2").unwrap();
+            staging2
+                .create_file("a.txt")
+                .unwrap()
+                .write_all(b"v2")
+                .unwrap();
         }
         sync.async_done(
             AsyncDone::FilesDownloaded {
+                seq: sync.local_seq,
                 staging: staging2,
                 paths: vec![file2.clone()],
-                offer_hash: 2,
             },
             now,
         );
@@ -2059,7 +2053,9 @@ mod tests {
         let (mut sync, _, startup) = Sync::start_with_caps(&mut raw_clip, true, false, false);
         assert!(matches!(
             startup.as_slice(),
-            [AsyncAction::PrepareBaselineImage { local: crate::clipboard::Local::Bmp(_) }]
+            [AsyncAction::PrepareBaselineImage {
+                local: crate::clipboard::Local::Bmp(_)
+            }]
         ));
         let now = Instant::now();
         for action in startup {
@@ -2070,7 +2066,10 @@ mod tests {
         // First changed() queues seq 1, then a second changed() supersedes it with seq 2.
         let mut bmp2 = Vec::new();
         image::RgbaImage::from_pixel(1, 1, image::Rgba([200, 100, 50, 255]))
-            .write_to(&mut std::io::Cursor::new(&mut bmp2), image::ImageFormat::Bmp)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bmp2),
+                image::ImageFormat::Bmp,
+            )
             .unwrap();
         sync.clipboard.raw = Some(crate::clipboard::Local::Bmp(bmp2));
         let step1 = sync.changed(now);
@@ -2160,5 +2159,152 @@ mod tests {
         giant_bmp[18..22].copy_from_slice(&((MAX_IMAGE_SIDE as i32) + 1).to_le_bytes());
         giant_bmp[22..26].copy_from_slice(&1i32.to_le_bytes());
         assert!(decode_local_bmp_rgba(&giant_bmp).is_err());
+    }
+
+    #[test]
+    fn inbound_compound_text_and_png_invalidates_stale_local_prep() {
+        let mut fake = Fake {
+            text: "local".into(),
+            png: Some(tiny_png([200, 10, 20, 255])),
+            ..Fake::default()
+        };
+        let (mut sync, _, startup) = Sync::start_with_caps(&mut fake, true, true, true);
+        let now = Instant::now();
+        drain_local(
+            &mut sync,
+            Step {
+                actions: startup,
+                ..Step::default()
+            },
+            now,
+        );
+        sync.local_seq = 7;
+        sync.baseline_valid = true;
+        sync.baseline_file_hash = Some(12345);
+        let png = tiny_png([10, 200, 30, 255]);
+        assert_eq!(sync.received(from_pc(55, "hi"), now), Step::default());
+        // Re-arm stale baseline after the leading Text frame so this asserts TextAndPng itself.
+        let seq_before_compound = sync.local_seq;
+        sync.baseline_valid = true;
+        sync.baseline_file_hash = Some(12345);
+        let queued = sync.received(
+            Frame {
+                kind: KIND_PNG,
+                token: 55,
+                payload: png,
+            },
+            now,
+        );
+        assert!(matches!(
+            queued.actions.as_slice(),
+            [AsyncAction::PrepareIncoming { .. }]
+        ));
+        assert_eq!(sync.clipboard.compound_writes, 0);
+        sync.clipboard.png = None;
+        assert_eq!(sync.changed(now), Step::default());
+        assert_eq!(drain_local(&mut sync, queued, now), Step::default());
+        assert_eq!(sync.clipboard.compound_writes, 1);
+        assert_eq!(sync.local_seq, seq_before_compound + 1);
+        assert!(!sync.baseline_valid);
+        assert_eq!(sync.baseline_file_hash, None);
+    }
+
+    #[test]
+    fn copying_the_same_text_again_supersedes_a_pending_picture_with_a_change_count() {
+        let mut fake = Fake {
+            change_count: Some(10),
+            ..Fake::default()
+        };
+        let (mut sync, _, _) = Sync::start_with_caps(&mut fake, true, false, false);
+        let now = Instant::now();
+        sync.received(from_pc(1, "same"), now);
+        let queued = sync.received(
+            Frame {
+                kind: KIND_PNG,
+                token: 2,
+                payload: tiny_png([1, 2, 3, 255]),
+            },
+            now,
+        );
+        assert!(matches!(
+            queued.actions.as_slice(),
+            [AsyncAction::PrepareIncoming { .. }]
+        ));
+        let pending = sync.local_seq;
+        assert_eq!(sync.clipboard.change_count, Some(11));
+        assert_eq!(sync.changed(now), Step::default());
+        sync.clipboard.change_count = Some(12);
+        sync.changed(now);
+        assert_ne!(sync.local_seq, pending);
+        drain_local(&mut sync, queued, now);
+        assert_eq!(sync.clipboard.image_writes, 0);
+        assert_eq!(sync.clipboard.text, "same");
+    }
+
+    #[test]
+    fn text_supersedes_images_uploads_and_staged_files() {
+        let mut fake = Fake::default();
+        let (mut sync, _, _) = Sync::start_with_caps(&mut fake, true, true, true);
+        let now = Instant::now();
+        let pending = sync.received(
+            Frame {
+                kind: KIND_PNG,
+                token: 45,
+                payload: tiny_png([1, 2, 3, 255]),
+            },
+            now,
+        );
+        let seq = sync.local_seq;
+        sync.received(from_pc(46, "newer"), now);
+        drain_local(&mut sync, pending, now);
+        assert_eq!(sync.clipboard.image_writes, 0);
+        let id = "0123456789abcdef0123456789abcdef";
+        let staging = ClientStagingGuard::create(id).unwrap();
+        let dir = staging.dir().to_owned();
+        sync.async_done(
+            AsyncDone::FilesDownloaded {
+                seq,
+                staging,
+                paths: vec![],
+            },
+            now,
+        );
+        assert!(!dir.exists());
+        assert_eq!(sync.clipboard.file_writes, 0);
+        assert_eq!(sync.clipboard.text, "newer");
+        let done = AsyncDone::BlobUploaded {
+            seq,
+            blob_ref: BlobRef {
+                id: id.into(),
+                mime: MIME_PNG.into(),
+                size: 100_000,
+            },
+            companion_text: None,
+            content_hash: None,
+        };
+        assert_eq!(sync.async_done(done, now), Step::default());
+    }
+
+    #[test]
+    fn equal_length_file_updates_are_distinct_copies_in_both_directions() {
+        let dir = std::env::temp_dir().join(format!("nj-clip-update-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("save.dat");
+        let mut fake = Fake::default();
+        let (mut sync, _, _) = Sync::start_with_caps(&mut fake, true, true, true);
+        let mut other = Fake::default();
+        let (mut peer, _, _) = Sync::start_with_caps(&mut other, true, true, true);
+        let now = Instant::now();
+        for bytes in [b"first", b"other"] {
+            std::fs::write(&file, bytes).unwrap();
+            sync.clipboard.file_paths = vec![file.clone()];
+            let frame = sent_frame(&mut sync, now);
+            let step = peer.received(frame, now);
+            assert!(matches!(
+                step.actions.as_slice(),
+                [AsyncAction::DownloadFiles { .. }]
+            ));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

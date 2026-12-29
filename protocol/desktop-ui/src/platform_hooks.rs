@@ -5,6 +5,7 @@
 #[cfg(test)]
 use std::cell::Cell;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, OnceLock};
 
@@ -53,8 +54,37 @@ pub enum MenuNavButton {
     Other,
 }
 
+/// A touch menu can use a native action sheet. None falls back to the shared popover.
+#[cfg(any(target_os = "ios", test))]
+pub type GameSheet = fn(u64, &str, &[(&str, bool)], &str) -> Option<crate::ui::MenuOutcome>;
+
 /// Factory hook that opens the persistent cryptographic PIN store under a data directory.
 pub type PinStoreHook = fn(&Path) -> Arc<dyn PinStoreBackend>;
+
+/// Only a launcher that owns a writable store can manage this device's memberships.
+pub struct PrivateNetworks {
+    pub tailscale: bool,
+    pub zerotier: bool,
+    pub configure: fn(&str, &str, bool) -> Result<(), String>,
+    pub remove: fn(&str) -> Result<(), String>,
+    pub status: fn() -> String,
+    pub sign_in: fn(&str) -> Result<(), String>,
+    /// Fetches a fresh sign-in link for a signed-out profile.
+    pub login_again: fn(&str) -> Result<String, String>,
+}
+
+pub static PRIVATE_NETWORKS: OnceLock<PrivateNetworks> = OnceLock::new();
+
+static LOGIN_GENERATION: AtomicUsize = AtomicUsize::new(0);
+
+/// Invalidate a revealed sign-in code even if the app draws no frames while hidden.
+pub fn hide_network_login() {
+    LOGIN_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn login_generation() -> usize {
+    LOGIN_GENERATION.load(Ordering::Relaxed)
+}
 
 /// Callbacks provided by `nightjar-desktop` (or `nightjar-webos`) at startup for hardware/platform queries.
 #[derive(Clone, Copy)]
@@ -64,9 +94,14 @@ pub struct PlatformHooks {
     /// supported, `Some(false)` if unavailable.
     pub enhance_probe: fn(usize) -> Option<bool>,
     pub metalfx_supported: fn() -> bool,
-    pub offers_714: fn() -> bool,
+    /// Whether the named audio output (empty: the default one) plays 7.1.4.
+    pub offers_714: fn(&str) -> bool,
     pub self_update_checks: fn() -> bool,
+    /// The package manager that installed this copy and its command for an update.
+    pub installed_by: fn() -> Option<(&'static str, &'static str)>,
     pub kms_active: fn() -> bool,
+    /// Gamescope and direct KMS fill the output even with a saved Windowed preference.
+    pub fills_screen: fn() -> bool,
     /// macOS: whether this run's fullscreen windows go to a Space (started with Window's Own Space).
     pub fullscreen_spaces: fn() -> bool,
     /// `(power_saving_name, high_performance_name)` on Windows multi-GPU systems.
@@ -75,6 +110,8 @@ pub struct PlatformHooks {
     pub local_day: fn(u64) -> i64,
     /// Puts text on the system clipboard; false when this session has none (a tty, KMSDRM, webOS).
     pub copy_text: fn(&str) -> bool,
+    #[cfg(any(target_os = "ios", test))]
+    pub game_sheet: GameSheet,
     /// Available OS audio playback device names for the Audio output device picker.
     pub audio_playback_devices: fn() -> Vec<String>,
     /// Available OS audio recording device names for the Microphone device picker.
@@ -96,12 +133,18 @@ const DEFAULT_HOOKS: PlatformHooks = PlatformHooks {
         None
     },
     #[cfg(not(test))]
-    pyrowave_probe: |_, _, _| Some(Err("PyroWave GPU probing is not available on this platform".to_owned())),
+    pyrowave_probe: |_, _, _| {
+        Some(Err(
+            "PyroWave GPU probing is not available on this platform".to_owned(),
+        ))
+    },
     enhance_probe: |_| Some(false),
     metalfx_supported: || false,
-    offers_714: || cfg!(windows),
+    offers_714: |_| cfg!(windows),
     self_update_checks: || cfg!(windows),
+    installed_by: || None,
     kms_active: || false,
+    fills_screen: || false,
     fullscreen_spaces: || false,
     gpu_pair: || None,
     video_driver: String::new,
@@ -110,6 +153,8 @@ const DEFAULT_HOOKS: PlatformHooks = PlatformHooks {
     copy_text: |_| true,
     #[cfg(not(test))]
     copy_text: |_| false,
+    #[cfg(any(target_os = "ios", test))]
+    game_sheet: |_, _, _, _| None,
     audio_playback_devices: Vec::new,
     audio_recording_devices: Vec::new,
     reduces_motion: || false,
@@ -121,6 +166,12 @@ const DEFAULT_HOOKS: PlatformHooks = PlatformHooks {
 impl Default for PlatformHooks {
     fn default() -> Self {
         DEFAULT_HOOKS
+    }
+}
+
+impl PlatformHooks {
+    pub(crate) fn windowed_stream(&self, mode: crate::config::WindowMode) -> bool {
+        mode == crate::config::WindowMode::Windowed && !(self.fills_screen)()
     }
 }
 

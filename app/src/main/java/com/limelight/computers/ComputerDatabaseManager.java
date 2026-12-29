@@ -224,12 +224,18 @@ public class ComputerDatabaseManager {
         return computerList;
     }
 
-    public ComputerDetails getComputerByName(String name) {
-        if (name == null) {
-            return null;
+    /** The saved PCs that call themselves this; the paired ones alone when there are any. */
+    public List<ComputerDetails> getComputersByName(String name) {
+        List<ComputerDetails> named = new ArrayList<>();
+        boolean paired = false;
+        for (ComputerDetails details : getAllComputers()) {
+            if (name != null && name.equals(details.name)) {
+                named.add(details);
+                paired |= details.serverCert != null;
+            }
         }
-        String raw = NightjarHostsJni.hostStoreGetByName(handle, name);
-        return raw == null ? null : fromJsonObj(Json.parseObject(raw));
+        if (paired) named.removeIf(details -> details.serverCert == null);
+        return named;
     }
 
     public ComputerDetails getComputerByUUID(String uuid) {
@@ -271,6 +277,7 @@ public class ComputerDatabaseManager {
     private static ComputerDetails fromJsonObj(Json.Obj obj) {
         ComputerDetails details = new ComputerDetails();
         details.uuid = obj.optString("uuid", "");
+        details.serverId = obj.optString("server_id", null);
         details.name = obj.optString("name", "");
         details.localAddress = slotFromJson(obj.optObject("local"));
         details.remoteAddress = slotFromJson(obj.optObject("remote"));

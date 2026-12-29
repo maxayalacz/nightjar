@@ -1,11 +1,11 @@
-//! Unit tests for USB forwarding device selection, libusb state transitions, sliced transfers, and labels.
+//! Unit tests for USB forwarding device selection, libusb state transitions and labels.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use nightjar_core::usb::wire;
 use rusb::TransferType;
-use rusb::constants::{LIBUSB_ERROR_NO_DEVICE, LIBUSB_ERROR_PIPE, LIBUSB_ERROR_TIMEOUT, LIBUSB_SUCCESS};
+use rusb::constants::{LIBUSB_ERROR_NO_DEVICE, LIBUSB_ERROR_PIPE};
 
 use super::libusb::*;
 use super::*;
@@ -142,6 +142,18 @@ fn a_cancelled_password_prompt_stops_the_automatic_attach_until_the_user_acts() 
 }
 
 #[test]
+fn manual_usb_skips_the_worker_and_keeps_automatic_devices_for_other_games() {
+    let forwarder = Forwarder::new(|_| Ok(()), |_| Err("unused".into()), || {});
+    let puck = plugged("1-2", 0x28de, 0x1304, None);
+    let mut panel = Panel::new(forwarder, false, vec![auto_key(puck.vid, puck.pid)], vec![]);
+    assert!(panel.auto_thread.is_none());
+    panel.set_auto(&puck, false);
+    assert!(panel.is_auto(&puck));
+    assert_eq!(panel.take_auto_change(), None);
+    assert!(!panel.is_ignored(&puck));
+}
+
+#[test]
 fn attach_now_refuses_ended_forwarder_without_claiming_arbitration() {
     let forwarder = nightjar_core::usb::Forwarder::new(
         |_| Ok(()),
@@ -209,6 +221,8 @@ fn state_changing_requests_go_to_libusb() {
 struct Fake {
     log: std::cell::RefCell<Vec<String>>,
     set: Option<rusb::Error>,
+    /// Fails the next claim, once.
+    claim: std::cell::Cell<Option<rusb::Error>>,
     reset: Option<rusb::Error>,
 }
 
@@ -223,7 +237,7 @@ impl Fake {
 }
 
 impl Configure for Fake {
-    fn claim_interface(&self, interface: u8) -> rusb::Result<()> { self.note(format!("claim {interface}"), None) }
+    fn claim_interface(&self, interface: u8) -> rusb::Result<()> { self.note(format!("claim {interface}"), self.claim.take()) }
     fn release_interface(&self, interface: u8) -> rusb::Result<()> { self.note(format!("release {interface}"), None) }
     fn set_auto_detach_kernel_driver(&self, on: bool) -> rusb::Result<()> { self.note(format!("detach {on}"), None) }
     fn set_active_configuration(&self, value: u8) -> rusb::Result<()> { self.note(format!("set {value}"), self.set) }
@@ -261,6 +275,24 @@ fn a_new_configuration_claims_its_own_interfaces() {
 }
 
 #[test]
+fn a_claim_that_failed_is_tried_again_when_the_host_repeats_the_configuration() {
+    let (fake, mut state) = (Fake::default(), configured());
+    fake.claim.set(Some(rusb::Error::Busy));
+    assert_ne!(set_configuration(&fake, &mut state, 2, "1-1").status, 0);
+    assert!(state.claimed.is_empty());
+    assert_eq!((state.active, state.configuration), (2, 0));
+    assert!(state.endpoints.is_empty());
+    fake.calls();
+    assert_eq!(set_configuration(&fake, &mut state, 2, "1-1").status, 0);
+    assert_eq!(fake.calls(), ["claim 0"]);
+    assert!(state.endpoints.contains_key(&0x82));
+    assert_eq!(&state.claimed[..], [0]);
+    // With all of them held a repeat asks the device for nothing.
+    assert_eq!(set_configuration(&fake, &mut state, 2, "1-1").status, 0);
+    assert!(fake.calls().is_empty());
+}
+
+#[test]
 fn unconfiguring_hides_the_configuration_until_the_host_sets_it_again() {
     let (fake, mut state) = (Fake::default(), configured());
     assert_eq!(set_configuration(&fake, &mut state, 0, "1-1").status, 0);
@@ -292,54 +324,6 @@ fn libusb_errors_become_usbip_ones() {
     assert_eq!(errno(rusb::constants::LIBUSB_ERROR_IO), wire::EPROTO);
     assert_eq!(rusb_errno(rusb::Error::Pipe), wire::EPIPE);
     assert_eq!(rusb_errno(rusb::Error::Timeout), wire::ETIMEDOUT);
-}
-
-#[test]
-fn a_read_keeps_what_each_slice_brought() {
-    // 64-byte packets: two slices run out after one packet each, the third ends short.
-    let mut slices = vec![(LIBUSB_ERROR_TIMEOUT, 64), (LIBUSB_ERROR_TIMEOUT, 64), (LIBUSB_SUCCESS, 10)].into_iter();
-    let mut offered = Vec::new();
-    let reply = read_sliced(512, &AtomicBool::new(false), |buffer| {
-        offered.push(buffer.len());
-        let (code, n) = slices.next().unwrap();
-        buffer[..n].fill(offered.len() as u8);
-        (code, n)
-    });
-    assert_eq!(offered, [512, 448, 384]);
-    assert_eq!(reply.status, 0);
-    assert_eq!(reply.data.len(), 138);
-    assert_eq!((reply.data[0], reply.data[64], reply.data[137]), (1, 2, 3));
-}
-
-#[test]
-fn a_waiting_read_ends_when_cancelled_or_failed() {
-    let cancelled = AtomicBool::new(false);
-    let mut calls = 0;
-    let reply = read_sliced(8, &cancelled, |_| {
-        calls += 1;
-        if calls == 3 { cancelled.store(true, Ordering::SeqCst); }
-        (LIBUSB_ERROR_TIMEOUT, 0)
-    });
-    assert_eq!((reply.status, calls), (wire::ECONNRESET, 3));
-    assert_eq!(read_sliced(8, &AtomicBool::new(false), |_| (LIBUSB_ERROR_PIPE, 0)).status, wire::EPIPE);
-}
-
-#[test]
-fn a_write_goes_on_after_a_slice_and_ends_with_the_zero_packet_asked_for() {
-    let mut sent = Vec::new();
-    let mut slices = vec![(LIBUSB_ERROR_TIMEOUT, 64), (LIBUSB_SUCCESS, 64), (LIBUSB_SUCCESS, 0)].into_iter();
-    let reply = write_sliced(&[7; 128], true, &AtomicBool::new(false), |rest| {
-        sent.push(rest.len());
-        slices.next().unwrap()
-    });
-    assert_eq!((reply.status, reply.sent), (0, 128));
-    assert_eq!(sent, [128, 64, 0]);
-    let mut calls = 0;
-    let reply = write_sliced(&[7; 10], false, &AtomicBool::new(false), |rest| { calls += 1; (LIBUSB_SUCCESS, rest.len()) });
-    assert_eq!((reply.sent, calls), (10, 1));
-    let mut calls = 0;
-    let reply = write_sliced(&[], false, &AtomicBool::new(false), |rest| { calls += 1; (LIBUSB_SUCCESS, rest.len()) });
-    assert_eq!((reply.sent, calls), (0, 1));
 }
 
 #[test]

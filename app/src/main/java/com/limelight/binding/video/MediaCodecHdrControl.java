@@ -2,11 +2,14 @@ package com.limelight.binding.video;
 
 import java.nio.ByteBuffer;
 import java.util.List;
+import java.util.Objects;
 
 import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Bundle;
+
+import androidx.annotation.RequiresApi;
 
 import com.limelight.LimeLog;
 import com.limelight.nvstream.jni.MoonBridge;
@@ -67,6 +70,7 @@ final class MediaCodecHdrControl {
             if (r.stopping) {
                 return;
             }
+            if (!enabled) MediaCodecOverlayReport.noteHdrBeforeSdr(r);
             if (r.packing != null) {
                 r.currentHdrMode = enabled;
                 r.currentHdrMetadata = enabled && hdrMetadata != null ? hdrMetadata.clone() : null;
@@ -74,12 +78,14 @@ final class MediaCodecHdrControl {
                     if (enabled && !r.codecSelector.packedHdrAvailable()) r.upscalingPolicy.fail(UpscalingPolicy.Reason.HDR);
                     else r.upscaler.setHdrMode(enabled, r.currentHdrMetadata);
                 }
+                r.colorLut.applyToActivePresenter();
                 return;
             }
             if ((r.videoFormat & MoonBridge.VIDEO_FORMAT_MASK_PYROWAVE) != 0) {
                 r.currentHdrMode = enabled;
                 r.currentHdrMetadata = enabled && hdrMetadata != null && hdrMetadata.length >= 24 ? hdrMetadata.clone() : null;
                 r.pyroWaveRenderer.setHdrMode(enabled, r.currentHdrMetadata);
+                r.colorLut.applyToActivePresenter();
                 return;
             }
             byte[] metadata = enabled && hdrMetadata != null && hdrMetadata.length >= 24 ? hdrMetadata : null;
@@ -97,6 +103,7 @@ final class MediaCodecHdrControl {
             // The Vulkan renderer switches its output between SDR and HDR10 itself
             VulkanRendererBridge vulkan = r.vulkanRenderer;
             if (vulkan != null && !vulkanUnchanged) vulkan.setHdrMode(enabled, metadata);
+            if (!vulkanUnchanged) r.colorLut.applyToActivePresenter();
             if (enabled && r.upscaler != null) r.upscalingPolicy.fail(UpscalingPolicy.Reason.HDR);
             MediaCodecDecoderRenderer.HdrChange change = MediaCodecDecoderRenderer.hdrChange(
                     previousMode, enabled, r.currentHdrMetadata, metadata, Build.VERSION.SDK_INT);
@@ -121,6 +128,8 @@ final class MediaCodecHdrControl {
 
     private static boolean setRunningHdrStaticInfo(MediaCodecDecoderRenderer r, byte[] metadata) {
         MediaCodec decoder = r.videoDecoder;
+        // A flush alone never configures the new metadata. requestRestart promotes it.
+        if (r.codecRecoveryType.get() == MediaCodecDecoderRenderer.CR_RECOVERY_TYPE_FLUSH) return false;
         if (decoder == null || r.codecRecoveryType.get() != MediaCodecDecoderRenderer.CR_RECOVERY_TYPE_NONE) {
             return true;
         }
@@ -233,21 +242,29 @@ final class MediaCodecHdrControl {
      * Decoders that refuse or ignore the runtime parameter keep decoding in-band bitstream metadata.
      */
     static void noteDirectHdr10Plus(MediaCodecDecoderRenderer r, ByteBuffer direct, byte[] data, int length) {
-        // Only skip runtime setParameters once the decoder has confirmed in-band KEY_HDR10_PLUS_INFO
-        // on its output format without needing setParameters (otherwise keep forwarding dynamic scenes).
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !r.directHdr10Plus ||
-                (r.directHdr10PlusOutputConfirmed && !r.directHdr10PlusParamApplied) ||
                 r.vulkanRenderer != null || r.upscaler != null || r.packing != null || r.dolbyVisionActive) {
             return;
         }
+        // Once the decoder proves it needs no parameter, only look for presence in the same scan.
+        boolean confirmed = r.directHdr10PlusOutputConfirmed;
+        byte[] previous = confirmed && !r.directHdr10PlusParamApplied
+                ? Hdr10PlusSei.PRESENCE_ONLY : r.directHdr10PlusNoted;
         byte[] t35 = (r.videoFormat & MoonBridge.VIDEO_FORMAT_MASK_AV1) != 0
-                ? (direct != null ? Hdr10PlusSei.av1IfChanged(direct, length, r.directHdr10PlusNoted, r.directHdr10PlusScratch)
-                        : Hdr10PlusSei.av1IfChanged(data, length, r.directHdr10PlusNoted, r.directHdr10PlusScratch))
+                ? (direct != null ? Hdr10PlusSei.av1IfChanged(direct, length, previous, r.directHdr10PlusScratch)
+                        : Hdr10PlusSei.av1IfChanged(data, length, previous, r.directHdr10PlusScratch))
                 : (r.videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H265) != 0
-                ? (direct != null ? Hdr10PlusSei.hevcIfChanged(direct, length, r.directHdr10PlusNoted, r.directHdr10PlusScratch)
-                        : Hdr10PlusSei.hevcIfChanged(data, length, r.directHdr10PlusNoted, r.directHdr10PlusScratch))
+                ? (direct != null ? Hdr10PlusSei.hevcIfChanged(direct, length, previous, r.directHdr10PlusScratch)
+                        : Hdr10PlusSei.hevcIfChanged(data, length, previous, r.directHdr10PlusScratch))
                 : null;
-        if (t35 == null || t35 == r.directHdr10PlusNoted) {
+        if (confirmed && r.directHdr10PlusPresent != (t35 != null)) {
+            r.directHdr10PlusPresent = t35 != null;
+        }
+        if (t35 == r.directHdr10PlusNoted) {
+            return;
+        }
+        if (t35 == null || previous == Hdr10PlusSei.PRESENCE_ONLY) {
+            r.directHdr10PlusNoted = t35;
             return;
         }
         if (r.directHdr10PlusNoted == null) {
@@ -281,15 +298,40 @@ final class MediaCodecHdrControl {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || format == null || r.dolbyVisionActive) {
             return;
         }
-        if (!format.containsKey(MediaFormat.KEY_HDR10_PLUS_INFO)) {
-            return;
-        }
-        ByteBuffer info = format.getByteBuffer(MediaFormat.KEY_HDR10_PLUS_INFO);
-        if (info != null && info.remaining() > 0) {
-            if (!r.directHdr10PlusOutputConfirmed) {
-                LimeLog.info("Decoder output carries HDR10+ dynamic metadata (" + info.remaining() + " bytes)");
-            }
+        ByteBuffer info = format.containsKey(MediaFormat.KEY_HDR10_PLUS_INFO)
+                ? format.getByteBuffer(MediaFormat.KEY_HDR10_PLUS_INFO) : null;
+        boolean present = info != null && info.hasRemaining();
+        if (r.directHdr10PlusPresent != present) r.directHdr10PlusPresent = present;
+        if (present && !r.directHdr10PlusOutputConfirmed) {
+            LimeLog.info("Decoder output carries HDR10+ dynamic metadata (" + info.remaining() + " bytes)");
             r.directHdr10PlusOutputConfirmed = true;
+        }
+    }
+
+    /** Whether a decoder's new format brings only the HDR10+ data of the next picture: size, colors and all else stay. */
+    static boolean onlyHdr10PlusDiffers(MediaFormat last, MediaFormat next) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || last == null || next == null ||
+                !next.containsKey(MediaFormat.KEY_HDR10_PLUS_INFO)) {
+            return false;
+        }
+        for (String key : last.getKeys()) {
+            if (!key.equals(MediaFormat.KEY_HDR10_PLUS_INFO) && !next.containsKey(key)) return false;
+        }
+        for (String key : next.getKeys()) {
+            if (!key.equals(MediaFormat.KEY_HDR10_PLUS_INFO) && !sameValue(last, next, key)) return false;
+        }
+        return true;
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private static boolean sameValue(MediaFormat last, MediaFormat next, String key) {
+        int type = next.getValueTypeForKey(key);
+        if (!last.containsKey(key) || last.getValueTypeForKey(key) != type) return false;
+        switch (type) {
+            case MediaFormat.TYPE_NULL: return true;
+            case MediaFormat.TYPE_STRING: return Objects.equals(last.getString(key), next.getString(key));
+            case MediaFormat.TYPE_BYTE_BUFFER: return Objects.equals(last.getByteBuffer(key), next.getByteBuffer(key));
+            default: return Objects.equals(last.getNumber(key), next.getNumber(key));
         }
     }
 
@@ -300,7 +342,7 @@ final class MediaCodecHdrControl {
                 !r.directHdr10Plus || !Boolean.TRUE.equals(r.currentHdrMode)) {
             return false;
         }
-        return r.directHdr10PlusOutputConfirmed ||
+        return r.directHdr10PlusOutputConfirmed ? r.directHdr10PlusPresent :
                 (r.directHdr10PlusNoted != null &&
                         (r.directHdr10PlusParamApplied || r.directHdr10PlusProfileSupported));
     }

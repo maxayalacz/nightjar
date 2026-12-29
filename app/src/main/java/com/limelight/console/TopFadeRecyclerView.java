@@ -1,7 +1,11 @@
 package com.limelight.console;
 
 import android.content.Context;
+import android.graphics.Rect;
 import android.util.AttributeSet;
+import android.view.View;
+
+import com.limelight.R;
 
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -30,6 +34,13 @@ public class TopFadeRecyclerView extends RecyclerView {
     @Override
     protected int getTopPaddingOffset() {
         return -getPaddingTop();
+    }
+
+    /** No fade while the control the keys are on stands in it: its ring lost its top edge there. */
+    @Override
+    public void requestChildFocus(View child, View focused) {
+        super.requestChildFocus(child, focused);
+        invalidate();
     }
 
     @Override

@@ -186,6 +186,8 @@ public class GameStreamMenuTest {
         assertTrue(menu.sheet().isShowing());
         assertSame(menu.sheet(), ReflectionHelpers.getField(game, "streamMenu"));
         menu.sheet().onBackPressed();
+        assertNotNull(menu.row(StreamMenu.Item.MORE));
+        menu.sheet().onBackPressed();
         assertFalse(menu.sheet().isShowing());
         idle();
         assertNull(ReflectionHelpers.getField(game, "streamMenu"));
@@ -229,6 +231,26 @@ public class GameStreamMenuTest {
     }
 
     @Test
+    public void aWheelQualityShortcutUsesTheSameSliderAndBackAsTheFirstPage() {
+        Game game = streamingGame("rubylight-serverinfo.xml");
+        game.currentBitrate = 32000;
+        game.menuActions.runWheelTile("bitrate");
+        idle();
+        StreamMenu menu = ReflectionHelpers.getField(game.menuActions, "streamMenuSheet");
+        assertNotNull(menu);
+        assertEquals(com.limelight.ui.ControlCenterModel.PICTURE, menu.module());
+        android.view.View slider = ReflectionHelpers.callInstanceMethod(menu, "bitrateSlider");
+        assertNotNull(slider);
+        assertSame(menu.row(StreamMenu.Item.BITRATE).getParent().getParent(), slider.getParent().getParent());
+        menu.back();
+        assertNotNull(menu.row(StreamMenu.Item.MORE));
+        assertNull(ReflectionHelpers.callInstanceMethod(menu, "bitrateSlider"));
+        menu.row(StreamMenu.Item.BITRATE).performClick();
+        assertNotNull(ReflectionHelpers.callInstanceMethod(menu, "bitrateSlider"));
+        menu.sheet().dismiss();
+    }
+
+    @Test
     public void gameStreamGetsNoHostSectionAndNoQualitySection() {
         Game game = streamingGame("gamestream-serverinfo.xml");
         StreamMenu menu = open(game);
@@ -257,14 +279,28 @@ public class GameStreamMenuTest {
         com.limelight.binding.input.KeyboardShortcuts.save(game, java.util.Collections.singletonList(new com.limelight.binding.input.KeyboardShortcuts.Shortcut(
                 "a", "Switch", com.limelight.binding.input.KeyboardShortcuts.parseChord("ALT+TAB"))));
         StreamMenu menu = open(game);
-        // Status cells of the model are rows, so a cell's index is not its tile's: the tile goes by its name.
+        // The library puts saved chords first. Opening it alone must never send one.
+        menu.reveal(StreamMenu.Item.SHORTCUTS).performClick();
+        assertEquals(StreamMenu.Page.SHORTCUTS, menu.page());
+        assertTrue(keys.isEmpty());
+        java.util.ArrayDeque<View> pending = new java.util.ArrayDeque<>();
+        pending.add(menu.sheet().getWindow().getDecorView());
         View tile = null;
-        for (int i = 0; i < menu.grid().getChildCount(); i++) {
-            View child = menu.grid().getChildAt(i);
-            if (((android.widget.TextView) child).getText().toString().contains("Switch")) tile = child;
+        while (!pending.isEmpty()) {
+            View child = pending.remove();
+            // The edit row bears the same saved name but opens the editor.
+            if (child instanceof com.limelight.ui.TileGrid.Tile button
+                    && button.getText().toString().startsWith("Switch")) {
+                tile = child;
+                break;
+            }
+            if (child instanceof android.view.ViewGroup) {
+                android.view.ViewGroup group = (android.view.ViewGroup) child;
+                for (int i = 0; i < group.getChildCount(); i++) pending.add(group.getChildAt(i));
+            }
         }
-        assertNotNull("the saved shortcut is a tile", tile);
-        tile.performClick();
+        assertNotNull("the saved shortcut is a tile in Shortcuts", tile);
+        assertTrue(tile.performClick());
         assertFalse(menu.sheet().isShowing());
         assertTrue("nothing goes out while the menu is up", keys.isEmpty());
         runMenuAction(game);
@@ -302,8 +338,7 @@ public class GameStreamMenuTest {
     }
 
     /**
-     * A reconfigure while the menu is open: split screen made a 1600x900 stream 948x970 and the open menu's header
-     * still said 900p. The header names the size, and the rate, the stream has now.
+     * The header must follow a split screen reconfiguration from 1600 × 900 to 948 × 970 while the menu stays open.
      */
     @Test
     public void theOpenMenusHeaderFollowsAReconfigure() {
@@ -316,13 +351,13 @@ public class GameStreamMenuTest {
         ReflectionHelpers.setField(game, "streamFps", 60);
         StreamMenu menu = open(game);
         assertTrue(menu.sheet().subtitle().getText().toString(),
-                menu.sheet().subtitle().getText().toString().startsWith("900p · 60 FPS"));
+                menu.sheet().subtitle().getText().toString().startsWith("1600 × 900 · 60 fps"));
         // As the window already shows it, so only the size the frames come in changes.
         prefs.width = 948;
         prefs.height = 970;
         game.videoOutput.applyStreamSize(948, 970);
         assertTrue(menu.sheet().subtitle().getText().toString(),
-                menu.sheet().subtitle().getText().toString().startsWith("948p · 60 FPS"));
+                menu.sheet().subtitle().getText().toString().startsWith("948 × 970 · 60 fps"));
         menu.sheet().dismiss();
         idle();
     }
@@ -392,6 +427,10 @@ public class GameStreamMenuTest {
         StreamMenu menu = open(game);
         com.limelight.nvstream.jni.MoonBridge.setupBridge(null, null, game, null);
         try {
+            com.limelight.nvstream.jni.MoonBridge.bridgeClQuickSuspend(0, 1, 0, 0, 0L);
+            idle();
+            assertNull("an unsolicited state cannot grant permission", menu.reveal(StreamMenu.Item.SUSPEND_GAME));
+            ReflectionHelpers.setField(game.conn, "nativeQuickSuspend", true);
             com.limelight.nvstream.jni.MoonBridge.bridgeClQuickSuspend(0, 2, 0, 2, 1_763_772_200_000L);
             idle();
             assertNotNull("open Control Center switches to Resume game", menu.reveal(StreamMenu.Item.RESUME_GAME));

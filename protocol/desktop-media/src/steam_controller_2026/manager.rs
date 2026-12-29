@@ -10,7 +10,7 @@ use nightjar_core::input::InputQueue;
 use nightjar_policy::sc26_hid::{self, AttributesBuilder, InputReport, TrackpadTracker};
 use sdl3_sys::everything::*;
 
-use crate::gamepad_types::{BUTTON_MAP, CTYPE_PS, CTYPE_UNKNOWN, MAX_PADS};
+use crate::gamepad_types::{BUTTON_MAP, CTYPE_PS, CTYPE_UNKNOWN, MAX_PADS, Report};
 use crate::pads_view::{PadBrand, PadEntry};
 use crate::usb_arbitration::{self, PadIdentity, Registry};
 
@@ -22,8 +22,8 @@ use super::controller::Sc26Drained;
 use super::hid::{HidBackend, OpenFailureTracker};
 use super::worker::{Sc26Waker, Sc26Worker, WorkerCmd, WorkerEvent, WorkerReport};
 use super::{
-    BLE_KEEPALIVE_INTERVAL, RESCAN_INTERVAL, Sc26ChordState, Sc26Controller, UNASSIGNED_SLOT,
-    sc26_arrival_spec, sc26_joystick_id, synth_removed_event,
+    BLE_KEEPALIVE_INTERVAL, RESCAN_INTERVAL, STATE_SILENCE, Sc26ChordState, Sc26Controller,
+    UNASSIGNED_SLOT, sc26_joystick_id, synth_removed_event,
 };
 
 pub(super) enum Sc26Driver {
@@ -55,6 +55,8 @@ pub struct Sc26Manager {
     pub(super) one_player: bool,
     pub(super) limit: u8,
     pub(super) forced_ctype: u8,
+    /// How long a linked controller may send no state report before it is released.
+    pub(super) state_silence: Duration,
 }
 
 impl Default for Sc26Manager {
@@ -87,6 +89,7 @@ impl Sc26Manager {
             one_player: false,
             limit: MAX_PADS as u8,
             forced_ctype: CTYPE_UNKNOWN,
+            state_silence: STATE_SILENCE,
         }
     }
 
@@ -94,6 +97,14 @@ impl Sc26Manager {
     /// output/feature writes, and BLE close cleanup run on a dedicated `nightjar-sc26` thread.
     pub fn with_worker_backend(backend: Arc<dyn HidBackend>) -> Self {
         Self::with_worker_backend_intervals(backend, RESCAN_INTERVAL, BLE_KEEPALIVE_INTERVAL)
+    }
+
+    /// The same manager with `state_silence` as the time after which a controller without state
+    /// reports is released. To be set before the first scan.
+    #[cfg(test)]
+    pub(super) fn with_state_silence(mut self, state_silence: Duration) -> Self {
+        self.state_silence = state_silence;
+        self
     }
 
     pub(super) fn with_worker_backend_intervals(
@@ -124,6 +135,7 @@ impl Sc26Manager {
             one_player: false,
             limit: MAX_PADS as u8,
             forced_ctype: CTYPE_UNKNOWN,
+            state_silence: STATE_SILENCE,
         }
     }
 
@@ -131,6 +143,14 @@ impl Sc26Manager {
     /// due to missing Input Monitoring permission (`nightjar#336`).
     pub fn take_permission_notice(&mut self) -> Option<String> {
         self.permission_notice.take()
+    }
+
+    /// The wake callback installed with [`Self::set_waker`].
+    pub fn waker(&self) -> Option<Arc<dyn Fn() + Send + Sync>> {
+        match &self.driver {
+            Sc26Driver::Async { waker, .. } => waker.clone(),
+            Sc26Driver::Sync(_) => None,
+        }
     }
 
     /// Installs or clears the wake callback invoked when the background worker publishes events
@@ -168,7 +188,8 @@ impl Sc26Manager {
         self.forced_ctype
     }
 
-    /// True when no SC26 HID handles (linked controllers or idle wireless pucks) are open.
+    /// True when no SC26 HID handles (linked controllers, idle wireless pucks or silent ones) are
+    /// open.
     pub fn is_empty(&self) -> bool {
         self.controllers.is_empty()
     }
@@ -213,7 +234,12 @@ impl Sc26Manager {
             .map(|c| c.index)
     }
 
-    pub(super) fn update_slot_context(&mut self, sdl_used_indices: &[u8], one_player: bool, limit: u8) {
+    pub(super) fn update_slot_context(
+        &mut self,
+        sdl_used_indices: &[u8],
+        one_player: bool,
+        limit: u8,
+    ) {
         let mut taken = [false; MAX_PADS];
         for &slot in sdl_used_indices {
             if let Some(entry) = taken.get_mut(usize::from(slot)) {
@@ -292,7 +318,11 @@ impl Sc26Manager {
         c.imu_enabled = false;
         c.prev_local_buttons = 0;
         c.prev_local_axes = [0; 4];
+        c.local_pad_contacts = [None; 2];
+        c.prev_local_pad_clicks = 0;
+        c.suppressed_pad_clicks = 0;
         c.chord = Sc26ChordState::default();
+        eprintln!("nightjar: {}", c.arrival_line());
         drained.linked_any = true;
     }
 
@@ -303,18 +333,19 @@ impl Sc26Manager {
         if !c.linked {
             return;
         }
+        c.release_local_pointer(&mut drained.local_pointer);
         if usize::from(c.index) < MAX_PADS {
             drained
                 .local_events
                 .push(synth_removed_event(sc26_joystick_id(c.index)));
         }
         if !c.refused && c.announced {
-            drained
-                .cancelled_touches
-                .extend(c.take_cancelled_contacts());
-            drained.removed_slots.push(c.sent_as);
+            c.retire_input(drained);
         }
         c.linked = false;
+        // A puck's controller left with its settings. One on its own handle may only be silent.
+        c.lizard_off &= !c.is_puck();
+        c.fresh_probe = false;
         c.index = UNASSIGNED_SLOT;
         c.sent_as = UNASSIGNED_SLOT;
         c.refused = false;
@@ -331,6 +362,8 @@ impl Sc26Manager {
         c.imu_enabled = false;
         c.prev_local_buttons = 0;
         c.prev_local_axes = [0; 4];
+        c.local_pad_contacts = [None; 2];
+        c.prev_local_pad_clicks = 0;
         c.chord = Sc26ChordState::default();
     }
 
@@ -430,6 +463,14 @@ impl Sc26Manager {
             .fold(0, |m, c| m | (1 << c.sent_as))
     }
 
+    /// The slot each linked controller is sent as, with its name.
+    pub fn players(&self) -> impl Iterator<Item = (u8, &str)> + '_ {
+        self.controllers
+            .iter()
+            .filter(|c| c.linked && !c.refused && usize::from(c.sent_as) < MAX_PADS)
+            .map(|c| (c.sent_as, sc26_hid::product_name(c.info.pid)))
+    }
+
     pub fn launch_mask(&self) -> u32 {
         self.controllers
             .iter()
@@ -437,33 +478,12 @@ impl Sc26Manager {
             .fold(0, |m, c| m | (1 << c.index))
     }
 
-    pub fn launch_controllers(
-        &self,
-        settings: &crate::config::Settings,
-        listed: &mut u16,
-    ) -> Vec<String> {
-        let players = nightjar_policy::controllers::Controllers::from_saved(
-            settings.controllers,
-            settings.multi_controller,
-        );
-        let (_, forced_ctype) = nightjar_policy::controller::resolve_emulated_controller(
-            &settings.emulated_controller,
-            false,
-        );
-        let (kind, caps, supported_buttons) =
-            sc26_arrival_spec(forced_ctype, settings.controller_motion);
+    /// The physical controllers a launch can send. No HID handles leave the owning thread.
+    pub(crate) fn launch_slots(&self) -> impl Iterator<Item = (u8, String)> + '_ {
         self.controllers
             .iter()
             .filter(|c| c.linked && usize::from(c.index) < MAX_PADS)
-            .filter_map(|c| {
-                let sent = players.sent_index(c.index)?;
-                if *listed & (1 << sent) != 0 {
-                    return None;
-                }
-                *listed |= 1 << sent;
-                Some(format!("{sent}:{kind}:{caps}:{supported_buttons}"))
-            })
-            .collect()
+            .map(|c| (c.index, c.key()))
     }
 
     /// PlayStation bitmask contribution for linked SC26 controllers when `emulated_controller`
@@ -473,9 +493,6 @@ impl Sc26Manager {
             &settings.emulated_controller,
             false,
         );
-        if forced_ctype != CTYPE_PS {
-            return 0;
-        }
         let players = nightjar_policy::controllers::Controllers::from_saved(
             settings.controllers,
             settings.multi_controller,
@@ -483,6 +500,7 @@ impl Sc26Manager {
         self.controllers
             .iter()
             .filter(|c| c.linked && usize::from(c.index) < MAX_PADS)
+            .filter(|c| c.mapping.effective_connect_as(forced_ctype) == CTYPE_PS)
             .fold(0, |mask, c| match players.sent_index(c.index) {
                 Some(sent) if sent < 16 => mask | (1 << sent),
                 _ => mask,
@@ -518,7 +536,7 @@ impl Sc26Manager {
         let forced_ctype = self.forced_ctype;
         for c in &mut self.controllers {
             if c.linked && !c.refused {
-                c.announce(active_mask, motion, forced_ctype, queue);
+                c.announce(Some(active_mask), motion, forced_ctype, queue);
             }
         }
     }
@@ -527,7 +545,12 @@ impl Sc26Manager {
         let forced_ctype = self.forced_ctype;
         for c in &mut self.controllers {
             if c.linked && !c.announced && !c.refused {
-                c.announce(active_mask, motion, forced_ctype, queue);
+                c.announce(
+                    (!self.one_player).then_some(active_mask),
+                    motion,
+                    forced_ctype,
+                    queue,
+                );
             }
         }
     }
@@ -586,6 +609,23 @@ impl Sc26Manager {
         }
     }
 
+    pub(crate) fn combined(&self, sdl: Report) -> Report {
+        self.controllers
+            .iter()
+            .filter(|c| c.linked && !c.refused && c.announced)
+            .fold(sdl, |all, c| all.with(c.chord.sent))
+    }
+
+    pub(crate) fn share_report(&mut self, index: u8, report: Report, sdl: Report) -> Report {
+        if !self.one_player {
+            return report;
+        }
+        if let Some(c) = self.find_by_index_mut(index) {
+            c.chord.sent = report;
+        }
+        self.combined(sdl)
+    }
+
     /// Sends a controller's current state with an explicit Moonlight button mask (e.g. releasing
     /// a short Guide tap after `GUIDE_TAP`).
     pub(crate) fn send_buttons_override(
@@ -594,6 +634,7 @@ impl Sc26Manager {
         active_mask: u16,
         motion: bool,
         buttons_override: u32,
+        sdl: Report,
         queue: &mut InputQueue,
     ) {
         let forced_ctype = self.forced_ctype;
@@ -603,21 +644,33 @@ impl Sc26Manager {
         if c.refused || !c.announced {
             return;
         }
-        let (kind, caps, allowed_buttons) = sc26_arrival_spec(forced_ctype, motion);
+        let (kind, caps, allowed_buttons) = c.arrival_spec(forced_ctype, motion);
+        let mut input = c.last_input;
+        input.buttons = buttons_override & !c.suppressed_pad_clicks;
+        c.map_input(&mut input);
         let buttons = sc26_hid::filter_button_flags(
             kind,
             caps,
-            buttons_override & allowed_buttons,
+            input.buttons & allowed_buttons,
             queue.controller_identity(),
         );
-        let _ = queue.send_controller(
-            u16::from(c.sent_as),
-            active_mask,
+        let slot = c.sent_as;
+        let report = Report {
             buttons,
-            c.last_input.left_trigger,
-            c.last_input.right_trigger,
-            c.last_input.left_stick,
-            c.last_input.right_stick,
+            lt: input.left_trigger,
+            rt: input.right_trigger,
+            ls: input.left_stick,
+            rs: input.right_stick,
+        };
+        let report = self.share_report(index, report, sdl);
+        let _ = queue.send_controller(
+            u16::from(slot),
+            active_mask,
+            report.buttons,
+            report.lt,
+            report.rt,
+            report.ls,
+            report.rs,
         );
     }
 
@@ -627,12 +680,14 @@ impl Sc26Manager {
         self.forced_ctype = CTYPE_UNKNOWN;
         for c in &mut self.controllers {
             c.announced = false;
+            c.chord.sent = Report::default();
             c.needs_probe = c.linked;
             c.accel_rate_hz = 0;
             c.gyro_rate_hz = 0;
             c.last_accel_at = None;
             c.last_gyro_at = None;
             let _ = c.sync_imu(false);
+            c.local_pad_contacts = [None; 2];
             c.trackpads = TrackpadTracker::default();
         }
         if let Sc26Driver::Async {

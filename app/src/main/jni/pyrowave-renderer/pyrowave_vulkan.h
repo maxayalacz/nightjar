@@ -69,6 +69,7 @@ typedef VkQueueGlobalPriorityKHR VkQueueGlobalPriority;
 #include "rubylight_protocol.h"
 #include "../window-dataspace/window_dataspace.h"
 #include "../frame_warp_mask.h"
+#include "../lens_draw.h"
 #include "../vulkan/frame_warp_v2_pc.h"
 
 #define LOG_TAG "PyroWave"
@@ -233,6 +234,7 @@ struct VulkanLoader {
     CustomDriverLibrary *custom;
     PFN_vkGetInstanceProcAddr GetInstanceProcAddr = nullptr;
     PFN_vkSetHdrMetadataEXT SetHdrMetadataEXT = nullptr;
+    PFN_vkGetSwapchainStatusKHR GetSwapchainStatusKHR = nullptr;
     PFN_vkGetPastPresentationTimingGOOGLE GetPastPresentationTimingGOOGLE = nullptr;
     PFN_vkGetRefreshCycleDurationGOOGLE GetRefreshCycleDurationGOOGLE = nullptr;
     // Vulkan 1.2; absent on 1.1 drivers, which use fences for decode completion.
@@ -299,6 +301,8 @@ struct VulkanLoader {
 #undef X
         WaitSemaphores = reinterpret_cast<PFN_vkWaitSemaphores>(GetDeviceProcAddr(device, "vkWaitSemaphores"));
         SetHdrMetadataEXT = reinterpret_cast<PFN_vkSetHdrMetadataEXT>(GetDeviceProcAddr(device, "vkSetHdrMetadataEXT"));
+        GetSwapchainStatusKHR = reinterpret_cast<PFN_vkGetSwapchainStatusKHR>(
+            GetDeviceProcAddr(device, "vkGetSwapchainStatusKHR"));
         GetPastPresentationTimingGOOGLE = reinterpret_cast<PFN_vkGetPastPresentationTimingGOOGLE>(
             GetDeviceProcAddr(device, "vkGetPastPresentationTimingGOOGLE"));
         GetRefreshCycleDurationGOOGLE = reinterpret_cast<PFN_vkGetRefreshCycleDurationGOOGLE>(
@@ -335,6 +339,7 @@ inline int64_t nowNs() {
 
 inline const char *presentModeName(VkPresentModeKHR mode) {
     switch (mode) {
+        case VK_PRESENT_MODE_SHARED_CONTINUOUS_REFRESH_KHR: return "FRONT_BUFFER";
         case VK_PRESENT_MODE_IMMEDIATE_KHR: return "IMMEDIATE";
         case VK_PRESENT_MODE_MAILBOX_KHR: return "MAILBOX";
         case VK_PRESENT_MODE_FIFO_KHR: return "FIFO";
@@ -359,6 +364,8 @@ struct Slot {
     VkCommandBuffer drawCommandBuffer = VK_NULL_HANDLE;
     // Signaled whenever no draw of these planes is in flight.
     VkFence drawFence = VK_NULL_HANDLE;
+    // Present thread only: this drawFence still covers a draw into the layer's images.
+    bool directDraw = false;
     // Signaled when this slot's decode completes (Renderer::legacySync only).
     VkFence decodeFence = VK_NULL_HANDLE;
     uint64_t decodeValue = 0;
@@ -427,8 +434,28 @@ bool apiVersionSupported();
 Readiness probeVulkan(bool tenBit, VulkanLoader &vk, PyroProbeStage &stage);
 Readiness probeReadiness(bool tenBit, CustomDriverLibrary *custom);
 
-// Accessors for warp fragment SPIR-V so shaders_spv.h is compiled into a single TU.
+// Functions only the 3D color LUT pass uses, loaded independently of Frame Warp.
+struct LutFunctions {
+    bool loaded = false;
+    bool available = false;
+    PFN_vkCreateBuffer CreateBuffer = nullptr;
+    PFN_vkDestroyBuffer DestroyBuffer = nullptr;
+    PFN_vkGetBufferMemoryRequirements GetBufferMemoryRequirements = nullptr;
+    PFN_vkBindBufferMemory BindBufferMemory = nullptr;
+    PFN_vkMapMemory MapMemory = nullptr;
+    PFN_vkUnmapMemory UnmapMemory = nullptr;
+    PFN_vkCmdCopyBufferToImage CmdCopyBufferToImage = nullptr;
+    PFN_vkFreeCommandBuffers FreeCommandBuffers = nullptr;
+};
+
+// Accessors for warp and 3D LUT fragment SPIR-V so shaders_spv.h is compiled into a single TU.
 const uint32_t *warpPlanarCscFragSpv(size_t *sizeBytes);
 const uint32_t *warpSgsrFragSpv(size_t *sizeBytes);
+const uint32_t *lutPlanarCscFragSpv(size_t *sizeBytes);
+const uint32_t *lutSgsrFragSpv(size_t *sizeBytes);
+const uint32_t *warpLutPlanarCscFragSpv(size_t *sizeBytes);
+const uint32_t *warpLutSgsrFragSpv(size_t *sizeBytes);
+// Frame generation's predicted pictures, for each of the draws above.
+const uint32_t *genFragSpv(bool upscale, bool lut, bool warp, size_t *sizeBytes);
 
 }  // namespace pyrowave_renderer

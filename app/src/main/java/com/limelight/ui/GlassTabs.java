@@ -46,7 +46,7 @@ public class GlassTabs extends LinearLayout {
     public GlassTabs(Context context, AttributeSet attrs) {
         super(context, attrs);
         setWillNotDraw(false);
-        inset = context.getResources().getDimension(R.dimen.glass_tab_inset);
+        inset = 4f * context.getResources().getDisplayMetrics().density;
         pillRim.setStyle(Paint.Style.STROKE);
         pillRim.setStrokeWidth(Math.max(1f, context.getResources().getDisplayMetrics().density * 0.75f));
         AppThemePalette palette = AppThemePalette.getCurrent(context);
@@ -199,5 +199,16 @@ public class GlassTabs extends LinearLayout {
     public void clearChildFocus(View child) {
         super.clearChildFocus(child);
         invalidate();
+    }
+
+    int wordInset() {
+        return getChildCount() == 0 ? 0 : getChildAt(0).getPaddingStart();
+    }
+
+    void followSelection() {
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            if (child.isSelected()) { moveTo(child, false); return; }
+        }
     }
 }

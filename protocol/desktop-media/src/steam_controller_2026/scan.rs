@@ -13,7 +13,8 @@ use crate::gamepad_types::MAX_PADS;
 use crate::usb_arbitration::{self, PadIdentity, Registry};
 
 use super::controller::Sc26Drained;
-use super::hid::{HidBackend, select_sc26_interfaces};
+use super::controller::StateSilence;
+use super::hid::{HidBackend, linux_hidraw_permission_notice, select_sc26_interfaces};
 use super::manager::{Sc26Driver, Sc26Manager};
 use super::mapping::init_and_probe;
 use super::worker::{Sc26Worker, WorkerCmd, WorkerEvent, WorkerReport};
@@ -32,12 +33,13 @@ impl Sc26Manager {
         &mut self,
         idx: usize,
         motion: bool,
+        emit_local_pointer: bool,
         now: Instant,
         drained: &mut Sc26Drained,
     ) -> SyncDrainOutcome {
-        let (is_ble, is_puck, linked, pid) = {
+        let (is_ble, is_puck, linked) = {
             let c = &self.controllers[idx];
-            (c.is_ble(), c.is_puck(), c.linked, c.info.pid)
+            (c.is_ble(), c.is_puck(), c.linked)
         };
         if linked
             && now.saturating_duration_since(self.controllers[idx].last_keepalive_at)
@@ -55,11 +57,13 @@ impl Sc26Manager {
                     ));
                 } else {
                     let _ = device
-                        .send_feature_report(&sc26_hid::build_disable_lizard_mode_request());
+                        .send_feature_report(&sc26_hid::build_link_keepalive_request(imu_enabled));
                 }
             }
         }
         let mut buf = [0u8; FEATURE_REPORT_SIZE];
+        let mut got_state = false;
+        let mut continuous_link = linked;
         for _ in 0..MAX_REPORTS_PER_TICK {
             let len = {
                 let Some(device) = self.controllers[idx].device.as_deref_mut() else {
@@ -75,6 +79,7 @@ impl Sc26Manager {
             match sc26_hid::decode_wireless_event(report) {
                 Some(WirelessEvent::Disconnected) => {
                     if is_puck {
+                        continuous_link = false;
                         self.unlink_controller(idx, drained);
                         continue;
                     }
@@ -82,30 +87,28 @@ impl Sc26Manager {
                 }
                 Some(WirelessEvent::Connected) => {
                     if is_puck && !self.controllers[idx].linked {
-                        let attrs = self.controllers[idx]
-                            .device
-                            .as_deref_mut()
-                            .map(|dev| init_and_probe(dev, pid));
+                        let attrs = self.controllers[idx].probe_for_link();
                         self.link_controller(idx, attrs, drained);
                     }
                     continue;
                 }
                 None => {}
             }
-            if let Some(decoded) = sc26_hid::decode_input_report(report) {
-                if is_puck && !self.controllers[idx].linked {
-                    let attrs = self.controllers[idx]
-                        .device
-                        .as_deref_mut()
-                        .map(|dev| init_and_probe(dev, pid));
+            if let Some(decoded) = sc26_hid::decode_input_report(report, is_puck) {
+                got_state = true;
+                // The first state report is what says a controller is there, over every
+                // connection: a puck's handle is open without one, and so is a sleeping
+                // Bluetooth controller's.
+                if !self.controllers[idx].linked {
+                    let attrs = self.controllers[idx].probe_for_link();
                     self.link_controller(idx, attrs, drained);
                 }
                 self.controllers[idx].apply_input_report(
                     decoded,
                     motion,
+                    emit_local_pointer,
                     now,
-                    &mut drained.events,
-                    &mut drained.local_events,
+                    drained,
                 );
             } else if self.controllers[idx].linked
                 && len >= BATTERY_REPORT_SIZE
@@ -115,10 +118,23 @@ impl Sc26Manager {
                 self.controllers[idx].apply_battery_report(battery, &mut drained.events);
             }
         }
+        let state_silence = self.state_silence;
+        let c = &mut self.controllers[idx];
+        // The time before a link that began in this pass is not the controller's silence.
+        if c.silence
+            .poll(got_state, continuous_link && c.linked, now, state_silence)
+        {
+            eprintln!(
+                "nightjar: SC26 {}: no state report for {} ms, released until the next one",
+                c.info.path,
+                state_silence.as_millis()
+            );
+            self.unlink_controller(idx, drained);
+        }
         SyncDrainOutcome::Alive
     }
 
-    /// Scans for newly attached `28de:1302` / `28de:1304` HID interfaces, skipping any claimed by
+    /// Scans for newly attached Steam Controller HID interfaces, skipping any claimed by
     /// USB forwarding in `arbitration`. Returns slots removed if an already-open device vanished.
     pub fn scan(
         &mut self,
@@ -244,24 +260,16 @@ impl Sc26Manager {
                 }
             }
             let is_puck = sc26_hid::is_sc26_puck(info.vid, info.pid);
-            let (index, sent_as, refused) = if is_puck {
-                (UNASSIGNED_SLOT, UNASSIGNED_SLOT, false)
-            } else {
-                let Some(index) = (0..MAX_PADS as u8).find(|slot| {
-                    !sdl_used_indices.contains(slot)
-                        && !self
-                            .controllers
-                            .iter()
-                            .any(|c| c.linked && c.index == *slot)
-                }) else {
-                    continue;
-                };
-                (
-                    index,
-                    if one_player { 0 } else { index },
-                    !one_player && index >= limit,
-                )
-            };
+            // A controller on its own handle is not opened when every slot is taken. Its slot is
+            // chosen when its first state report arrives.
+            if !is_puck
+                && !(0..MAX_PADS as u8).any(|slot| {
+                    !sdl_used_indices.contains(&slot)
+                        && !self.controllers.iter().any(|c| c.linked && c.index == slot)
+                })
+            {
+                continue;
+            }
             let mut device = match backend.open(&info.path) {
                 Ok(device) => {
                     self.open_failures.note_opened(&info.path, backend);
@@ -271,13 +279,12 @@ impl Sc26Manager {
                 Err(error) => {
                     let outcome = self.open_failures.note_failed(&info.path, &error, backend);
                     if outcome.logged {
-                        eprintln!(
-                            "nightjar: SC26 HID open failed for {}: {error}",
-                            info.path
-                        );
+                        eprintln!("nightjar: SC26 HID open failed for {}: {error}", info.path);
                     }
                     if outcome.emit_permission_notice {
                         self.permission_notice = Some(macos_input_monitoring_notice());
+                    } else if outcome.emit_hidraw_permission_notice {
+                        self.permission_notice = Some(linux_hidraw_permission_notice(&info.path));
                     }
                     continue;
                 }
@@ -288,12 +295,15 @@ impl Sc26Manager {
                 init_and_probe(device.as_mut(), info.pid)
             };
             let controller = Sc26Controller {
+                link_id: 0,
+                mapping: Default::default(),
+                settings: Default::default(),
                 info,
                 device: Some(device),
-                index,
-                sent_as,
-                linked: !is_puck,
-                refused,
+                index: UNASSIGNED_SLOT,
+                sent_as: UNASSIGNED_SLOT,
+                linked: false,
+                refused: false,
                 announced: false,
                 needs_probe: false,
                 seen_generation: generation,
@@ -309,14 +319,22 @@ impl Sc26Manager {
                 imu_enabled: false,
                 prev_local_buttons: 0,
                 prev_local_axes: [0; 4],
+                local_pad_contacts: [None; 2],
+                prev_local_pad_clicks: 0,
+                suppressed_pad_clicks: 0,
                 chord: Sc26ChordState::default(),
+                silence: StateSilence::new(now),
+                lizard_off: !is_puck,
+                fresh_probe: !is_puck,
             };
             let pos = self.controllers.len();
             self.controllers.push(controller);
             let mut discarded = Sc26Drained::default();
-            match self.drain_sync_controller(pos, false, now, &mut discarded) {
+            match self.drain_sync_controller(pos, false, false, now, &mut discarded) {
                 SyncDrainOutcome::Alive => {
                     let c = &mut self.controllers[pos];
+                    // Later the controller may have slept since: it is set up again then.
+                    c.fresh_probe = false;
                     if c.linked {
                         c.chord.prev_live_buttons = c.prev_local_buttons;
                     }
@@ -361,6 +379,7 @@ impl Sc26Manager {
                     *epoch,
                     *rescan_interval,
                     *ble_keepalive_interval,
+                    self.state_silence,
                     waker.clone(),
                 );
                 *scanning = worker.is_some();
@@ -398,6 +417,7 @@ impl Sc26Manager {
             }
             match ev {
                 WorkerEvent::Opened {
+                    link_id,
                     epoch,
                     info,
                     attributes,
@@ -406,10 +426,22 @@ impl Sc26Manager {
                     initial_input,
                     initial_battery,
                 } => {
-                    if self.controllers.iter().any(|c| c.info.path == info.path) {
+                    let has_pending_disconnect = newly_pending_reports.iter().any(
+                        |r| matches!(r, WorkerReport::Disconnected { path } if *path == info.path),
+                    ) || matches!(
+                        &self.driver,
+                        Sc26Driver::Async { pending_reports, .. }
+                            if pending_reports.iter().any(|r| {
+                                matches!(r, WorkerReport::Disconnected { path } if *path == info.path)
+                            })
+                    );
+                    if self.controllers.iter().any(|c| c.info.path == info.path)
+                        || has_pending_disconnect
+                    {
                         // A preceding `Disconnected` for this path is still buffered in
                         // `pending_reports`; defer this reconnect until after `drain_reports`.
                         deferred_events.push_back(WorkerEvent::Opened {
+                            link_id,
                             epoch,
                             info,
                             attributes,
@@ -475,6 +507,9 @@ impl Sc26Manager {
                         (UNASSIGNED_SLOT, UNASSIGNED_SLOT, false)
                     };
                     let mut controller = Sc26Controller {
+                        link_id,
+                        mapping: Default::default(),
+                        settings: Default::default(),
                         info,
                         device: None,
                         index,
@@ -496,27 +531,36 @@ impl Sc26Manager {
                         imu_enabled: false,
                         prev_local_buttons: 0,
                         prev_local_axes: [0; 4],
+                        local_pad_contacts: [None; 2],
+                        prev_local_pad_clicks: 0,
+                        suppressed_pad_clicks: 0,
                         chord: Sc26ChordState::default(),
+                        silence: StateSilence::new(now),
+                        lizard_off: false,
+                        fresh_probe: false,
                     };
                     if linked && let Some(decoded) = initial_input {
-                        let mut discarded = Vec::new();
-                        let mut discarded_local = Vec::new();
-                        controller.apply_input_report(
-                            decoded,
-                            false,
-                            now,
-                            &mut discarded,
-                            &mut discarded_local,
-                        );
+                        let mut discarded = Sc26Drained::default();
+                        controller.apply_input_report(decoded, false, false, now, &mut discarded);
                         controller.chord.prev_live_buttons = controller.prev_local_buttons;
                     }
                     self.permission_notice = None;
+                    if linked {
+                        eprintln!("nightjar: {}", controller.arrival_line());
+                    }
                     self.controllers.push(controller);
                 }
                 WorkerEvent::Linked {
-                    path, attributes, ..
+                    path,
+                    attributes,
+                    link_id,
+                    ..
                 } => {
-                    newly_pending_reports.push_back(WorkerReport::Linked { path, attributes });
+                    newly_pending_reports.push_back(WorkerReport::Linked {
+                        path,
+                        attributes,
+                        link_id,
+                    });
                 }
                 WorkerEvent::Unlinked { path, .. } => {
                     newly_pending_reports.push_back(WorkerReport::Unlinked { path });
@@ -532,8 +576,12 @@ impl Sc26Manager {
                     }
                 }
                 WorkerEvent::Paused { path, identity, .. } => {
+                    let mut removed_from_open = false;
+                    let mut had_held_pointer = false;
                     if let Some(pos) = self.controllers.iter().position(|c| c.info.path == path) {
                         let mut gone = self.controllers.remove(pos);
+                        removed_from_open = true;
+                        had_held_pointer = gone.prev_local_pad_clicks != 0;
                         if gone.linked && usize::from(gone.index) < MAX_PADS {
                             removed_indices.push(gone.index);
                         }
@@ -542,8 +590,15 @@ impl Sc26Manager {
                             removed_slots.push(gone.sent_as);
                         }
                     }
-                    if !self.paused.iter().any(|(p, _)| *p == path) {
-                        self.paused.push((path, identity));
+                    let already_paused = self.paused.iter().any(|(p, _)| *p == path);
+                    if !already_paused {
+                        self.paused.push((path.clone(), identity));
+                    }
+                    // Queue a pointer-cancel signal for `drain_reports` when a paused controller
+                    // held a local trackpad click, or when `arbitrate_hid` already removed it into
+                    // `self.paused` without emitting `SDL_EVENT_GAMEPAD_REMOVED` (`nightjar#418`).
+                    if had_held_pointer || (!removed_from_open && already_paused) {
+                        newly_pending_reports.push_back(WorkerReport::Disconnected { path });
                     }
                 }
                 WorkerEvent::Unpaused { path, .. } => {
@@ -564,12 +619,16 @@ impl Sc26Manager {
                         self.controllers.iter().position(|c| c.info.path == path)
                     {
                         let mut gone = self.controllers.remove(pos);
+                        let had_held_pointer = gone.prev_local_pad_clicks != 0;
                         if gone.linked && usize::from(gone.index) < MAX_PADS {
                             removed_indices.push(gone.index);
                         }
                         if gone.linked && !gone.refused && gone.announced {
                             cancelled_touches.extend(gone.take_cancelled_contacts());
                             removed_slots.push(gone.sent_as);
+                        }
+                        if had_held_pointer {
+                            newly_pending_reports.push_back(WorkerReport::Disconnected { path });
                         }
                     }
                 }
@@ -584,8 +643,13 @@ impl Sc26Manager {
                 WorkerEvent::Disconnected { path, .. } => {
                     newly_pending_reports.push_back(WorkerReport::Disconnected { path });
                 }
-                WorkerEvent::PermissionRequired { .. } => {
-                    self.permission_notice = Some(macos_input_monitoring_notice());
+                WorkerEvent::PermissionRequired {
+                    linux_hidraw_path, ..
+                } => {
+                    self.permission_notice = Some(match linux_hidraw_path {
+                        Some(path) => linux_hidraw_permission_notice(&path),
+                        None => macos_input_monitoring_notice(),
+                    });
                 }
             }
         }

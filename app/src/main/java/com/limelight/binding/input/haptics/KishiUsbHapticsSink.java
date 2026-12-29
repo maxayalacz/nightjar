@@ -34,7 +34,7 @@ import java.util.function.Consumer;
  * ({@code KishiUsbHapticsSink.kt}, GPL-3.0).
  */
 @TargetApi(26)
-public final class KishiUsbHapticsSink implements WaveformHapticsSink {
+public final class KishiUsbHapticsSink implements UsbWaveformSink {
     private static final int MAX_QUEUED_PACKETS = 10; // ~30 ms at 3 ms/packet
     private static final int MAX_QUEUED_CHUNKS = 10;
     private static final int MAX_PCM_BYTES = 960;
@@ -72,7 +72,7 @@ public final class KishiUsbHapticsSink implements WaveformHapticsSink {
 
     private boolean haveSequence;
     private int lastSequence;
-    private long queueEpoch;
+    private volatile long queueEpoch;
     private volatile boolean operational = true;
     private volatile boolean stopped;
     private volatile boolean playbackActive;
@@ -186,11 +186,13 @@ public final class KishiUsbHapticsSink implements WaveformHapticsSink {
     }
 
     /** Registers a callback invoked when the local L -> R test pulse starts or finishes. */
+    @Override
     public void setOnTestStateChanged(Consumer<Boolean> listener) {
         this.testStateListener = listener;
     }
 
     /** Registers a callback invoked if USB output fails unexpectedly while running. */
+    @Override
     public void setOnFailure(Runnable listener) {
         this.failureListener = listener;
         if (!operational && !stopped && listener != null) {
@@ -233,6 +235,18 @@ public final class KishiUsbHapticsSink implements WaveformHapticsSink {
             pcmQueue.addLast(chunk);
             queueLock.notifyAll();
         }
+    }
+
+    @Override
+    public void discardPlayback() {
+        cancelTestAsync();
+        synchronized (queueLock) {
+            clearQueuesLocked();
+            haveSequence = false;
+            queueEpoch++;
+            queueLock.notifyAll();
+        }
+        LockSupport.unpark(worker);
     }
 
     private void clearQueuesLocked() {
@@ -371,6 +385,7 @@ public final class KishiUsbHapticsSink implements WaveformHapticsSink {
             }
             long nowNs = System.nanoTime();
             synchronized (queueLock) {
+                if (testCancelRequested) break;
                 int produced = testEncoder.encodeInto(buf, 0, buf.length, pkt -> enqueuePacketLocked(pkt, nowNs));
                 if (produced > 0) {
                     queueLock.notifyAll();
@@ -529,6 +544,7 @@ public final class KishiUsbHapticsSink implements WaveformHapticsSink {
                     break;
                 }
 
+                if (writerEpoch != queueEpoch) continue;
                 if (!sendPacket(usbRequest, txBuf, outScratch)) {
                     operational = false;
                     failed = true;
@@ -646,6 +662,7 @@ public final class KishiUsbHapticsSink implements WaveformHapticsSink {
     }
 
     /** Signals the output worker to shut down and release interface 3 without blocking the caller. */
+    @Override
     public void stopAsync() {
         cancelTestAsync();
         synchronized (queueLock) {
@@ -663,6 +680,7 @@ public final class KishiUsbHapticsSink implements WaveformHapticsSink {
     }
 
     /** Waits boundedly off the worker thread for interface 3 release and connection close. */
+    @Override
     public boolean awaitShutdown(long timeoutMs) {
         if (Thread.currentThread() == worker) {
             return shutdownLatch.getCount() == 0;

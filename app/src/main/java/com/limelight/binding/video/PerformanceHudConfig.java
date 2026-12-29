@@ -40,15 +40,12 @@ public final class PerformanceHudConfig {
 
     public static final int METRIC_FPS = 1;
     public static final int METRIC_DECODE = 1 << 1;
-    public static final int METRIC_CAPTURE_LATENCY = 1 << 2;
+    // 1 << 2 was the time from capture to the screen, which only Debug shows now: loading a saved mask drops it.
     public static final int METRIC_BITRATE = 1 << 3;
     public static final int METRIC_RTT_LOSS = 1 << 4;
     public static final int METRIC_HOST_HW = 1 << 5;
-    public static final int ALL_METRICS = METRIC_FPS | METRIC_DECODE | METRIC_CAPTURE_LATENCY
+    public static final int ALL_METRICS = METRIC_FPS | METRIC_DECODE
             | METRIC_BITRATE | METRIC_RTT_LOSS | METRIC_HOST_HW;
-    // Capture timing includes the display pipeline and can fall back to submission. Keep it
-    // available in Debug and as an explicit HUD choice, separate from the network round trip.
-    private static final int DEFAULT_METRICS = ALL_METRICS & ~METRIC_CAPTURE_LATENCY;
 
     /** Four selectable Performance HUD visual/layout styles. */
     public enum Style {
@@ -84,7 +81,8 @@ public final class PerformanceHudConfig {
     public static final class Snapshot {
         public final String streamSummary;
         public final float shownFps;
-        public final float healthFps;
+        /** The mark every style shows. */
+        public final PerformanceOverlay.Health health;
         public final float receivedFps;
         public final float panelHz;
         public final float videoMbps;
@@ -97,18 +95,26 @@ public final class PerformanceHudConfig {
         public final float decodeMs;
         public final float displayMs;
         public final boolean submissionOnly;
-        public final String captureLatencyLine;
-        public final String captureLatencyShort;
         public final int decoderDrops;
+        private final DisplayedIntervals.Reading displayedInterval;
 
-        public Snapshot(String streamSummary, float shownFps, float healthFps, float receivedFps,
-                        float panelHz, float videoMbps, float wireMbps, float frameLossPercent,
+        public Snapshot(String streamSummary, float shownFps, PerformanceOverlay.Health health,
+                        float receivedFps, float panelHz, float videoMbps, float wireMbps, float frameLossPercent,
                         float networkMs, float varianceMs, float hostMs, float hostToNetworkMs,
                         float decodeMs, float displayMs, boolean submissionOnly,
-                        String captureLatencyLine, String captureLatencyShort, int decoderDrops) {
+                        int decoderDrops) {
+            this(streamSummary, shownFps, health, receivedFps, panelHz, videoMbps, wireMbps, frameLossPercent,
+                    networkMs, varianceMs, hostMs, hostToNetworkMs, decodeMs, displayMs, submissionOnly, decoderDrops, DisplayedIntervals.UNAVAILABLE);
+        }
+
+        Snapshot(String streamSummary, float shownFps, PerformanceOverlay.Health health,
+                 float receivedFps, float panelHz, float videoMbps, float wireMbps, float frameLossPercent,
+                 float networkMs, float varianceMs, float hostMs, float hostToNetworkMs,
+                 float decodeMs, float displayMs, boolean submissionOnly,
+                 int decoderDrops, DisplayedIntervals.Reading displayedInterval) {
             this.streamSummary = streamSummary;
             this.shownFps = shownFps;
-            this.healthFps = healthFps;
+            this.health = health;
             this.receivedFps = receivedFps;
             this.panelHz = panelHz;
             this.videoMbps = videoMbps;
@@ -121,9 +127,8 @@ public final class PerformanceHudConfig {
             this.decodeMs = decodeMs;
             this.displayMs = displayMs;
             this.submissionOnly = submissionOnly;
-            this.captureLatencyLine = captureLatencyLine;
-            this.captureLatencyShort = captureLatencyShort;
             this.decoderDrops = decoderDrops;
+            this.displayedInterval = displayedInterval;
         }
     }
 
@@ -153,7 +158,7 @@ public final class PerformanceHudConfig {
     }
 
     public static PerformanceHudConfig defaults() {
-        return new PerformanceHudConfig(Style.STANDARD, false, DEFAULT_METRICS, false, false, 0f, 0f);
+        return new PerformanceHudConfig(Style.STANDARD, false, ALL_METRICS, false, false, 0f, 0f);
     }
 
     public static PerformanceHudConfig load(Context context) {
@@ -163,7 +168,7 @@ public final class PerformanceHudConfig {
     public static PerformanceHudConfig load(SharedPreferences prefs) {
         Style style = Style.parse(prefs.getString(PREF_STYLE, Style.STANDARD.key));
         boolean styleCustomized = prefs.getBoolean(PREF_STYLE_CUSTOMIZED, style != Style.STANDARD);
-        int mask = sanitizeMask(prefs.getInt(PREF_METRICS_MASK, DEFAULT_METRICS));
+        int mask = sanitizeMask(prefs.getInt(PREF_METRICS_MASK, ALL_METRICS));
         boolean hdr = prefs.getBoolean(PREF_HDR_CONTRAST, false);
         boolean customPos = prefs.getBoolean(PREF_CUSTOM_POS_ENABLED, false);
         float nx = clamp01(prefs.getFloat(PREF_CUSTOM_POS_X, 0f));
@@ -196,7 +201,7 @@ public final class PerformanceHudConfig {
     }
 
     public boolean isDefaultContentPresentation() {
-        return !styleCustomized && metricsMask == DEFAULT_METRICS;
+        return !styleCustomized && metricsMask == ALL_METRICS;
     }
 
     public PerformanceHudConfig withStyle(Style nextStyle) {
@@ -229,30 +234,20 @@ public final class PerformanceHudConfig {
     }
 
     /**
-     * Effective panel opacity scale in {@code [0.2f, 1.0f]}. When HDR contrast boost is enabled,
+     * How opaque the panel is, in {@code [0.2f, 1.0f]}. When HDR contrast boost is enabled,
      * maintains a stronger dark backing floor so bright HDR scenes never wash out HUD numbers.
      */
-    public float panelOpacityScale(int opacityPercent, boolean highContrastTheme) {
+    public float panelOpacity(int opacityPercent, boolean highContrastTheme) {
         if (highContrastTheme) {
             return 1f;
         }
         float base = Math.max(PerformanceOverlay.OPACITY_MIN, Math.min(100, opacityPercent)) / 100f;
-        return hdrContrast ? Math.max(0.80f, base) : base;
+        return hdrContrast ? Math.max(0.64f, base) : base;
     }
 
     /** Effective text alpha; HDR contrast boost keeps full 1.0 text alpha for legibility. */
     public float textAlpha(int opacityPercent, boolean highContrastTheme) {
         return PerformanceOverlay.textAlpha(opacityPercent, highContrastTheme || hdrContrast);
-    }
-
-    /** A submitted frame can still spend several refreshes waiting to be displayed. */
-    public static String shortCaptureLatency(Context context, boolean displayConfirmed, long medianUs, long uncertaintyUs) {
-        if (medianUs < 0 || uncertaintyUs < 0) {
-            return null;
-        }
-        long medTenths = (medianUs + 50L) / 100L;
-        return context.getString(displayConfirmed
-                ? R.string.stats_capture_to_display_short : R.string.stats_capture_to_submit_short, medTenths / 10.0);
     }
 
     /**
@@ -285,7 +280,7 @@ public final class PerformanceHudConfig {
         List<String> parts = new ArrayList<>();
         if (hasMetric(METRIC_FPS) && available(s.shownFps)) {
             if (mini) {
-                parts.add(PerformanceOverlay.measurement(locale, s.shownFps, "%.0f") + " FPS");
+                parts.add(PerformanceOverlay.measurement(locale, s.shownFps, "%.0f") + " fps");
             } else {
                 parts.add(context.getString(R.string.overlay_compact_fps,
                         PerformanceOverlay.measurement(locale, s.shownFps, "%.1f")));
@@ -298,9 +293,6 @@ public final class PerformanceHudConfig {
         if (hasMetric(METRIC_DECODE) && available(s.decodeMs)) {
             String fmt = mini ? "%.1fms dec" : "%.1f ms dec";
             parts.add(String.format(locale, fmt, s.decodeMs));
-        }
-        if (hasMetric(METRIC_CAPTURE_LATENCY) && s.captureLatencyShort != null && !s.captureLatencyShort.isEmpty()) {
-            parts.add(s.captureLatencyShort);
         }
         if (hasMetric(METRIC_BITRATE) && available(s.videoMbps)) {
             parts.add(String.format(locale, mini ? "%.0fM" : "%.1f Mbps", s.videoMbps));
@@ -331,21 +323,15 @@ public final class PerformanceHudConfig {
         if (parts.isEmpty()) {
             return "";
         }
-        PerformanceOverlay.Health health = PerformanceOverlay.health(
-                s.healthFps, s.receivedFps, s.panelHz, s.networkMs, s.frameLossPercent, s.decodeMs);
         SpannableString line = new SpannableString(
-                PerformanceOverlay.healthGlyph(health) + " " + TextUtils.join(" · ", parts));
-        line.setSpan(new PerformanceOverlay.HealthSpan(context, health), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                PerformanceOverlay.healthGlyph(s.health) + " " + TextUtils.join(" · ", parts));
+        line.setSpan(new PerformanceOverlay.HealthSpan(context, s.health), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return PerformanceOverlay.withCompactDeviceInfo(line, batteryText, clockText);
     }
 
     private CharSequence formatDetailed(Context context, Locale locale, Snapshot s, HardwareMetrics hw) {
         List<String> lines = new ArrayList<>();
         String header = s.streamSummary != null ? s.streamSummary : "";
-        if (hasMetric(METRIC_FPS) && available(s.receivedFps) && s.receivedFps > 0 && !header.isEmpty()) {
-            header += " · " + context.getString(R.string.overlay_compact_fps,
-                    PerformanceOverlay.measurement(locale, s.receivedFps, "%.2f"));
-        }
         if (!header.isEmpty()) {
             lines.add(header);
         }
@@ -353,43 +339,20 @@ public final class PerformanceHudConfig {
             lines.add(context.getString(R.string.stats_frame_rates,
                     PerformanceOverlay.measurement(locale, s.shownFps, "%.1f"),
                     PerformanceOverlay.measurement(locale, s.receivedFps, "%.1f")));
+            lines.add(context.getString(R.string.stats_displayed_interval_p99,
+                    PerformanceOverlay.measurement(locale, s.displayedInterval.milliseconds(), "%.2f")));
         }
-        if (hasMetric(METRIC_BITRATE) || hasMetric(METRIC_RTT_LOSS)) {
-            if (hasMetric(METRIC_BITRATE) && hasMetric(METRIC_RTT_LOSS)) {
-                lines.add(context.getString(R.string.stats_throughput,
-                        PerformanceOverlay.measurement(locale, s.videoMbps, "%.1f"),
-                        PerformanceOverlay.measurement(locale, s.frameLossPercent, "%.2f")));
-            } else if (hasMetric(METRIC_BITRATE)) {
-                lines.add(String.format(locale, "Bitrate: %s Mbps",
-                        PerformanceOverlay.measurement(locale, s.videoMbps, "%.1f")));
-            } else {
-                lines.add(String.format(locale, "Frame loss: %s%%",
-                        PerformanceOverlay.measurement(locale, s.frameLossPercent, "%.2f")));
-            }
-            if (hasMetric(METRIC_BITRATE)) {
-                String wire = PerformanceOverlay.wireText(context, s.wireMbps);
-                if (wire != null) {
-                    lines.add(wire);
-                }
-            }
+        if (hasMetric(METRIC_BITRATE)) {
+            lines.add(PerformanceOverlay.videoText(context, s.videoMbps, s.wireMbps));
         }
         if (hasMetric(METRIC_RTT_LOSS)) {
-            lines.add(context.getString(R.string.stats_network,
-                    PerformanceOverlay.measurement(locale, s.networkMs, "%.0f"),
-                    PerformanceOverlay.measurement(locale, s.varianceMs, "%.0f")));
+            lines.add(PerformanceOverlay.networkText(context, s.networkMs, s.varianceMs, s.frameLossPercent));
         }
         if (hasMetric(METRIC_DECODE)) {
-            lines.add(context.getString(R.string.stats_host, PerformanceOverlay.measurement(locale, s.hostMs, "%.1f")));
-            if (available(s.hostToNetworkMs)) {
-                lines.add(context.getString(R.string.stats_host_network,
-                        PerformanceOverlay.measurement(locale, s.hostToNetworkMs, "%.1f")));
-            }
+            lines.add(PerformanceOverlay.hostText(context, s.hostMs, s.hostToNetworkMs));
             lines.add(context.getString(s.submissionOnly ? R.string.stats_decode_submission : R.string.stats_client,
                     PerformanceOverlay.measurement(locale, s.decodeMs, "%.2f"),
                     PerformanceOverlay.measurement(locale, s.displayMs, "%.2f")));
-        }
-        if (hasMetric(METRIC_CAPTURE_LATENCY) && s.captureLatencyLine != null && !s.captureLatencyLine.isEmpty()) {
-            lines.add(s.captureLatencyLine);
         }
         if (s.decoderDrops > 0 && hasMetric(METRIC_DECODE)) {
             lines.add(context.getString(R.string.perf_overlay_decoder_drops, s.decoderDrops));
@@ -413,7 +376,7 @@ public final class PerformanceHudConfig {
             lines.add(s.streamSummary);
         }
         if (hasMetric(METRIC_FPS)) {
-            lines.add(String.format(locale, "FPS: %s (in %s)",
+            lines.add(String.format(locale, "%s fps (in %s fps)",
                     PerformanceOverlay.measurement(locale, s.shownFps, "%.1f"),
                     PerformanceOverlay.measurement(locale, s.receivedFps, "%.1f")));
         }
@@ -432,9 +395,6 @@ public final class PerformanceHudConfig {
                     PerformanceOverlay.measurement(locale, s.decodeMs, "%.2f"),
                     PerformanceOverlay.measurement(locale, s.hostMs, "%.1f")));
         }
-        if (hasMetric(METRIC_CAPTURE_LATENCY) && s.captureLatencyShort != null && !s.captureLatencyShort.isEmpty()) {
-            lines.add("LAT: " + s.captureLatencyShort);
-        }
         if (hasMetric(METRIC_HOST_HW) && hw != null) {
             String hwSummary = compactHardwareToken(locale, hw);
             if (hwSummary != null) {
@@ -444,13 +404,11 @@ public final class PerformanceHudConfig {
         if (lines.isEmpty()) {
             return "";
         }
-        PerformanceOverlay.Health health = PerformanceOverlay.health(
-                s.healthFps, s.receivedFps, s.panelHz, s.networkMs, s.frameLossPercent, s.decodeMs);
         SpannableStringBuilder out = new SpannableStringBuilder(TextUtils.join("\n", lines));
-        if (health != PerformanceOverlay.Health.UNKNOWN) {
+        if (s.health != PerformanceOverlay.Health.UNKNOWN) {
             int firstBreak = out.toString().indexOf('\n');
             int end = firstBreak > 0 ? firstBreak : out.length();
-            out.setSpan(new ForegroundColorSpan(PerformanceOverlay.healthColor(context, health)),
+            out.setSpan(new ForegroundColorSpan(PerformanceOverlay.healthColor(context, s.health)),
                     0, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         return out;

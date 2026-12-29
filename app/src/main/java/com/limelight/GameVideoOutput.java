@@ -6,6 +6,7 @@ import com.limelight.binding.video.DisplayCapsReporter;
 import com.limelight.binding.video.DisplayFrameRatePolicy;
 import com.limelight.binding.video.HdrPolicy;
 import com.limelight.binding.video.StreamResizePolicy;
+import com.limelight.binding.video.TclTvPolicy;
 import com.limelight.binding.video.UpscalingPolicy;
 import com.limelight.nvstream.http.HostCapabilities;
 import com.limelight.nvstream.http.NvApp;
@@ -50,12 +51,14 @@ final class GameVideoOutput {
     private final Game game;
     final GameVideoReconfigure reconfigure;
     final GameVideoRefresh refresh;
+    final GameScreenChange screens;
     private DecoderCpuWarmup decoderWarmup;
 
     GameVideoOutput(Game game) {
         this.game = game;
         this.reconfigure = new GameVideoReconfigure(game, this);
         this.refresh = new GameVideoRefresh(game, this);
+        this.screens = new GameScreenChange(game);
     }
 
     int launchWidth, launchHeight;
@@ -64,12 +67,14 @@ final class GameVideoOutput {
 
     boolean orientationNoticeShown;
     private Boolean television;
-    // Keep TV video smooth (manual setting or automatic CompositorWatch probe/lock-on); null otherwise.
+    private String tclSoftwareVersion;
+    // The layer or dot over the video, from keepsLayerOverVideo or the CompositorWatch; null while there is none.
     com.limelight.ui.CompositorHeartbeat compositorHeartbeat;
     boolean autoCompositorKeepalive;
     boolean autoCompositorPulse;
     boolean autoCompositorViewFallback;
     boolean surfaceControlKeepaliveTried;
+    private String compositorDebugMode;
     private final Runnable endCompositorPulse = () -> {
         autoCompositorPulse = false;
         updateCompositorHeartbeat();
@@ -177,11 +182,6 @@ final class GameVideoOutput {
         return game.getWindowManager().getDefaultDisplay();
     }
 
-    void updateInputPollingRate() {
-        Display display = getVideoDisplay();
-        game.conn.setInputPollingRate(display.getMode().getRefreshRate());
-    }
-
     Display getVideoDisplay() {
         // The intent describes the next output while a reconnect is in progress. Keep
         // reporting capabilities for the surface that this activity actually renders.
@@ -256,12 +256,19 @@ final class GameVideoOutput {
         // presentation. Do not retain the missing monitor's VRR/FPS launch values.
         updateDisplayRefreshConfig(getVideoDisplay());
         game.streamView.initializeSurface(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !(game instanceof GameSplitSide)
+                && !DualScreen.isSecond(game.getIntent())) {
+            // Keep the actual decoder target while the attached window is briefly invisible.
+            game.streamView.getSurfaceView().setSurfaceLifecycle(
+                    android.view.SurfaceView.SURFACE_LIFECYCLE_FOLLOWS_ATTACHMENT);
+        }
     }
 
-    private void updateDisplayRefreshConfig(Display display) {
+    void updateDisplayRefreshConfig(Display display) {
+        game.prefConfig.resolveVrrForDisplay(display, game.requestedFrameRate);
         game.panelMaxRefreshRate = DisplayFrameRatePolicy.maxRefreshRate(display,
                 game.prefConfig.width, game.prefConfig.height);
-        boolean arrSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && display.hasArrSupport();
+        boolean arrSupported = DisplayFrameRatePolicy.arrDisplay(display);
         game.useArr = DisplayFrameRatePolicy.useAdaptiveRefreshRate(
                 Build.VERSION.SDK_INT, game.prefConfig.vrr, arrSupported);
         game.vrrRefreshRate = DisplayFrameRatePolicy.vrrRefreshRate(game.prefConfig.vrr, game.useArr,
@@ -416,18 +423,22 @@ final class GameVideoOutput {
             game.runOnUiThread(this::updatePlaybackState);
             return;
         }
+        game.overlays.updateDisplayedIntervals();
         if (decoderWarmup != null) {
             decoderWarmup.setActive(game.connected && game.foreground && game.surfaceCreated
                     && !game.isInPictureInPictureMode() && !game.isFinishing() && !game.isDestroyed()
                     && game.isScreenInteractive() && !game.isKeyguardLocked());
         }
         updateCompositorHeartbeat();
+        // Paused, in front again, or in and out of picture-in-picture.
+        screens.look();
     }
 
     /**
-     * Settings › Keep TV video smooth: the dot runs while the stream is shown in the foreground, in the window
-     * that holds the video (an external display's while the video is there). Paused, in picture-in-picture, input
-     * only, after the stream or with the setting off it is gone. Read from the stored value on any device.
+     * Starts, moves or ends the layer over the video: kept for the whole stream on the TVs of
+     * {@link #keepsLayerOverVideo}, elsewhere while the CompositorWatch asks for it. It sits in the window that
+     * holds the video (an external display's while the video is there). Paused, in picture-in-picture, input only
+     * or after the stream it is gone.
      */
     void updateCompositorHeartbeat() {
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
@@ -451,28 +462,94 @@ final class GameVideoOutput {
                 game.bitrateHandler.removeCallbacks(endCompositorPulse);
             }
         }
-        boolean keepalive = autoCompositorKeepalive || autoCompositorPulse;
-        boolean preferView = autoCompositorViewFallback;
+        String debugMode = compositorDebugMode();
+        boolean debugOff = "off".equals(debugMode);
+        boolean debugSc1 = "sc1".equals(debugMode);
+        boolean debugSc10 = "sc10".equals(debugMode);
+        boolean debugView10 = "view10".equals(debugMode);
+        boolean debugForced = debugSc1 || debugSc10 || debugView10;
+        boolean steady = keepsLayerOverVideo();
+        boolean keepalive = !debugOff && (debugForced || steady || autoCompositorKeepalive || autoCompositorPulse);
+        boolean preferView = debugView10 || (!debugForced && !steady && autoCompositorViewFallback);
+        long intervalMs = debugSc10
+                ? com.limelight.ui.CompositorHeartbeat.INTERVAL_MS
+                : com.limelight.ui.CompositorHeartbeat.STREAM_INTERVAL_MS;
         boolean show = holder != null && keepalive && refresh.refreshHeartbeat == null
                 && game.connected && activeWindow && !game.isDestroyed()
                 && (game.app == null || game.app.getRole() != NvApp.Role.INPUT_ONLY);
         if (compositorHeartbeat != null
-                && (!show || !compositorHeartbeat.matchesStreamTarget(holder, surfaceView, preferView))) {
+                && (!show || !compositorHeartbeat.matchesStreamTarget(holder, surfaceView, preferView, intervalMs))) {
             compositorHeartbeat.stop();
             compositorHeartbeat = null;
         }
         if (show && compositorHeartbeat == null) {
             compositorHeartbeat = preferView
                     ? com.limelight.ui.CompositorHeartbeat.forManualStream(holder)
-                    : com.limelight.ui.CompositorHeartbeat.forStream(holder, surfaceView);
+                    : com.limelight.ui.CompositorHeartbeat.forStream(holder, surfaceView, intervalMs);
             compositorHeartbeat.start();
+            String trigger = debugForced
+                    ? "debug:" + debugMode
+                    : steady
+                    ? "tv:steady"
+                    : autoCompositorViewFallback
+                    ? "auto:view_fallback"
+                    : autoCompositorKeepalive
+                    ? "auto:keep_on"
+                    : "auto:pulse";
+            LimeLog.info("Compositor keepalive active: layer=" + compositorHeartbeat.describe()
+                    + ", trigger=" + trigger);
         }
-        if (show && autoCompositorKeepalive && !preferView && compositorHeartbeat != null) {
+        if (steady && compositorHeartbeat != null) {
+            compositorHeartbeat.keepOnScreen();
+        }
+        if (show && !debugForced && autoCompositorKeepalive && !preferView && compositorHeartbeat != null) {
             surfaceControlKeepaliveTried = true;
         }
         if (refresh.refreshHeartbeat != null && !refresh.canKeepRefreshHeartbeat()) {
             refresh.stopRefreshHeartbeat();
         }
+    }
+
+    /**
+     * TCL's TVs with MediaTek's MT5896 chip, such as the C6K, keep the transparent layer from the stream's start
+     * to its end on firmware before MediaTek's composer fix (T653T01 V655, T653T02 V339); fixed firmware and every
+     * other TV keep the watch. While the video is the only layer the display driver can queue empty overlay frames;
+     * the next new layer, whatever it is, waits until that queue is worked off, and the picture stands still with
+     * it. An unreadable or unrecognised version keeps the layer. Other makers' TVs with the chip bring their own
+     * display software.
+     */
+    boolean keepsLayerOverVideo() {
+        if (!"mt5896".equalsIgnoreCase(Build.HARDWARE) || !"TCL".equalsIgnoreCase(Build.MANUFACTURER)
+                || !isTelevision() || !"auto".equals(compositorDebugMode())) {
+            return false;
+        }
+        if (tclSoftwareVersion == null) tclSoftwareVersion = TclTvPolicy.readSoftwareVersion();
+        return TclTvPolicy.keepsCompositorLayer(tclSoftwareVersion);
+    }
+
+    /** The stream report's line about that layer, empty on every other device. */
+    String steadyLayerSummary() {
+        if (!keepsLayerOverVideo()) return "";
+        return "TV display: " + (compositorHeartbeat == null ? "no layer over the video right now"
+                : "layer over the video for the whole stream, " + compositorHeartbeat.describe()) + " (TCL MT5896)";
+    }
+
+    /**
+     * Resolves {@code debug.nightjar.compositor} once per stream activity for A/B sweeps:
+     * {@code auto} (default), {@code off}, {@code sc1} (1000 ms SurfaceControl), {@code sc10}
+     * (100 ms SurfaceControl), or {@code view10} (100 ms opaque 1 dp View).
+     */
+    String compositorDebugMode() {
+        if (compositorDebugMode == null) {
+            String raw = com.limelight.binding.video.MediaCodecHelper.debugProperty("compositor");
+            if ("off".equals(raw) || "sc1".equals(raw) || "sc10".equals(raw) || "view10".equals(raw)) {
+                compositorDebugMode = raw;
+                LimeLog.info("debug.nightjar.compositor=" + raw + " (override active)");
+            } else {
+                compositorDebugMode = "auto";
+            }
+        }
+        return compositorDebugMode;
     }
 
     void pulseCompositorKeepalive(long durationMs) {
@@ -548,6 +625,8 @@ final class GameVideoOutput {
     }
 
     void setPreferredOrientationForCurrentDisplay() {
+        // The TV owns the orientation of both panes. Android 8 also rejects a lock on a translucent activity.
+        if (game instanceof GameSplitSide && ((GameSplitSide) game).tvWindows) return;
         boolean freeWindow = game.getIntent().getIntExtra(EXTRA_OUTPUT_DISPLAY, Display.DEFAULT_DISPLAY) != Display.DEFAULT_DISPLAY ||
                 game.isInMultiWindowMode();
         boolean largeScreen = game.getResources().getConfiguration().smallestScreenWidthDp >= 600 ||
@@ -605,7 +684,7 @@ final class GameVideoOutput {
     // The panel sizes a fold or unfold may move the stream to: the video display's modes and, from
     // Android 16 QPR2, every built-in display's, the panel not in use included.
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
-    private int[][] foldPanels(Display video) {
+    int[][] foldPanels(Display video) {
         java.util.Map<Integer, Display> byId = new java.util.LinkedHashMap<>();
         java.util.Set<Integer> builtInIds = new java.util.HashSet<>();
         byId.put(video.getDisplayId(), video);
@@ -736,6 +815,9 @@ final class GameVideoOutput {
     private static final double PANEL_SHAPE_TOLERANCE = 0.005;
 
     boolean isWindowedStream() {
+        // A split screen side reports multi-window mode, but it is half of a full-screen task: a stream
+        // like any other, with the system bars hidden.
+        if (SplitScreen.isSide(game.getIntent())) return false;
         return game.isInMultiWindowMode() && !game.windowCoversDisplay();
     }
 
@@ -804,7 +886,8 @@ final class GameVideoOutput {
      * without it (60 Hz for 60 fps on a 90 Hz screen, DisplayModeChoice).
      */
     boolean mayReduceRefreshRate() {
-        return game.prefConfig.reduceRefreshRate;
+        // Frame generation fills the refreshes that a lower rate would take away
+        return game.prefConfig.reduceRefreshRate && !game.prefConfig.generatesFrames(true);
     }
 
     boolean isTelevision() {

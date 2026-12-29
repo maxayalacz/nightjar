@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="remote_setup_title">Gioca fuori casa</string>
-    <string name="remote_step">Passaggio %1$d di 3</string>
+    <string name="remote_step">Passaggio %1$d di %2$d</string>
     <string name="remote_prepare">Prepara a casa\n\nAccoppia questo dispositivo con il PC sulla rete di casa e verifica che uno stream normale funzioni. Tieni il PC acceso e la sua app di streaming in esecuzione.\n\nWake-on-LAN da remoto richiede un router compatibile o un dispositivo sempre acceso a casa; il telefono da solo non può riattivare un PC irraggiungibile.</string>
     <string name="remote_vpn">Connetti i dispositivi\n\nUna VPN privata come Tailscale può collegare telefono e PC senza esporre a Internet l’interfaccia web del PC. Installala su entrambi i dispositivi, accedi con il tuo account e abilita la loro connessione. Puoi usare anche configurazioni VPN già esistenti.\n\nIl link apre la guida ufficiale al download. Questa app non installa software, non crea account, non modifica le impostazioni del router e non abilita il port forwarding.</string>
-    <string name="remote_verify">Verifica da un’altra rete\n\nAggiungi l’indirizzo VPN del PC con Aggiungi indirizzo, insieme alla porta HTTP di streaming se personalizzata. Il PC salvato viene aggiornato se la sua identità corrisponde. Poi torna qui.\n\nDisconnettiti dal Wi-Fi di casa e usa i dati mobili o un’altra rete. Il test verifica l’identità del PC accoppiato e cinque piccole richieste HTTPS; non avvia uno stream né scarica un file per il test di velocità. Un test eseguito solo a casa non dimostra la raggiungibilità via Internet.</string>
+    <string name="remote_verify">Verifica da un’altra rete\n\nAggiungi l’indirizzo VPN del PC con “Aggiungi indirizzo VPN o remoto”, insieme alla porta HTTP di streaming se personalizzata. Il PC salvato viene aggiornato se la sua identità corrisponde. Poi torna qui.\n\nDisconnettiti dal Wi-Fi di casa e usa i dati mobili o un’altra rete. Il test verifica l’identità del PC accoppiato e cinque piccole richieste HTTPS; non avvia uno stream né scarica un file per il test di velocità. Un test eseguito solo a casa non dimostra la raggiungibilità via internet.</string>
     <string name="remote_get_vpn">Apri configurazione Tailscale</string>
     <string name="remote_add_address">Aggiungi indirizzo VPN o remoto</string>
     <string name="remote_test">Testa questo PC</string>
@@ -22,4 +22,41 @@
     <string name="remote_peer_relay">Tailscale segnala un peer relay. Le prestazioni dipendono da quel relay e da entrambi i percorsi di rete; confronta con uno stream reale.</string>
     <string name="remote_unknown">Percorso diretto o tramite relay: non disponibile. Questo PC, la VPN o la connessione non espone una classificazione del percorso attuale. Controlla lo stato della VPN; un ping basso da solo non dimostra un percorso diretto.</string>
     <string name="remote_measurements">Media delle richieste HTTPS: %1$.1f ms\nRichieste non riuscite: %2$.0f %%\nSono misurazioni di richieste dell’applicazione, non perdita di pacchetti video o latenza dell’input.</string>
+    <string name="remote_verify_ready">Prova da un’altra rete\n\nCollega questo dispositivo a una rete diversa da quella di casa, come l’hotspot di un telefono o i dati mobili, poi scegli «Testa questo PC». Il test verifica solo che il PC risponda. Non avvia uno streaming.</string>
+    <string name="private_networks_title">Reti private</string>
+    <string name="private_networks_help">Unisciti alla stessa rete del PC, solo per Nightjar. Attiva prima «Gioca via internet» qui e sul PC. Quando entrambi mostrano un indirizzo, connettiti una volta da casa.</string>
+    <string name="private_networks_server">Server di controllo (HTTPS, facoltativo)</string>
+    <string name="private_networks_id">ID rete (16 cifre esadecimali)</string>
+    <string name="private_networks_routes">Accetta percorsi di sottorete</string>
+    <string name="private_networks_login">Accedi</string>
+    <string name="private_networks_login_again">Accedi di nuovo</string>
+    <string name="private_networks_approve">Approva questo dispositivo nella console di rete.</string>
+    <string name="private_networks_browser">Impossibile aprire il link</string>
+    <string name="private_networks_scan">Scansiona questo codice con il telefono per accedere.</string>
+    <string name="private_networks_error_zerotier_id">Inserisci l’ID di 16 cifre di una rete ZeroTier gestita</string>
+    <string name="private_networks_error_provider">Scegli Tailscale con il server predefinito o con un server di controllo HTTPS, oppure scegli ZeroTier</string>
+    <string name="private_networks_error_unavailable">Le reti non sono disponibili</string>
+    <string name="private_networks_error_platform">Piattaforma non supportata</string>
+    <string name="private_networks_error_missing">Manca il componente di rete</string>
+    <string name="private_networks_error_enable">Attiva prima «Gioca via internet»</string>
+    <string name="private_networks_error_limit">Rimuovi una rete prima di aggiungerne un’altra</string>
+    <string name="private_networks_error_zerotier_limit">Rimuovi la rete ZeroTier attuale prima di unirti a un’altra</string>
+    <string name="private_networks_error_duplicate">Rete già aggiunta</string>
+    <string name="private_networks_error_directory">Impossibile creare la cartella dei dati della rete</string>
+    <string name="private_networks_error_removing">Rimozione della rete in corso</string>
+    <string name="private_networks_error_removed">Rete rimossa</string>
+    <string name="private_networks_error_save">Impossibile salvare la rete</string>
+    <string name="private_networks_error_component">Componente di rete non disponibile</string>
+    <string name="private_networks_error_authorization">Rete non disponibile. Verifica l’autorizzazione e il componente installato.</string>
+    <string name="private_networks_error_login">Indirizzo di accesso non valido</string>
+    <string name="private_networks_error_lock">Impossibile aprire il file di blocco della rete</string>
+    <string name="private_networks_error_in_use">La rete è in uso da un’altra istanza</string>
+    <string name="private_networks_error_stopping">In attesa dell’arresto della rete. L’identità locale viene conservata.</string>
+    <string name="private_networks_error_off">«Gioca via internet» è disattivato</string>
+    <string name="private_networks_error_start">Impossibile avviare la rete</string>
+    <string name="private_networks_error_restart">Riavvia per completare l’arresto della rete</string>
+    <string name="private_networks_error_forget">Impossibile rimuovere l’identità locale associata a questa rete</string>
+    <string name="private_networks_error_unknown">Rete sconosciuta</string>
+    <string name="private_networks_error_remove">Impossibile rimuovere la rete salvata</string>
+    <string name="private_networks_error_pending">Rimozione in sospeso. L’identità locale verrà conservata fino al completo arresto della rete.</string>
 </resources>

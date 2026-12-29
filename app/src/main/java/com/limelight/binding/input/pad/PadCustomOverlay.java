@@ -7,7 +7,9 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
 
+import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.LayoutGamepad;
+import com.limelight.binding.input.TouchGyroSensor;
 import com.limelight.binding.input.TouchLayout;
 import com.limelight.binding.input.touch.PointerAcceleration;
 import com.limelight.ui.OverlayPlacement;
@@ -15,6 +17,8 @@ import com.limelight.ui.OverlayPlacement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /**
  * Coordinates {@link PadTouchZoneView}s and {@link PadCustomButtonView}s inside {@link ModernController}'s
@@ -44,6 +48,8 @@ final class PadCustomOverlay {
     private final PadTouchZoneHandler.AimForwarder aimForwarder = new PadTouchZoneHandler.AimForwarder();
     private final List<PadTouchZoneView> zoneViews = new ArrayList<>();
     private final List<PadCustomButtonView> buttonViews = new ArrayList<>();
+    private View outside;
+    private PadCustomButton openGroup;
     private final float[] box = new float[4];
 
     private ModernController.PointerSink pointerSink;
@@ -52,6 +58,11 @@ final class PadCustomOverlay {
     private boolean explicitSafeInsets;
     private int safeLeft, safeTop, safeRight, safeBottom;
     private boolean hasLookZone;
+    ControllerHandler controller;
+    BooleanSupplier playing;
+    TouchGyroSensor gyro;
+    /** The built-in controls on the frame, which outlive a layout's zones; the chosen ones hold the gyro too. */
+    private final Map<PadLayout.Control, PadControlView> controls;
     private String defaultStickCurve = PointerAcceleration.LINEAR;
     private int defaultStickSpeedPercent = PadTouchZone.DEFAULT_SENSITIVITY;
 
@@ -76,13 +87,15 @@ final class PadCustomOverlay {
     };
 
     PadCustomOverlay(Context context, FrameLayout frame, PadSkin70 skin, PadHeldInputs heldInputs,
-                     LayoutGamepad gamepad, Runnable gamepadChanged) {
+                     LayoutGamepad gamepad, Runnable gamepadChanged,
+                     Map<PadLayout.Control, PadControlView> controls) {
         this.context = context;
         this.frame = frame;
         this.skin = skin;
         this.heldInputs = heldInputs;
         this.gamepad = gamepad;
         this.gamepadChanged = gamepadChanged;
+        this.controls = controls;
         this.safeLeft = frame.getPaddingLeft();
         this.safeTop = frame.getPaddingTop();
         this.safeRight = frame.getPaddingRight();
@@ -150,10 +163,16 @@ final class PadCustomOverlay {
         List<PadTouchZone> zones = layout.touchZones();
         List<PadCustomButton> buttons = layout.customButtons();
         configureAimFromZones(zones);
+        skin.pictures.prepare(PadNamedPresets.store(context), layout, () -> {
+            for (PadCustomButtonView view : buttonViews) view.invalidate();
+        });
         PadTouchZoneHandler.StickSink aimStickSink = stickSink(LOOK_STICK_SLOTS[0]);
         aimForwarder.setSinks(pointerOut, aimStickSink);
         if (zones.isEmpty() && buttons.isEmpty()) return;
 
+        PadTouchZone owner = PadGyroConfig.owner(layout);
+        int customSlotBase = PadLayout.Control.values().length;
+        int gyroSlot = customSlotBase + buttons.size() * 2;
         int moveSlotIdx = 0;
         int lookSlotIdx = 0;
 
@@ -183,17 +202,31 @@ final class PadCustomOverlay {
                 }
             } : null;
             handler.setSinks(zonePointerOut, zoneStick);
+            if (z == owner && controller != null) {
+                boolean stick = z.kind == PadTouchZone.Kind.LOOK_STICK;
+                if (stick) gamepad.ensureSlotCount(gyroSlot + 1);
+                gyro = new TouchGyroSensor(controller, zv, playing,
+                        new PadGyroAim(z, pointerOut, stick ? stickSink(gyroSlot) : null),
+                        z.gyro.buttons.isEmpty(), stick);
+                zv.gyro = gyro;
+                for (PadControlView view : controls.values()) {
+                    if (z.gyro.buttons.contains(PadGyroConfig.id(view.control))) view.gyro = gyro;
+                }
+            }
             zv.setPointerSink(pointerSink);
             zoneViews.add(zv);
             frame.addView(zv, zoneInsertAt++, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
         }
 
         int buttonInsertAt = afterLastModernChildIndex();
-        int customSlotBase = PadLayout.Control.values().length;
+        if (gamepad != null && !buttons.isEmpty()) {
+            gamepad.ensureSlotCount(customSlotBase + buttons.size() * 2);
+        }
         for (int i = 0; i < buttons.size(); i++) {
             PadCustomButton b = buttons.get(i);
             PadCustomButtonView bv = new PadCustomButtonView(context, b, skin, heldInputs,
                     aimForwarder, BUTTON_TOKEN_BASE + i);
+            if (gyro != null && owner.gyro.buttons.contains(b.id)) bv.gyro = gyro;
             bv.setPrepareAim(() -> prepareButtonAim(b.bindingKind == PadCustomButton.BindingKind.GAMEPAD_BUTTON));
             bv.setPointerSink(pointerSink);
             bv.setGamepad(gamepad, customSlotBase + i * 2, customSlotBase + i * 2 + 1, gamepadChanged);
@@ -203,9 +236,40 @@ final class PadCustomOverlay {
             frame.addView(bv.haloLayer(), buttonInsertAt++,
                     new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
         }
+        // The dismiss target sits above normal controls and below entries. Keep it attached throughout
+        // dispatch so the pointer which closes a group cannot be retargeted to the game.
+        boolean groups = false;
         for (PadCustomButtonView bv : buttonViews) {
+            if (!bv.button.groupId.isEmpty()) continue;
+            if (bv.button.bindingKind == PadCustomButton.BindingKind.GROUP && layout.hasGroupMembers(bv.button.id)) {
+                groups = true;
+                bv.groupTap = () -> showGroup(bv.button);
+                bv.setContentDescription(context.getString(com.limelight.R.string.pad_group) + " " + bv.button.groupName());
+            }
             frame.addView(bv, buttonInsertAt++, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
         }
+        if (groups) {
+            outside = new View(context) {
+                @Override public boolean onTouchEvent(android.view.MotionEvent event) {
+                    if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) performClick();
+                    if (event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) showGroup(null);
+                    return true;
+                }
+            };
+            outside.setOnClickListener(v -> showGroup(null));
+            outside.setContentDescription(context.getString(com.limelight.R.string.pad_group_close));
+            outside.setVisibility(View.GONE);
+            frame.addView(outside, buttonInsertAt++, new FrameLayout.LayoutParams(-1, -1, Gravity.TOP | Gravity.LEFT));
+            for (PadCustomButtonView bv : buttonViews) {
+                if (bv.button.groupId.isEmpty()) continue;
+                bv.groupTap = () -> {
+                    if (openGroup != null && openGroup.closeAfterPress) showGroup(null);
+                };
+                bv.groupCancel = () -> showGroup(null);
+                frame.addView(bv, buttonInsertAt++, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
+            }
+        }
+        applyPassiveFrameRateCategory();
         place(shown, editing, baseOpacity);
     }
 
@@ -232,6 +296,12 @@ final class PadCustomOverlay {
             frame.setClipChildren(false);
         }
 
+        if (outside != null) {
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) outside.getLayoutParams();
+            lp.setMargins(-padL, -padT, -padR, -padB);
+            outside.setLayoutParams(lp);
+        }
+
         for (PadTouchZoneView zv : zoneViews) {
             zv.setVisibility(visible ? View.VISIBLE : View.GONE);
             zv.setBaseOpacity(baseOpacity);
@@ -250,10 +320,11 @@ final class PadCustomOverlay {
             zv.setLayoutParams(lp);
         }
 
+        if (gyro != null) gyro.setVisible(visible);
         int safeW = Math.max(0, frameW - insetL - insetR);
         int safeH = Math.max(0, frameH - insetT - insetB);
         for (PadCustomButtonView bv : buttonViews) {
-            bv.setVisibility(visible ? View.VISIBLE : View.GONE);
+            bv.setVisibility(visible && (bv.button.groupId.isEmpty() || inOpenGroup(bv)) ? View.VISIBLE : View.GONE);
             if (frameW > 0 && frameH > 0) {
                 bv.button.bounds(safeW, safeH, density, box);
                 FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) bv.getLayoutParams();
@@ -276,19 +347,42 @@ final class PadCustomOverlay {
         }
     }
 
+    private boolean inOpenGroup(PadCustomButtonView view) {
+        return openGroup != null && openGroup.id.equals(view.button.groupId);
+    }
+
+    private void showGroup(PadCustomButton group) {
+        if (openGroup == group) return;
+        openGroup = group;
+        outside.setVisibility(group == null ? View.GONE : View.VISIBLE);
+        for (PadCustomButtonView view : buttonViews) {
+            // setVisibility also releases held and latched actions, including a secondary binding.
+            if (!view.button.groupId.isEmpty()) view.setVisibility(inOpenGroup(view) ? View.VISIBLE : View.GONE);
+        }
+    }
+
     void releaseInput() {
+        showGroup(null);
+        if (gyro != null) gyro.setVisible(false);
         for (PadTouchZoneView zv : zoneViews) zv.releaseInput();
         for (PadCustomButtonView bv : buttonViews) bv.releaseInput();
         aimForwarder.cancelAll();
     }
 
     void removeViews() {
+        if (gyro != null) {
+            gyro.close();
+            gyro = null;
+            for (PadControlView view : controls.values()) view.gyro = null;
+        }
         releaseInput();
         for (PadTouchZoneView zv : zoneViews) frame.removeView(zv);
         for (PadCustomButtonView bv : buttonViews) {
             frame.removeView(bv);
             frame.removeView(bv.haloLayer());
         }
+        if (outside != null) frame.removeView(outside);
+        outside = null;
         zoneViews.clear();
         buttonViews.clear();
     }
@@ -296,6 +390,20 @@ final class PadCustomOverlay {
     void collectVisibleBounds(List<Rect> out) {
         for (PadCustomButtonView bv : buttonViews) {
             if (bv.button.opacity > 0) OverlayPlacement.addVisible(bv, frame, out);
+        }
+    }
+
+    /** Keeps passive custom touch zones and buttons from casting Android 15+ frame-rate votes. */
+    void applyPassiveFrameRateCategory() {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            return;
+        }
+        for (PadTouchZoneView zv : zoneViews) {
+            zv.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE);
+        }
+        for (PadCustomButtonView bv : buttonViews) {
+            bv.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE);
+            bv.haloLayer().setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE);
         }
     }
 

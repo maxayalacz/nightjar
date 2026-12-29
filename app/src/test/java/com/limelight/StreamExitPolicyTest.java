@@ -44,8 +44,12 @@ public class StreamExitPolicyTest {
         }
     }
 
-    @Test public void aReasonOnlyThePcKnowsReturnsToTheList() {
-        for (int code : new int[] {503, 404, 0x80030020, 0xc0000005}) {
+    @Test public void anErrorThePcEndedTheStreamWithKeepsTheDialog() {
+        for (int code : new int[] {0x80004005, 0x80030020, 0xc0000005}) {
+            assertTrue("code " + Integer.toHexString(code),
+                    NightjarPolicyJni.exitTerminationNeedsAction(code, false, false, false));
+        }
+        for (int code : new int[] {503, 404}) {
             assertFalse("code " + code, NightjarPolicyJni.exitTerminationNeedsAction(code, false, false, false));
         }
     }
@@ -59,7 +63,7 @@ public class StreamExitPolicyTest {
         assertTrue(NightjarPolicyJni.exitTerminationNeedsAction(MoonBridge.CLIENT_ERROR_DECODER, false, false, false));
     }
 
-    @Test public void aDecoderGivenUpWithVulkanOnNamesTheSettingInEveryLanguage() throws Exception {
+    @Test public void decoderErrorsKeepVulkanDetailsWithoutSendingPlayersToSettingsInEveryLanguage() throws Exception {
         File[] dirs = new File("src/main/res").listFiles((dir, name) ->
                 name.matches("values(-[a-z]{2}(-r[A-Z]{2})?)?") && new File(dir, name + "/strings.xml").exists());
         assertNotNull(dirs);
@@ -70,7 +74,9 @@ public class StreamExitPolicyTest {
             String message = string(strings, "decoder_failed_vulkan");
             assertNotNull(dir.getName(), title);
             assertNotNull(dir.getName(), message);
-            assertTrue(dir.getName() + ": " + message, message.contains(title));
+            assertFalse(dir.getName() + ": " + message, message.contains(title));
+            assertTrue(dir.getName() + ": " + message, message.contains("\\n\\n"));
+            assertTrue(dir.getName() + ": " + message, message.contains("%1$s"));
             assertFalse(dir.getName(), string(strings, "decoder_failed").contains(title));
         }
     }

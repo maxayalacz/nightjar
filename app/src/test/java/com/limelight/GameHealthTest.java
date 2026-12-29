@@ -5,6 +5,7 @@ import android.app.Application;
 import com.limelight.nvstream.AdaptiveBitrateController;
 import com.limelight.nvstream.AdaptiveQualityController;
 import com.limelight.nvstream.NvConnection;
+import com.limelight.nvstream.RateChangeResult;
 import com.limelight.nvstream.StreamConfiguration;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
@@ -18,6 +19,7 @@ import org.robolectric.util.ReflectionHelpers;
 
 import java.io.IOException;
 
+import static com.limelight.nvstream.RateChangeResult.*;
 import static org.junit.Assert.*;
 
 @RunWith(org.robolectric.RobolectricTestRunner.class)
@@ -40,6 +42,20 @@ public class GameHealthTest {
         assertEquals(38988, connection.lastWrite);
         assertEquals(38988, (int) ReflectionHelpers.getField(game, "currentBitrate"));
         assertNoTrial(game);
+    }
+
+    /** The answer to a frame rate asked for before the trial names the bitrate from before it. */
+    @Test public void aFrameRatesLateAnswerLeavesTheTrialsBitrate() throws Exception {
+        Game game = game(new FakeConnection(38988));
+        int[] asked = new int[1];
+        game.rateChanges = new StreamRateChanges((serial, kbps, mhz) -> {
+            asked[0] = serial;
+            return true;
+        });
+        assertTrue(game.rateChanges.sendManual(0, 120_000, 0));
+        apply(game, false);
+        assertFalse(game.rateChanges.onResult(new RateChangeResult(asked[0], 38988, 120_000, STATUS_UNCHANGED, REASON_NONE,
+                STATUS_APPLIED, REASON_NONE), 900).takesBitrate);
     }
 
     @Test public void undoPreservesAnInterveningHostChangeEvenWhenLocalDisplayStillShowsTheTrial() throws Exception {
@@ -109,6 +125,9 @@ public class GameHealthTest {
     @Test public void aMenuRateThatCannotGoOutAnswersTheRateStillApplied() throws Exception {
         FakeConnection connection = new FakeConnection(50000);
         Game game = game(connection);
+        com.limelight.preferences.PreferenceConfiguration prefs = new com.limelight.preferences.PreferenceConfiguration();
+        prefs.bitrate = 40000;
+        ReflectionHelpers.setField(game, "prefConfig", prefs);
         ReflectionHelpers.setField(game, "hostActionInProgress", true);
         assertEquals("the host is busy", 50000, game.adaptation.applyBitrateFromMenu(30000));
         ReflectionHelpers.setField(game, "hostActionInProgress", false);
@@ -116,9 +135,6 @@ public class GameHealthTest {
         assertEquals("not connected yet", 50000, game.adaptation.applyBitrateFromMenu(30000));
         // Before the host told any rate, the one the stream started with.
         ReflectionHelpers.setField(game, "currentBitrate", 0);
-        com.limelight.preferences.PreferenceConfiguration prefs = new com.limelight.preferences.PreferenceConfiguration();
-        prefs.bitrate = 40000;
-        ReflectionHelpers.setField(game, "prefConfig", prefs);
         assertEquals(40000, game.adaptation.applyBitrateFromMenu(30000));
         assertEquals(0, connection.writes);
 

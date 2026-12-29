@@ -65,6 +65,8 @@ public class NvHTTP implements AutoCloseable {
     private final int httpPort;
     private X509Certificate serverCert;
     private volatile boolean serverInfoFromAnotherCertificate;
+    private String hostKey;
+    private String expectedServerId;
     private HostCapabilities hostCaps = HostCapabilities.UNKNOWN;
     private final SnapshotParser snapshotParser;
     private volatile ParsedSnapshotCache parsedSnapshotCache;
@@ -75,6 +77,20 @@ public class NvHTTP implements AutoCloseable {
         public LaunchTimeoutException(int seconds) {
             super("The host did not answer the launch within " + seconds + " seconds");
             this.seconds = seconds;
+        }
+    }
+
+    /** The PC with the pinned certificate refused this device: it answered, and only pairing again helps. */
+    public static final class NotPairedException extends IOException {
+        NotPairedException() {
+            super("The PC no longer knows this device");
+        }
+    }
+
+    /** Something with another certificate answered at the PC's address: the PC set up again, or another machine. */
+    public static final class AnotherPcException extends IOException {
+        AnotherPcException() {
+            super("Another certificate answered at the PC's address");
         }
     }
 
@@ -133,10 +149,6 @@ public class NvHTTP implements AutoCloseable {
 
     public boolean serverInfoFromAnotherCertificate() { return serverInfoFromAnotherCertificate; }
 
-    public int getHttpsPort() {
-        return NightjarHttpJni.clientGetHttpsPort(handle);
-    }
-
     public static void setSecondScreen(boolean second) {
         NightjarHttpJni.setSecondScreen(second);
     }
@@ -150,26 +162,48 @@ public class NvHTTP implements AutoCloseable {
         reaper.close();
     }
 
-    public String getServerInfo(boolean likelyOnline) throws IOException, XmlPullParserException {
+    /** Bind the stream client before its first request, including later launch and session refreshes. */
+    public void expectPairedHost(String key, String serverId) {
+        hostKey = key;
+        expectedServerId = serverId != null ? serverId : key;
+    }
+
+    private void verifyServerId(String id) throws IOException {
+        if (hostKey != null && (expectedServerId.isEmpty() || !expectedServerId.equals(id))) {
+            throw new IOException("Host identity changed");
+        }
+    }
+
+    private Json.Obj fetchServerInfo(boolean likelyOnline) throws IOException, XmlPullParserException {
         serverInfoFromAnotherCertificate = false;
         Json.Obj ok = unwrapOkObj(NightjarHttpJni.getServerInfo(handle, likelyOnline), true);
-        serverInfoFromAnotherCertificate = "cert_mismatch".equals(ok.optString("path"));
+        String path = ok.optString("path");
+        serverInfoFromAnotherCertificate = "cert_mismatch".equals(path);
+        // Discovery may fall back to HTTP. A stream must use the selected PC's pinned certificate.
+        if (hostKey != null && "refused".equals(path)) throw new NotPairedException();
+        if (hostKey != null && serverInfoFromAnotherCertificate) throw new AnotherPcException();
+        if (hostKey != null && !"pinned".equals(path)) {
+            throw new IOException("Host certificate could not be verified");
+        }
         try {
-            return ok.getObject("info").getString("raw");
+            return ok.getObject("info");
+        } catch (Json.SyntaxException e) {
+            throw new XmlPullParserException(e.getMessage());
+        }
+    }
+
+    public String getServerInfo(boolean likelyOnline) throws IOException, XmlPullParserException {
+        try {
+            Json.Obj info = fetchServerInfo(likelyOnline);
+            verifyServerId(info.optString("unique_id"));
+            return info.getString("raw");
         } catch (Json.SyntaxException e) {
             throw new XmlPullParserException(e.getMessage());
         }
     }
 
     public ComputerDetails getComputerDetails(boolean likelyOnline) throws IOException, XmlPullParserException {
-        serverInfoFromAnotherCertificate = false;
-        Json.Obj ok = unwrapOkObj(NightjarHttpJni.getServerInfo(handle, likelyOnline), true);
-        serverInfoFromAnotherCertificate = "cert_mismatch".equals(ok.optString("path"));
-        try {
-            return detailsFromSnapshot(ok.getObject("info"));
-        } catch (Json.SyntaxException e) {
-            throw new XmlPullParserException(e.getMessage());
-        }
+        return detailsFromSnapshot(fetchServerInfo(likelyOnline));
     }
 
     public ComputerDetails getComputerDetails(String serverInfo) throws IOException, XmlPullParserException {
@@ -193,8 +227,13 @@ public class NvHTTP implements AutoCloseable {
         }
     }
 
-    private ComputerDetails detailsFromSnapshot(Json.Obj snap) throws XmlPullParserException {
+    private ComputerDetails detailsFromSnapshot(Json.Obj snap) throws IOException, XmlPullParserException {
         ComputerDetails details = NvHttpJson.detailsFromSnapshot(snap, httpPort);
+        if (hostKey != null) {
+            verifyServerId(details.uuid);
+            details.serverId = details.uuid;
+            details.uuid = hostKey;
+        }
         hostCaps = details.caps;
         return details;
     }
@@ -255,14 +294,6 @@ public class NvHTTP implements AutoCloseable {
             return new NetworkPathInfo(NetworkPathInfo.Kind.valueOf(reply.getString("ok")));
         } catch (XmlPullParserException | Json.SyntaxException e) {
             throw new IOException("Invalid route response", e);
-        }
-    }
-
-    public String getInternetPlay() throws IOException {
-        try {
-            return NvHttpJson.unwrapOk(NightjarHttpJni.getInternetPlay(handle, hostCaps.toJson()), false).getString("ok");
-        } catch (XmlPullParserException | Json.SyntaxException e) {
-            throw new IOException("Invalid internet play response", e);
         }
     }
 
@@ -394,19 +425,9 @@ public class NvHTTP implements AutoCloseable {
             Json.Arr arr = NvHttpJson.unwrapOk(NightjarHttpJni.parseAppListXml(sb.toString(), caps.toJson()), true)
                     .getArray("ok");
             LinkedList<NvApp> list = new LinkedList<>();
-            boolean monitorCatalogue = false;
             for (int i = 0; i < arr.length(); i++) {
-                Json.Obj o = arr.getObject(i);
-                NvApp app = new NvApp(o.getString("name"), o.getInt("id"), o.getBoolean("hdr_supported"));
-                app.setHostCapabilities(caps);
-                app.setAppUuid(o.optString("uuid", ""));
-                if (!o.isNull("host_index")) app.setHostIndex(String.valueOf(o.getInt("host_index")));
-                app.setArtVersion(o.optString("art_version", ""));
-                app.setMonitorResume(o.optBoolean("monitor_resume", false));
-                monitorCatalogue |= app.getControl() == NvApp.Control.DISCONNECT_MONITOR;
-                list.addLast(app);
+                list.addLast(appFromJson(arr.getObject(i), caps));
             }
-            for (NvApp app : list) app.setMonitorResume(monitorCatalogue);
             return list;
         } catch (Json.SyntaxException e) {
             throw new XmlPullParserException(e.getMessage());
@@ -425,15 +446,32 @@ public class NvHTTP implements AutoCloseable {
         return getAppListByReader(new java.io.StringReader(getAppListRaw()), hostCaps);
     }
 
+    private static NvApp appFromJson(Json.Obj o, HostCapabilities caps) {
+        NvApp app = new NvApp(o.getString("name"), o.getInt("id"), o.getBoolean("hdr_supported"));
+        app.setHostCapabilities(caps);
+        app.setAppUuid(o.optString("uuid", ""));
+        if (!o.isNull("host_index")) app.setHostIndex(String.valueOf(o.getInt("host_index")));
+        app.setArtVersion(o.optString("art_version", ""));
+        app.setMonitorResume(o.optBoolean("monitor_resume", false));
+        return app;
+    }
+
+    private NvApp findApp(String uuid, int id) throws IOException, XmlPullParserException {
+        HostCapabilities caps = hostCaps;
+        try {
+            Json.Obj reply = NvHttpJson.unwrapOk(NightjarHttpJni.findApp(handle, caps.toJson(), uuid, id), true);
+            return reply.isNull("ok") ? null : appFromJson(reply.getObject("ok"), caps);
+        } catch (Json.SyntaxException e) {
+            throw new XmlPullParserException(e.getMessage());
+        }
+    }
+
     public NvApp getAppById(int appId) throws IOException, XmlPullParserException {
-        for (NvApp app : getAppList()) if (app.getAppId() == appId) return app;
-        return null;
+        return findApp(null, appId);
     }
 
     public NvApp getAppByUuid(String appUuid) throws IOException, XmlPullParserException {
-        if (appUuid == null || appUuid.isEmpty()) return null;
-        for (NvApp app : getAppList()) if (appUuid.equals(app.getAppUuid())) return app;
-        return null;
+        return appUuid == null || appUuid.isEmpty() ? null : findApp(appUuid, 0);
     }
 
     public NvApp getAppByName(String appName) throws IOException, XmlPullParserException {
@@ -478,6 +516,10 @@ public class NvHTTP implements AutoCloseable {
         return NvHttpLaunch.asksLaunchCurtain(context);
     }
 
+    public static boolean asksScreenChange(ConnectionContext context) {
+        return NvHttpLaunch.asksScreenChange(context);
+    }
+
     static String getLaunchQuery(ConnectionContext context, int appId, boolean enableHdr) {
         return NvHttpLaunch.getLaunchQuery(context, appId, enableHdr);
     }
@@ -497,7 +539,9 @@ public class NvHTTP implements AutoCloseable {
             throw new HostHttpResponseException(ok.optInt("status", 0), ok.optString("body", ""));
         }
         if (!ok.optBoolean("ok", false)) return false;
+        context.streamAddress = NvHttpJson.optNullString(ok, "stream_address");
         context.rtspSessionUrl = NvHttpJson.optNullString(ok, "session_url");
+        context.gameQuitTarget = GameQuitTarget.read(ok);
         // Checked and cleaned by the shared parser (launch_warning.rs); shown once after connecting.
         context.launchWarningCode = NvHttpJson.optNullString(ok, "warning_code");
         context.launchWarningMessage = NvHttpJson.optNullString(ok, "warning_message");
@@ -509,7 +553,14 @@ public class NvHTTP implements AutoCloseable {
     }
 
     public boolean quitApp() throws IOException, XmlPullParserException {
-        return NvHttpJson.unwrapOk(NightjarHttpJni.quitApp(handle), true).optBoolean("ok", false);
+        return NvHttpJson.unwrapOk(NightjarHttpJni.quitApp(handle, ""), true).optBoolean("ok", false);
+    }
+
+    /** Only legacy hosts use null. Never retry a failed targeted quit without its target. */
+    public boolean quitApp(String target) throws IOException, XmlPullParserException {
+        if (target == null) return quitApp();
+        if (target.isEmpty()) throw new HostHttpResponseException(409, "The running game changed.");
+        return NvHttpJson.unwrapOk(NightjarHttpJni.quitApp(handle, target), true).optBoolean("ok", false);
     }
 
     public String getClipboard() throws IOException {

@@ -86,7 +86,7 @@ public class ProfileScreensTest {
             assertTrue(summary(fragment, "bitrate").endsWith(app.getString(R.string.layers_from_pc)));
             assertTrue(summary(fragment, "hdr").endsWith(app.getString(R.string.layers_from_profile, "Travel")));
             assertTrue(summary(fragment, "pacing").startsWith(app.getString(R.string.pacing_balanced)));
-            assertTrue(summary(fragment, "codec").endsWith(app.getString(R.string.layers_from_main)));
+            assertTrue(summary(fragment, "codec").endsWith(app.getString(R.string.settings_from_main)));
             // Only stream values: no connection or host rows for a game.
             assertFalse(groups(fragment).contains(app.getString(R.string.pc_settings_connection)));
             assertNull(fragment.findPreference("host_display"));
@@ -96,6 +96,55 @@ public class ProfileScreensTest {
         } finally {
             controller.pause().stop().destroy();
         }
+    }
+
+    /** nightjar#404: the game page and the PC's list edit the same values, and both kinds of start read them. */
+    @Test
+    public void aLibraryGamesValuesReplaceTheOnesSavedFromThePcsList() {
+        HostCapabilityCache.save(app, "pc", TestHosts.rubylight());
+        AppStreamSettings.save(app, "pc", "game", 4, HostStreamProfile.deserialize("v2;hdr=true"));
+        Intent intent = HostStreamSettings.intentForGame(app, "pc", "Den PC", null, 4, "Racer")
+                .putExtra(HostStreamSettings.EXTRA_APP_STABLE_ID, "game");
+        ActivityController<HostStreamSettings> controller =
+                Robolectric.buildActivity(HostStreamSettings.class, intent).setup();
+        try {
+            HostStreamSettings screen = controller.get();
+            assertEquals(Boolean.TRUE, screen.overrides.hdr);
+            screen.overrides.hdr = false;
+            screen.updateSaveState();
+            android.view.View save = screen.findViewById(R.id.host_profile_save);
+            assertEquals(android.view.View.VISIBLE, save.getVisibility());
+            assertTrue(save.isEnabled());
+            save.performClick();
+        } finally {
+            controller.pause().stop().destroy();
+        }
+        assertEquals(Boolean.FALSE, AppStreamSettings.load(app, "pc", "game", 4).hdr);
+        assertEquals(Boolean.FALSE, HostStreamProfile.deserialize(
+                AppStreamSettings.raw(app, "pc", "", "game", 4)).hdr);
+    }
+
+    /** What 8.0.1 saved on a game's page is under the numeric ID alone, where a start from the PC's list does not look. */
+    @Test
+    public void valuesKeptUnderTheIdAloneMoveToTheUuidOnce() {
+        AppStreamSettings.save(app, "pc", null, 5, HostStreamProfile.deserialize("v2;refresh=12000"));
+        AppStreamSettings.adoptIdOnly(app, "pc", "other", 5);
+        assertEquals(Integer.valueOf(12000), AppStreamSettings.load(app, "pc", "other", 5).refreshRateX100);
+
+        AppStreamSettings.save(app, "pc", "role:remote-monitor", 0, HostStreamProfile.deserialize("v2;bitrate=8000"));
+        AppStreamSettings.save(app, "pc", null, 6, HostStreamProfile.deserialize("v2;bitrate=8000"));
+        AppStreamSettings.adoptIdOnly(app, "pc", "third", 6);
+        assertEquals("Remote Monitor has the same values", Integer.valueOf(8000),
+                AppStreamSettings.load(app, "pc", "third", 6).bitrate);
+
+        AppStreamSettings.save(app, "pc", "other", 5, new HostStreamProfile());
+        AppStreamSettings.adoptIdOnly(app, "pc", "other", 5);
+        assertTrue("a reset stays", AppStreamSettings.load(app, "pc", "other", 5).isEmpty());
+
+        AppStreamSettings.save(app, "pc", "game", 4, HostStreamProfile.deserialize("v2;hdr=true"));
+        AppStreamSettings.save(app, "pc", null, 4, HostStreamProfile.deserialize("v2;hdr=false"));
+        AppStreamSettings.adoptIdOnly(app, "pc", "game", 4);
+        assertEquals("a value under the UUID wins", Boolean.TRUE, AppStreamSettings.load(app, "pc", "game", 4).hdr);
     }
 
     @Test
@@ -112,7 +161,7 @@ public class ProfileScreensTest {
             assertEquals("Hotel", ((MaterialToolbar) screen.findViewById(R.id.host_profile_toolbar)).getTitle().toString());
             assertEquals("8 Mbps", summary(fragment, "bitrate"));
             assertTrue(summary(fragment, "hdr").startsWith(app.getString(R.string.host_profile_off)));
-            assertTrue(summary(fragment, "hdr").endsWith(app.getString(R.string.layers_from_main)));
+            assertTrue(summary(fragment, "hdr").endsWith(app.getString(R.string.settings_from_main)));
             assertNull(fragment.findPreference("virtual"));
             assertFalse(groups(fragment).contains(app.getString(R.string.pc_settings_host)));
         } finally {
@@ -228,6 +277,8 @@ public class ProfileScreensTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle();
             assertEquals("Hot", typedAcrossARecreate(controller, "new", R.id.profiles_name_field));
             ShadowDialog.getLatestDialog().dismiss();
+            StreamProfiles.setAuto(app, true);
+            controller.pause().resume();
             assertEquals("Hot", typedAcrossARecreate(controller, "home_type", R.id.profiles_wifi_field));
         } finally {
             controller.pause().stop().destroy();
@@ -249,14 +300,16 @@ public class ProfileScreensTest {
             assertTrue(homeRow, homeRow.startsWith(app.getResources().getQuantityString(R.plurals.profiles_values_count, 2, 2)));
             assertTrue(homeRow.contains(app.getString(R.string.profiles_marker_in_use)));
             assertEquals("Home", summary(fragment, "in_use"));
-            // Network choices wait until choosing by network is on.
-            assertFalse(fragment.findPreference("rule:MOBILE").isEnabled());
+            // Network choices and the home networks come with choosing by network.
+            assertNull(fragment.findPreference("rule:MOBILE"));
+            assertNull(fragment.findPreference("home_type"));
             assertTrue(summary(fragment, "now").endsWith(app.getString(R.string.layers_part_profile, "Home")));
             assertTrue(summary(fragment, "order").startsWith(app.getString(R.string.profiles_order)));
 
             StreamProfiles.setAuto(app, true);
             controller.pause().resume();
             assertTrue(fragment.findPreference("rule:MOBILE").isEnabled());
+            assertNotNull(fragment.findPreference("home_type"));
             assertTrue(summary(fragment, "rule:MOBILE").startsWith(app.getString(R.string.profiles_rule_default)));
         } finally {
             controller.pause().stop().destroy();
@@ -331,5 +384,16 @@ public class ProfileScreensTest {
         } finally {
             controller.pause().stop().destroy();
         }
+    }
+
+    /** A new cover gives a library's game another ID, and the old one comes back with the old cover. */
+    @Test
+    public void aResetStaysWhenAnOldCoverReturns() {
+        AppStreamSettings.save(app, "pc", "game", 4, HostStreamProfile.deserialize("v2;hdr=true"));
+        AppStreamSettings.save(app, "pc", "game", 5, new HostStreamProfile());
+        AppStreamSettings.adoptIdOnly(app, "pc", "game", 4);
+        assertNull(AppStreamSettings.raw(app, "pc", "game", 4));
+        assertNull(AppStreamSettings.raw(app, "pc", "", "game", 4));
+        assertTrue(AppStreamSettings.load(app, "pc", "game", 5).isEmpty());
     }
 }

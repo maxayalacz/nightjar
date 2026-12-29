@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.preference.Preference;
 import android.preference.PreferenceCategory;
+import android.view.View;
+import android.widget.Toast;
 
 import com.limelight.LimeLog;
 import com.limelight.R;
@@ -12,16 +14,24 @@ import com.limelight.binding.video.DisplayFrameRatePolicy;
 import com.limelight.binding.video.UpscalingPolicy;
 import com.limelight.computers.ComputerDatabaseManager;
 import com.limelight.computers.HostCapabilityCache;
+import com.limelight.nativeapi.ConsoleRepository;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.HostCapabilities;
 import com.limelight.nvstream.http.PairingManager;
 import com.limelight.nvstream.wol.WakeOnLanSender;
 import com.limelight.nvstream.wol.WakeTargets;
+import com.limelight.outside.GamesOutside;
+import com.limelight.preferences.HostStreamProfile.Field;
 import com.limelight.ui.HostFeatureGate;
+import com.limelight.ui.NavigationDialogBuilder;
+import com.limelight.utils.FrontendExportStore;
+import com.limelight.utils.FrontendExporter;
+import com.limelight.utils.FrontendSync;
 import com.limelight.utils.HelpLauncher;
 import com.limelight.utils.HostDetailsDialog;
 import com.limelight.utils.PyroWavePaceStore;
 import com.limelight.utils.ServerHelper;
+import com.limelight.utils.UiHelper;
 
 import java.util.List;
 
@@ -40,119 +50,191 @@ final class HostStreamProfileSummary {
         String needsOnline = screen.getString(R.string.pc_settings_needs_online);
 
         connection.removeAll();
-        Preference test = fragment.row(connection, "connection_test", R.string.connection_test_title, screen::startConnectionTest);
+        Preference test = actionRow(screen, connection, "connection_test", R.string.connection_test_title, screen::startConnectionTest);
         test.setSummary(screen.getString(pc.caps.mayHave(HostCapabilities.Feature.PYROWAVE_BANDWIDTH_PROBE) ?
                 R.string.pc_settings_test_speed : R.string.pc_settings_test_delay) + (online ? "" : "\n" + needsOnline));
         test.setEnabled(online);
         PyroWavePaceStore.Calibration pace = PyroWavePaceStore.get(screen, pc.uuid);
         if (pc.supportsPyroWavePaceCalibration() || pace != null) {
-            Preference calibrate = fragment.row(connection, "pace_calibration", R.string.pace_calibration_title,
+            Preference calibrate = actionRow(screen, connection, "pace_calibration", R.string.pace_calibration_title,
                     screen::startPaceCalibration);
             calibrate.setSummary((pace != null ? screen.getString(R.string.pace_calibration_saved, pace.paceMbps) :
                     screen.getString(R.string.pace_calibration_summary)) + (online ? "" : "\n" + needsOnline));
             calibrate.setEnabled(online);
         }
-        fragment.row(connection, "remote_setup", R.string.remote_setup_title, () -> fragment.startActivity(
+        actionRow(screen, connection, "remote_setup", R.string.remote_setup_title, () -> fragment.startActivity(
                 new Intent(screen, RemoteSetupActivity.class).putExtra(RemoteSetupActivity.EXTRA_PC_UUID, screen.hostUuid)))
                 .setSummary(R.string.pc_settings_remote_summary);
+        boolean paired = pc.pairState == PairingManager.PairState.PAIRED || pc.serverCert != null;
         int wakeSummary = !WakeOnLanSender.isEnabled(screen) ? R.string.wol_disabled :
-                WakeTargets.hasMac(screen, pc) ? R.string.pc_settings_wake_ready : R.string.pc_settings_wake_unknown;
-        fragment.row(connection, "wake", R.string.pc_settings_wake, screen::showWakeHelp).setSummary(wakeSummary);
+                WakeTargets.hasMac(screen, pc) ? R.string.pc_settings_wake_ready :
+                paired ? R.string.pc_settings_wake_needs_mac : R.string.pc_settings_wake_unknown;
+        actionRow(screen, connection, "wake", R.string.pc_settings_wake, screen::showWakeHelp).setSummary(wakeSummary);
         List<String> wakeMacs = new WakeTargets(screen).manual(pc.uuid);
-        fragment.row(connection, "wake_macs", R.string.pc_settings_wake_macs, fragment::showWakeMacs).setSummary(wakeMacs.isEmpty() ?
+        actionRow(screen, connection, "wake_macs", R.string.pc_settings_wake_macs, fragment::showWakeMacs).setSummary(wakeMacs.isEmpty() ?
                 screen.getString(R.string.pc_settings_wake_macs_none) : android.text.TextUtils.join(", ", wakeMacs));
 
         host.removeAll();
         HostFeatureGate webUi = gate(screen, HostCapabilities.Feature.WEB_UI);
         if (webUi.isVisible()) {
-            Preference web = fragment.row(host, "web_ui", R.string.host_administration_menu, screen::showHostAdministration);
+            Preference web = actionRow(screen, host, "web_ui", R.string.host_administration_menu, screen::showHostAdministration);
             String url = ServerHelper.getHostSettingsUrl(pc);
             web.setSummary(url != null ? url : needsOnline);
             web.setEnabled(url != null);
-            applyGate(screen, web, HostCapabilities.Feature.WEB_UI);
+            web.setSummary(gatedNote(screen, web, HostCapabilities.Feature.WEB_UI, web.getSummary()));
         }
-        fragment.row(host, "details", R.string.pcview_menu_details, () -> HostDetailsDialog.show(screen, screen.computer))
+        actionRow(screen, host, "details", R.string.pcview_menu_details, () -> HostDetailsDialog.show(screen, screen.computer))
                 .setSummary(R.string.pc_settings_details_summary);
+        screen.showsSetOnPc = hasSetOnPc(screen, pc);
         if (!unpaired) {
-            if (com.limelight.nativeapi.HubSyncController.hasHubSync(pc)) {
-                fragment.row(host, "hub_profiles", R.string.hub_sync_sheet_title, () ->
-                        com.limelight.ui.HubProfileSheet.show(screen, pc, screen.appId,
-                                com.limelight.nativeapi.HubSyncController.backendFor(screen, pc),
-                                () -> {
-                                    screen.reloadOverrides();
-                                    fragment.updateSummaries();
-                                }))
+            if (screen.showsSetOnPc) {
+                actionRow(screen, host, "set_on_pc", R.string.hub_sync_sheet_title, () -> com.limelight.ui.HubProfileSheet.show(screen, pc))
                         .setSummary(R.string.hub_sync_sheet_summary);
             }
-            fragment.row(host, "frontend_export", R.string.frontend_export_menu, screen::startFrontendExport)
-                    .setSummary(HostFrontendExporter.exportSummary(screen, pc));
+            if (GamesOutside.canPublishShortcuts(pc)) {
+                actionRow(screen, host, "frontend_export", R.string.frontend_export_menu, screen::startFrontendExport)
+                        .setSummary(HostFrontendExporter.exportSummary(screen, pc));
+                host.addPreference(onlyFavouritesRow(screen, pc));
+            }
             if (screen.canPinShortcuts()) {
-                fragment.row(host, "shortcut", R.string.pc_settings_shortcut, screen::pinShortcut)
+                actionRow(screen, host, "shortcut", R.string.pc_settings_shortcut, screen::pinShortcut)
                         .setSummary(R.string.pc_settings_shortcut_summary);
             }
         }
         if (pc.caps.family() == HostCapabilities.Family.GAMESTREAM) {
-            fragment.row(host, "gamestream_eol", R.string.pcview_menu_eol, () -> HelpLauncher.launchGameStreamEolFaq(screen));
+            actionRow(screen, host, "gamestream_eol", R.string.pcview_menu_eol, () -> HelpLauncher.launchGameStreamEolFaq(screen));
         }
-        fragment.row(host, "rename", R.string.host_menu_rename, () -> screen.hostActions.rename(screen.computer));
+        actionRow(screen, host, "rename", R.string.host_menu_rename, () -> screen.hostActions.rename(screen.computer));
         if (online && pc.pairState == PairingManager.PairState.PAIRED) {
-            fragment.row(host, "unpair", R.string.pcview_menu_unpair_pc, () -> screen.hostActions.confirmUnpair(screen.computer));
+            actionRow(screen, host, "unpair", R.string.pcview_menu_unpair_pc, () -> screen.hostActions.confirmUnpair(screen.computer));
         }
-        fragment.row(host, "remove", R.string.pcview_menu_delete_pc, () -> screen.hostActions.confirmRemove(screen.computer));
+        actionRow(screen, host, "remove", R.string.pcview_menu_delete_pc, () -> screen.hostActions.confirmRemove(screen.computer));
+    }
+
+    private static Preference onlyFavouritesRow(HostStreamSettings screen, ComputerDetails pc) {
+        MaterialSwitchPreference row = new MaterialSwitchPreference(screen, null);
+        row.setKey("frontend_favourites");
+        row.setLayoutResource(R.layout.settings_preference);
+        row.setPersistent(false);
+        row.setTitle(R.string.frontend_only_favourites);
+        row.setSummaryOn(R.string.frontend_only_favourites_on);
+        row.setSummaryOff(R.string.frontend_only_favourites_off);
+        row.setChecked(FrontendExportStore.onlyFavourites(screen, pc.uuid));
+        row.setOnPreferenceChangeListener((preference, on) -> {
+            if (Boolean.TRUE.equals(on)) {
+                Boolean ready = ConsoleRepository.prepareFavouritesExport(screen, false);
+                if (ready == null) {
+                    Toast.makeText(screen, R.string.frontend_favourites_unreadable, Toast.LENGTH_LONG).show();
+                    return false;
+                }
+                boolean confirm = !ready;
+                if (ready && HostFrontendExporter.hasExport(screen, pc.uuid)) {
+                    FrontendExporter.Selection proposed = new FrontendExporter(screen, pc).selection(true);
+                    if (proposed.error != 0) {
+                        Toast.makeText(screen, proposed.error, Toast.LENGTH_LONG).show();
+                        return false;
+                    }
+                    confirm = proposed.apps.isEmpty();
+                }
+                if (confirm) {
+                    UiHelper.showDialog(screen, new NavigationDialogBuilder(screen)
+                            .setTitle(R.string.frontend_only_favourites)
+                            .setMessage(R.string.frontend_favourites_first)
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                                // Only a missing list at first use may be initialized by this prompt.
+                                if (Boolean.TRUE.equals(ConsoleRepository.prepareFavouritesExport(screen, !ready))) {
+                                    FrontendExportStore.setOnlyFavourites(screen, pc.uuid, true);
+                                    row.setChecked(true);
+                                    FrontendSync.appListChanged(screen, pc);
+                                } else {
+                                    Toast.makeText(screen, R.string.frontend_favourites_unreadable, Toast.LENGTH_LONG).show();
+                                }
+                            }).create());
+                    return false;
+                }
+            }
+            FrontendExportStore.setOnlyFavourites(screen, pc.uuid, (Boolean) on);
+            FrontendSync.appListChanged(screen, pc);
+            return true;
+        });
+        return row;
+    }
+
+    /** Whether {@code pc} has set something for this device or a game: it may do so, or take it back, with each sync. */
+    static boolean hasSetOnPc(HostStreamSettings screen, ComputerDetails pc) {
+        return com.limelight.ui.HubProfileSheet.hasContent(screen, pc.uuid) && com.limelight.nativeapi.HubSyncController.hasHubSync(pc);
+    }
+
+    /**
+     * An action row under Connection or PC: uses {@code settings_preference}'s enabled/disabled color state lists so
+     * unavailable actions (such as Connection test while offline) dim visibly while keeping full accessibility text.
+     */
+    private static Preference actionRow(HostStreamSettings screen, PreferenceCategory category,
+                                        String key, int title, Runnable onClick) {
+        CharSequence section = category.getTitle();
+        Preference preference = new Preference(screen) {
+            @Override
+            protected void onBindView(View view) {
+                super.onBindView(view);
+                CharSequence summary = getSummary();
+                view.setContentDescription(section + ", " + getTitle() + (summary == null ? "" : ", " + summary));
+            }
+        };
+        preference.setLayoutResource(R.layout.settings_preference);
+        preference.setPersistent(false);
+        preference.setKey(key);
+        preference.setTitle(title);
+        preference.setOnPreferenceClickListener(pref -> {
+            onClick.run();
+            return true;
+        });
+        category.addPreference(preference);
+        return preference;
     }
 
     static void updateSummaries(HostStreamSettings.SettingsFragment fragment, HostStreamSettings activity) {
         PreferenceConfiguration config = activity.effective();
         HostStreamProfile own = activity.overrides;
-        fragment.findPreference("resolution").setSummary(
-                summary(activity, HostStreamProfile.Field.RESOLUTION, own.nativeResolution != null, resolutionText(activity, config)));
-        fragment.findPreference("refresh").setSummary(
-                summary(activity, HostStreamProfile.Field.REFRESH, own.refreshRateX100 != null, refreshText(activity, config)));
-        String bitrate = summary(activity, HostStreamProfile.Field.BITRATE, own.bitrate != null,
-                HostStreamProfile.formatBitrateMbps(config.bitrate) + " Mbps");
-        String warning = PreferenceConfiguration.pyroWaveBelowMinimumWarning(activity, config);
-        fragment.findPreference("bitrate").setSummary(warning == null ? bitrate : bitrate + "\n" + warning);
+        fragment.setting("resolution").setValue(Field.RESOLUTION, resolutionText(activity, config), null);
+        fragment.setting("refresh").setValue(Field.REFRESH, refreshText(activity, config), null);
+        fragment.setting("bitrate").setValue(Field.BITRATE, HostStreamProfile.formatBitrateMbps(config.bitrate) + " Mbps",
+                PreferenceConfiguration.pyroWaveBelowMinimumWarning(activity, config));
         String[] codecs = activity.getResources().getStringArray(R.array.host_profile_codecs);
-        String codec = summary(activity, HostStreamProfile.Field.CODEC, own.codec != null, codecs[config.videoFormat.ordinal()]);
+        String warning = null;
         if (config.videoFormat == PreferenceConfiguration.FormatOption.FORCE_PYROWAVE &&
                 !activity.caps.mayHave(HostCapabilities.Feature.PYROWAVE)) {
-            codec += "\n" + activity.getString(R.string.host_pyrowave_unavailable,
+            warning = activity.getString(R.string.host_pyrowave_unavailable,
                     codecs[PreferenceConfiguration.codecWithoutPyroWave(activity.global.videoFormat).ordinal()]);
         }
-        fragment.findPreference("codec").setSummary(codec);
-        fragment.findPreference("upscaling").setSummary(
-                summary(activity, HostStreamProfile.Field.UPSCALING, own.upscalingMode != null, upscalingText(activity, config)));
-        fragment.findPreference("sharpness").setSummary(summary(activity, HostStreamProfile.Field.SHARPNESS,
-                own.upscalingSharpness != null, activity.getString(R.string.upscaling_sharpness_value, config.upscalingSharpness)));
-        boolean vulkanDisablesUpscaling = config.vulkanRender
-                && config.videoFormat != PreferenceConfiguration.FormatOption.FORCE_PYROWAVE;
-        fragment.findPreference("sharpness").setEnabled(!vulkanDisablesUpscaling
-                && (config.upscalingMode == UpscalingPolicy.Mode.FSR1 ||
-                    config.upscalingMode == UpscalingPolicy.Mode.SGSR1));
+        fragment.setting("codec").setValue(Field.CODEC, codecs[config.videoFormat.ordinal()], warning);
+        fragment.setting("upscaling").setValue(Field.UPSCALING,
+                activity.getResources().getStringArray(R.array.upscaling_names)[config.upscalingMode.ordinal()],
+                upscalingNote(activity, config));
+        HostStreamRow sharpness = fragment.setting("sharpness");
+        sharpness.setEnabled(applies(activity, config, "sharpness"));
+        sharpness.setValue(Field.SHARPNESS,
+                activity.getString(R.string.upscaling_sharpness_value, config.upscalingSharpness),
+                sharpness.isEnabled() ? null : activity.getString(R.string.summary_upscaling_sharpness));
         for (String key : new String[] {"hdr", "yuv444", "full_range"}) {
-            fragment.findPreference(key).setSummary(summary(activity, switchField(key),
-                    switchOverride(activity, key) != null, switchText(activity, key, switchValue(config, key))));
+            fragment.setting(key).setValue(switchField(key), switchText(activity, key, switchValue(config, key)), null);
         }
-        Preference vulkanRender = fragment.findPreference("vulkan_render");
-        if (vulkanRender != null) {
-            vulkanRender.setSummary(summary(activity, HostStreamProfile.Field.VULKAN_RENDER,
-                    own.vulkanRender != null, onOff(activity, config.vulkanRender))
-                    + "\n" + activity.getString(R.string.summary_vulkan_render));
-        }
-        Preference hdrFormat = fragment.findPreference("hdr_format");
+        fragment.setting("frame_generation").setValue(Field.FRAME_GENERATION,
+                activity.getResources().getStringArray(R.array.frame_generation_choice_names)[config.frameGeneration.ordinal()],
+                activity.getString(R.string.summary_frame_generation));
+        fragment.setting("vulkan_render").setValue(Field.VULKAN_RENDER, onOff(activity, config.vulkanRender),
+                activity.getString(R.string.summary_vulkan_render));
+        HostStreamRow hdrFormat = fragment.setting("hdr_format");
         if (hdrFormat != null) {
             String[] formats = activity.getResources().getStringArray(R.array.hdr_format_names);
-            hdrFormat.setSummary(summary(activity, HostStreamProfile.Field.HDR_FORMAT, own.hdrFormat != null,
-                    formats[config.hdrFormat.ordinal()]) + "\n" + activity.getString(R.string.summary_hdr_format));
+            hdrFormat.setValue(Field.HDR_FORMAT, formats[config.hdrFormat.ordinal()], activity.getString(R.string.summary_hdr_format));
         }
-        fragment.findPreference("vrr").setSummary(
-                summary(activity, HostStreamProfile.Field.VRR, own.vrr != null, vrrText(activity, config)));
-        String pacing = summary(activity, HostStreamProfile.Field.PACING,
-                own.has(HostStreamProfile.Field.PACING), pacingText(activity, config));
-        fragment.findPreference("pacing").setSummary(config.vrr ? pacing + "\n" + activity.getString(R.string.layers_pacing_vrr) : pacing);
-        Preference vrr = fragment.findPreference("vrr");
-        vrr.setEnabled(true);
-        vrr.setSummary(vrr.getSummary() + "\n" + activity.getString(R.string.summary_vrr));
+        HostStreamRow vrr = fragment.setting("vrr");
+        if (vrr != null) {
+            vrr.setValue(Field.VRR, vrrText(activity, config), activity.getString(R.string.summary_vrr));
+        }
+        fragment.setting("pacing").setValue(Field.PACING, pacingText(activity, config),
+                config.vrr ? activity.getString(R.string.layers_pacing_vrr) : null);
 
         updateDisplayAndExtraSummaries(fragment, activity, config, own);
         activity.updateSaveState();
@@ -162,77 +244,72 @@ final class HostStreamProfileSummary {
                                                        HostStreamSettings activity,
                                                        PreferenceConfiguration config,
                                                        HostStreamProfile own) {
-        Preference virtual = fragment.findPreference("virtual");
-        Preference scale = fragment.findPreference("scale");
-        Preference dpi = fragment.findPreference("dpi");
-        if (virtual != null) {
-            virtual.setSummary(summary(activity, HostStreamProfile.Field.VIRTUAL_DISPLAY,
-                    switchOverride(activity, "virtual") != null, onOff(activity, switchValue(config, "virtual"))));
-        }
-        if (scale != null) {
-            scale.setSummary(summary(activity, HostStreamProfile.Field.RENDER_SCALE, own.renderScale != null,
-                    config.virtualDisplayScale + "%") + "\n" + activity.getString(R.string.summary_virtual_display_scale));
-        }
-        if (dpi != null) {
-            dpi.setSummary(summary(activity, HostStreamProfile.Field.DISPLAY_SCALE, own.displayScale != null,
-                    displayScaleText(activity, config.virtualDisplayDpi)) + "\n" + activity.getString(R.string.summary_virtual_display_dpi));
-        }
-        Preference rtxHdr = fragment.findPreference("rtx_hdr");
+        HostStreamRow rtxHdr = fragment.setting("rtx_hdr");
         if (rtxHdr != null) {
-            String value = summary(activity, HostStreamProfile.Field.RTX_HDR, own.rtxHdr != null, enhancementText(activity, config.rtxHdr));
-            rtxHdr.setSummary(value + "\n" + activity.getString(R.string.summary_rtx_hdr));
+            rtxHdr.setValue(Field.RTX_HDR, enhancementText(activity, config.rtxHdr), activity.getString(R.string.summary_rtx_hdr));
         }
-        Preference rtxVideo = fragment.findPreference("rtx_video");
+        HostStreamRow rtxVideo = fragment.setting("rtx_video");
         if (rtxVideo != null) {
-            String value = summary(activity, HostStreamProfile.Field.RTX_VIDEO, own.rtxVideo != null, enhancementText(activity, config.rtxVideo));
-            rtxVideo.setSummary(value + "\n" + activity.getString(R.string.summary_rtx_video));
+            rtxVideo.setValue(Field.RTX_VIDEO, enhancementText(activity, config.rtxVideo), activity.getString(R.string.summary_rtx_video));
         }
-        Preference preset = fragment.findPreference("preset");
+        HostStreamRow preset = fragment.setting("preset");
         if (preset != null) {
             GameProfilePreset current = GameProfilePreset.of(own, activity.qualityBitrate());
-            preset.setSummary(activity.getString(current.title) + "\n" + activity.getString(current.summary));
+            if (own.isEmpty()) preset.setChoice(activity.getString(R.string.game_settings_note_none), null);
+            else preset.setChoice(activity.getString(current.title), activity.getString(current.summary));
         }
-        fragment.findPreference("reset").setEnabled(!own.isEmpty());
+        boolean remaps = activity.mapScope() != null && activity.remaps();
+        boolean nothing = own.isEmpty() && !remaps;
+        fragment.findPreference("reset").setEnabled(!nothing);
         boolean pc = activity.mode == HostStreamSettings.Mode.PC;
-        fragment.findPreference("reset").setSummary(own.isEmpty() ?
+        fragment.findPreference("reset").setSummary(nothing ?
                 activity.getString(pc ? R.string.host_profile_status_global : R.string.layers_status_empty) :
                 activity.getString(pc ? R.string.host_profile_status_custom : R.string.layers_status_custom));
-        Preference muteAudio = fragment.findPreference("mute_audio");
-        if (muteAudio != null) {
-            muteAudio.setSummary(summary(activity, HostStreamProfile.Field.MUTE_AUDIO,
-                    own.muteAudio != null, onOff(activity, config.muteAudio))
-                    + "\n" + activity.getString(R.string.summary_checkbox_mute_audio));
+        fragment.setting("mute_audio").setValue(Field.MUTE_AUDIO, onOff(activity, config.muteAudio),
+                activity.getString(R.string.summary_checkbox_mute_audio));
+        fragment.setting("host_audio").setValue(Field.PLAY_HOST_AUDIO, onOff(activity, config.playHostAudio),
+                activity.getString(R.string.hint_host_audio));
+        fragment.setting("emulated_controller").setValue(Field.EMULATED_CONTROLLER,
+                emulatedControllerText(activity, config.emulatedController), activity.getString(R.string.summary_list_emulated_controller));
+        HostStreamRow automaticUsb = fragment.setting("usb_auto_forwarding");
+        if (automaticUsb != null) {
+            automaticUsb.setValue(Field.USB_AUTO_FORWARDING, onOff(activity, config.usbAutoForwarding),
+                    activity.getString(R.string.summary_usb_auto_forwarding));
         }
-        Preference hostAudio = fragment.findPreference("host_audio");
-        if (hostAudio != null) {
-            hostAudio.setSummary(summary(activity, HostStreamProfile.Field.PLAY_HOST_AUDIO,
-                    own.playHostAudio != null, onOff(activity, config.playHostAudio))
-                    + "\n" + activity.getString(R.string.hint_host_audio));
+        HostStreamRow buttons = fragment.setting("controller_buttons");
+        if (buttons != null) {
+            boolean fromPc = !pc && ControllerMapLayers.remaps(activity, ControllerMapLayers.Scope.pc(activity.hostUuid));
+            buttons.setChoice(activity.getString(remaps ? R.string.settings_custom : fromPc ? R.string.controller_remaps_from_pc :
+                    R.string.settings_from_main), activity.getString(R.string.controller_remaps_summary));
         }
-        Preference emulatedController = fragment.findPreference("emulated_controller");
-        if (emulatedController != null) {
-            emulatedController.setSummary(summary(activity, HostStreamProfile.Field.EMULATED_CONTROLLER,
-                    own.emulatedController != null, emulatedControllerText(activity, config.emulatedController))
-                    + "\n" + activity.getString(R.string.summary_list_emulated_controller));
-        }
-        Preference display = fragment.findPreference("host_display");
+
         HostDisplayChoice displayChoice = pc && activity.caps.mayHave(HostCapabilities.Feature.HOST_DISPLAY_MODES) ?
                 HostDisplayChoice.load(activity, activity.hostUuid) : HostDisplayChoice.HOST_DEFAULT;
+        HostStreamRow virtual = fragment.setting("virtual");
         if (virtual != null) {
-            virtual.setEnabled(displayChoice == HostDisplayChoice.HOST_DEFAULT);
-            if (displayChoice != HostDisplayChoice.HOST_DEFAULT) {
-                virtual.setSummary(activity.getString(R.string.host_display_controls_virtual, activity.getString(displayChoice.label)));
-            }
-            applyGate(activity, virtual, HostCapabilities.Feature.VIRTUAL_DISPLAY);
+            boolean controlled = displayChoice != HostDisplayChoice.HOST_DEFAULT;
+            virtual.setEnabled(!controlled);
+            String note = controlled ? activity.getString(R.string.host_display_controls_virtual, activity.getString(displayChoice.label)) : null;
+            virtual.setValue(Field.VIRTUAL_DISPLAY, onOff(activity, switchValue(config, "virtual")),
+                    gatedNote(activity, virtual, HostCapabilities.Feature.VIRTUAL_DISPLAY, note));
         }
-        if (scale != null) applyGate(activity, scale, HostCapabilities.Feature.VIRTUAL_DISPLAY);
-        if (dpi != null) applyGate(activity, dpi, HostCapabilities.Feature.DISPLAY_SCALE);
+        HostStreamRow scale = fragment.setting("scale");
+        if (scale != null) {
+            scale.setValue(Field.RENDER_SCALE, config.virtualDisplayScale + "%",
+                    gatedNote(activity, scale, HostCapabilities.Feature.VIRTUAL_DISPLAY, activity.getString(R.string.summary_virtual_display_scale)));
+        }
+        HostStreamRow dpi = fragment.setting("dpi");
+        if (dpi != null) {
+            dpi.setValue(Field.DISPLAY_SCALE, displayScaleText(activity, config.virtualDisplayDpi),
+                    gatedNote(activity, dpi, HostCapabilities.Feature.DISPLAY_SCALE, activity.getString(R.string.summary_virtual_display_dpi)));
+        }
+        HostStreamRow display = fragment.setting("host_display");
         if (display != null) {
             String name = DisplayArrangementChoice.names(activity, true)[
                     DisplayArrangementChoice.choice(displayChoice, switchValue(config, "virtual"), true)].toString();
-            display.setSummary((ownDisplay(activity) ? name : sameAs(activity, name)) + "\n" +
-                    activity.getString(R.string.settings_profile_display_immediate));
-            applyGate(activity, display, HostCapabilities.Feature.HOST_DISPLAY_MODES);
+            display.setValue(ownDisplay(activity), StreamLayers.Source.MAIN, name,
+                    gatedNote(activity, display, HostCapabilities.Feature.HOST_DISPLAY_MODES,
+                            activity.getString(R.string.settings_profile_display_immediate)));
         }
     }
 
@@ -240,12 +317,13 @@ final class HostStreamProfileSummary {
         return HostFeatureGate.of(activity.caps, feature);
     }
 
-    static void applyGate(HostStreamSettings activity, Preference row, HostCapabilities.Feature feature) {
+    private static CharSequence gatedNote(HostStreamSettings activity, Preference row,
+                                          HostCapabilities.Feature feature, CharSequence note) {
         HostFeatureGate gate = gate(activity, feature);
         if (!gate.isEnabled()) {
             row.setEnabled(false);
         }
-        row.setSummary(gate.withNote(activity, row.getSummary()));
+        return gate.withNote(activity, note);
     }
 
     static String onOff(HostStreamSettings activity, boolean value) {
@@ -259,18 +337,21 @@ final class HostStreamProfileSummary {
         return onOff(activity, value);
     }
 
-    static String summary(HostStreamSettings activity, HostStreamProfile.Field field, boolean own, String value) {
-        if (own) return value;
+    /** The inherit choice in a picker: "Using main settings · value" when main settings supply the value. */
+    static String inheritOption(HostStreamSettings activity, HostStreamProfile.Field field, String value) {
         StreamLayers.Source source = activity.below.source(field);
-        if (activity.mode == HostStreamSettings.Mode.PC && source == StreamLayers.Source.MAIN) {
-            return activity.getString(R.string.host_profile_follows, value);
+        if (source == StreamLayers.Source.MAIN) {
+            return activity.getString(R.string.settings_joined,
+                    activity.getString(R.string.settings_using_main), value);
         }
-        return activity.getString(R.string.layers_value_from, value, StreamLayersText.source(activity, activity.below, source));
+        return activity.getString(R.string.layers_value_from, value,
+                StreamLayersText.source(activity, activity.below, source));
     }
 
-    static String sameAs(HostStreamSettings activity, String value) {
-        return activity.getString(activity.mode == HostStreamSettings.Mode.PC ? R.string.host_profile_same_as_all_value :
-                R.string.layers_not_set_value, value);
+    /** The inherit choice for rows outside the per-stream field layers (the PC display arrangement). */
+    static String inheritMain(HostStreamSettings activity, String value) {
+        return activity.getString(R.string.settings_joined,
+                activity.getString(R.string.settings_using_main), value);
     }
 
     static HostStreamProfile.Field switchField(String key) {
@@ -280,6 +361,7 @@ final class HostStreamProfileSummary {
             case "yuv444": return HostStreamProfile.Field.YUV444;
             case "host_audio": return HostStreamProfile.Field.PLAY_HOST_AUDIO;
             case "mute_audio": return HostStreamProfile.Field.MUTE_AUDIO;
+            case "usb_auto_forwarding": return HostStreamProfile.Field.USB_AUTO_FORWARDING;
             case "vulkan_render": return HostStreamProfile.Field.VULKAN_RENDER;
             default: return HostStreamProfile.Field.FULL_RANGE;
         }
@@ -291,31 +373,72 @@ final class HostStreamProfileSummary {
     }
 
     static String resolutionText(HostStreamSettings activity, PreferenceConfiguration config) {
-        return config.resolutionFollowsScreen ? activity.getString(R.string.host_profile_native) :
-                config.width + " × " + config.height;
+        String dimensions = config.width + " × " + config.height;
+        return config.resolutionFollowsScreen ? activity.getString(R.string.resolution_screen, dimensions) : dimensions;
+    }
+
+    static int refreshRate(PreferenceConfiguration config) {
+        return config.launchRefreshRateX100 == 0 ? config.fps * 100 : config.launchRefreshRateX100;
     }
 
     static String refreshText(HostStreamSettings activity, PreferenceConfiguration config) {
-        return HostStreamProfile.formatRefreshRate(config.launchRefreshRateX100 == 0 ?
-                config.fps * 100 : config.launchRefreshRateX100) + " " + activity.getString(R.string.fps_suffix_fps);
+        return refreshText(activity, refreshRate(config));
+    }
+
+    static String refreshText(HostStreamSettings activity, int rate) {
+        return HostStreamProfile.formatRefreshRate(rate) + " " + activity.getString(R.string.fps_suffix_fps);
     }
 
     static String displayScaleText(HostStreamSettings activity, int percent) {
         return percent == 0 ? activity.getString(R.string.virtual_display_dpi_pc_own) : percent + "%";
     }
 
-    static String upscalingText(HostStreamSettings activity, PreferenceConfiguration config) {
-        String upscaling = activity.getResources().getStringArray(R.array.upscaling_names)[config.upscalingMode.ordinal()];
+    /** Render through Vulkan needs Android 10; the main settings leave the row out before it too. */
+    private static boolean vulkanOffered() {
+        return android.os.Build.VERSION.SDK_INT >= com.limelight.binding.video.VideoRendererChoice.MIN_SDK;
+    }
+
+    /**
+     * Whether the stream is drawn through Vulkan, which has no upscaler: by the choice in effect or for frame generation, not
+     * before Android 10 (VideoRendererChoice), and never with PyroWave, which has its own renderer.
+     */
+    private static boolean rendersThroughVulkan(PreferenceConfiguration config) {
+        return vulkanOffered() && (config.vulkanRender || config.generatesFrames(false))
+                && config.videoFormat != PreferenceConfiguration.FormatOption.FORCE_PYROWAVE;
+    }
+
+    /** Whether a video row can do something with the values in effect here. */
+    static boolean applies(HostStreamSettings activity, PreferenceConfiguration config, String key) {
+        boolean vulkan = rendersThroughVulkan(config);
+        switch (key) {
+            case "upscaling":
+                return !vulkan;
+            case "sharpness":
+                return !vulkan && (config.upscalingMode == UpscalingPolicy.Mode.FSR1
+                        || config.upscalingMode == UpscalingPolicy.Mode.SGSR1);
+            case "vulkan_render":
+                return vulkanOffered();
+            case "hdr_format":
+                return config.enableHdr;
+            case "pacing":
+                return !(config.vrr && DisplayFrameRatePolicy.vrrOffered(activity));
+            default:
+                return true;
+        }
+    }
+
+    private static String upscalingNote(HostStreamSettings activity, PreferenceConfiguration config) {
         if (config.upscalingMode != UpscalingPolicy.Mode.OFF) {
-            if (config.vulkanRender && config.videoFormat != PreferenceConfiguration.FormatOption.FORCE_PYROWAVE) {
-                upscaling += "\n" + activity.getString(R.string.vulkan_overrides_upscaling);
+            if (rendersThroughVulkan(config)) {
+                return config.vulkanRender ? activity.getString(R.string.vulkan_overrides_upscaling)
+                        : SettingRules.unusedWith(activity, R.string.title_frame_generation);
             } else if (config.enableHdr) {
-                upscaling += "\n" + activity.getString(R.string.upscaling_hdr);
+                return activity.getString(R.string.upscaling_hdr);
             } else if (config.videoFormat == PreferenceConfiguration.FormatOption.FORCE_PYROWAVE) {
-                upscaling += "\n" + activity.getString(R.string.upscaling_pyrowave);
+                return activity.getString(R.string.upscaling_pyrowave);
             }
         }
-        return upscaling;
+        return null;
     }
 
     static boolean switchValue(PreferenceConfiguration config, String key) {
@@ -325,6 +448,7 @@ final class HostStreamProfileSummary {
             case "yuv444": return config.enableYuv444;
             case "host_audio": return config.playHostAudio;
             case "mute_audio": return config.muteAudio;
+            case "usb_auto_forwarding": return config.usbAutoForwarding;
             case "vulkan_render": return config.vulkanRender;
             default: return config.fullRange;
         }
@@ -338,6 +462,7 @@ final class HostStreamProfileSummary {
             case "yuv444": return own.yuv444;
             case "host_audio": return own.playHostAudio;
             case "mute_audio": return own.muteAudio;
+            case "usb_auto_forwarding": return own.usbAutoForwarding;
             case "vulkan_render": return own.vulkanRender;
             default: return own.fullRange;
         }
@@ -351,6 +476,7 @@ final class HostStreamProfileSummary {
             case "yuv444": own.yuv444 = value; break;
             case "host_audio": own.playHostAudio = value; break;
             case "mute_audio": own.muteAudio = value; break;
+            case "usb_auto_forwarding": own.usbAutoForwarding = value; break;
             case "vulkan_render": own.vulkanRender = value; break;
             default: own.fullRange = value; break;
         }

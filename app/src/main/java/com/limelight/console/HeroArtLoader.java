@@ -1,22 +1,21 @@
 package com.limelight.console;
 
-import android.app.Activity;
-import android.app.Application;
-import android.content.ComponentCallbacks2;
 import android.content.Context;
-import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.os.Bundle;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.LruCache;
 
 import com.limelight.LimeLog;
 import com.limelight.binding.PlatformBinding;
-import com.limelight.grid.assets.MemoryAssetLoader;
+import com.limelight.grid.assets.ArtCache;
+import com.limelight.grid.assets.ArtMemory;
+import com.limelight.grid.assets.ArtworkVersions;
+import com.limelight.grid.assets.DiskAssetLoader;
 import com.limelight.nativeapi.ConsoleSnapshot;
 import com.limelight.nvstream.http.ComputerDetails;
+import com.limelight.nvstream.http.LimelightCryptoProvider;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.utils.ServerHelper;
@@ -37,7 +36,6 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -48,17 +46,10 @@ import java.util.function.Consumer;
  */
 final class HeroArtLoader {
     static final int MAX_HERO_SIDE_PX = 1280;
-    private static final int CACHE_MAX_BYTES = 24 * 1024 * 1024;
 
-    private static final LruCache<String, Bitmap> MEMORY = new LruCache<String, Bitmap>(CACHE_MAX_BYTES) {
-        @Override
-        protected int sizeOf(String key, Bitmap value) {
-            return Math.max(1, value.getAllocationByteCount());
-        }
-    };
+    private static final ArtCache MEMORY = new ArtCache(ArtMemory.Kind.WIDE);
 
     private static final ThreadPoolExecutor WORKER = createWorker();
-    private static final AtomicBoolean TRIM_REGISTERED = new AtomicBoolean(false);
 
     private static ThreadPoolExecutor createWorker() {
         ThreadPoolExecutor pool = new ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS,
@@ -80,6 +71,7 @@ final class HeroArtLoader {
 
     private final Context context;
     private final String uniqueId;
+    private LimelightCryptoProvider crypto;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Map<String, List<Consumer<Bitmap>>> inFlight = new HashMap<>();
     private final Set<String> missingHostHeroes = ConcurrentHashMap.newKeySet();
@@ -92,75 +84,7 @@ final class HeroArtLoader {
         this.context = app != null ? app : context;
         this.uniqueId = uniqueId;
         this.fetcher = this::defaultFetchHostHeroBytes;
-        ensureTrimRegistered(this.context);
-    }
-
-    /** Hooks Application memory trim and stream-start lifecycle events without coupling Game/Application directly. */
-    static void ensureTrimRegistered(Context context) {
-        if (!(context instanceof Application) || !TRIM_REGISTERED.compareAndSet(false, true)) {
-            return;
-        }
-        Application app = (Application) context;
-        app.registerComponentCallbacks(new ComponentCallbacks2() {
-            @Override
-            public void onTrimMemory(int level) {
-                handleTrimMemory(level);
-            }
-
-            @Override
-            public void onConfigurationChanged(Configuration newConfig) {
-            }
-
-            @Override
-            public void onLowMemory() {
-                handleLowMemory();
-            }
-        });
-        app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
-            @Override
-            public void onActivityCreated(Activity activity, Bundle savedInstanceState) {
-                Package pkg = activity.getClass().getPackage();
-                if (pkg != null
-                        && "com.limelight".equals(pkg.getName())
-                        && "Game".equals(activity.getClass().getSimpleName())) {
-                    trimForStreaming();
-                }
-            }
-
-            @Override public void onActivityStarted(Activity activity) { }
-            @Override public void onActivityResumed(Activity activity) { }
-            @Override public void onActivityPaused(Activity activity) { }
-            @Override public void onActivityStopped(Activity activity) { }
-            @Override public void onActivitySaveInstanceState(Activity activity, Bundle outState) { }
-            @Override public void onActivityDestroyed(Activity activity) { }
-        });
-    }
-
-    static void handleTrimMemory(int level) {
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
-                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
-                || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
-            MEMORY.evictAll();
-            CoverLoaders.clearMemoryCache();
-            MemoryAssetLoader.trimMemory(level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
-                    || level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL);
-        } else if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
-            MEMORY.trimToSize(Math.max(1, CACHE_MAX_BYTES / 2));
-            CoverLoaders.trimMemoryCache(8 * 1024 * 1024);
-            MemoryAssetLoader.trimMemory(false);
-        }
-    }
-
-    static void handleLowMemory() {
-        MEMORY.evictAll();
-        CoverLoaders.clearMemoryCache();
-        MemoryAssetLoader.trimMemory(true);
-    }
-
-    static void trimForStreaming() {
-        MEMORY.evictAll();
-        CoverLoaders.clearMemoryCache();
-        MemoryAssetLoader.trimMemory(false);
+        ArtMemory.watch(this.context);
     }
 
     static int memoryCacheSizeForTest() {
@@ -180,7 +104,7 @@ final class HeroArtLoader {
 
     /** Clears the shared decoded hero bitmap cache (for tests). */
     static void clearMemoryCache() {
-        MEMORY.evictAll();
+        MEMORY.clear();
     }
 
     /** Cache key combining host identity, app asset key, and hero path version. */
@@ -194,8 +118,14 @@ final class HeroArtLoader {
     /** Returns an already-decoded hero bitmap from memory without doing I/O, or null. */
     Bitmap peek(ComputerDetails host, NvApp app, ConsoleSnapshot.Source source) {
         if (app == null) return null;
-        Bitmap cached = MEMORY.get(keyOf(host, app, source));
-        return cached != null && !cached.isRecycled() ? cached : null;
+        return MEMORY.find(keyOf(host, app, source));
+    }
+
+    /** Whether {@link #load} has anywhere to look for this game's wide art. Then it may still come, or turn out to be missing. */
+    boolean mayHave(ComputerDetails host, NvApp app, ConsoleSnapshot.Source source) {
+        if (released || app == null) return false;
+        return host != null && source != null && source.heroPath != null && !source.heroPath.isEmpty()
+                && !missingHostHeroes.contains(keyOf(host, app, source)) || GameInfo.coverWanted(context, app);
     }
 
     /** Cancels pending UI deliveries and clears queued callback references when the hosting screen goes away. */
@@ -214,14 +144,14 @@ final class HeroArtLoader {
     void load(ComputerDetails host, NvApp app, ConsoleSnapshot.Source source, Consumer<Bitmap> onReady) {
         if (released || app == null || onReady == null) return;
         String key = keyOf(host, app, source);
-        Bitmap mem = MEMORY.get(key);
-        if (mem != null && !mem.isRecycled()) {
+        Bitmap mem = MEMORY.find(key);
+        if (mem != null) {
             onReady.accept(mem);
             return;
         }
         boolean tryHost = host != null && source != null && source.heroPath != null && !source.heroPath.isEmpty()
                 && !missingHostHeroes.contains(key);
-        boolean checkInfoHero = GameInfo.coverWanted(context);
+        boolean checkInfoHero = GameInfo.coverWanted(context, app);
         if (!tryHost && !checkInfoHero) return;
 
         synchronized (inFlight) {
@@ -248,6 +178,7 @@ final class HeroArtLoader {
                     File disk = diskFile(host, app, source);
                     if (disk.isFile() && disk.length() > 0) {
                         loaded = decodeBounded(disk);
+                        if (loaded != null) ArtworkVersions.used(disk);
                     }
                     if (loaded == null && !released) {
                         try {
@@ -299,7 +230,8 @@ final class HeroArtLoader {
     private File diskFile(ComputerDetails host, NvApp app, ConsoleSnapshot.Source source) {
         String hostDir = sanitize(host.uuid != null ? host.uuid : "host");
         String hash = sanitize(app.getAssetCacheKey() + "_" + Integer.toHexString(source.heroPath.hashCode()));
-        return new File(new File(new File(context.getCacheDir(), "heroart"), hostDir), hash + ".img");
+        return new File(new File(new File(context.getCacheDir(), DiskAssetLoader.WIDE_ART_DIRECTORY), hostDir),
+                hash + ".img");
     }
 
     private Bitmap fetchHostHero(ComputerDetails host, NvApp app, File target) throws IOException {
@@ -308,16 +240,23 @@ final class HeroArtLoader {
             byte[] bytes = fetcher.fetch(host, app);
             if (bytes == null || bytes.length == 0) return null;
             writeAtomic(bytes, target);
+            ArtworkVersions.deleteUnused(target.getParentFile());
             return decodeBounded(bytes);
         } catch (UnsatisfiedLinkError ignored) {
             return null;
         }
     }
 
+    /** One for all pictures: each provider reads the client identity from storage again. */
+    private synchronized LimelightCryptoProvider crypto() {
+        if (crypto == null) crypto = PlatformBinding.getCryptoProvider(context);
+        return crypto;
+    }
+
     private byte[] defaultFetchHostHeroBytes(ComputerDetails host, NvApp app) throws IOException {
         try (NvHTTP http = new NvHTTP(ServerHelper.getCurrentAddressFromComputer(host),
                 host.httpsPort, uniqueId, host.serverCert,
-                PlatformBinding.getCryptoProvider(context));
+                crypto());
              InputStream in = http.getHeroArt(app)) {
             return readBytes(in);
         }
@@ -330,6 +269,11 @@ final class HeroArtLoader {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight);
+        if (toGpu(opts)) {
+            Bitmap art = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+            if (art != null) return art;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        }
         return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
     }
 
@@ -340,7 +284,22 @@ final class HeroArtLoader {
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
         BitmapFactory.Options opts = new BitmapFactory.Options();
         opts.inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight);
+        if (toGpu(opts)) {
+            Bitmap art = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            if (art != null) return art;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+    }
+
+    /**
+     * Straight to the GPU where Android can: one copy instead of two, and the upload is over before the picture is first drawn.
+     * A device may refuse it for a picture, which is then decoded as before.
+     */
+    private static boolean toGpu(BitmapFactory.Options options) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false;
+        options.inPreferredConfig = Bitmap.Config.HARDWARE;
+        return true;
     }
 
     /** Power-of-two downsample factor bounding the larger of width and height to {@link #MAX_HERO_SIDE_PX}. */

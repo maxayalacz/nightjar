@@ -53,11 +53,23 @@ public final class NightjarSessionJni {
 
     public static native String terminationTextKey(int code);
 
+    /** {@link #classifyStartupFailure}'s answers, {@code connect_text::StartupFailureKind} in order. */
+    public static final int STARTUP_DECODER_FAILURE = 0;
+    public static final int STARTUP_CONNECTION_MESSAGE = 1;
+    public static final int STARTUP_CONNECTION_FAILED = 2;
+    public static final int STARTUP_HOST_ERROR = 3;
+    public static final int STARTUP_STREAM_BLOCKED = 4;
+    public static final int STARTUP_VIDEO_START = 5;
+    public static final int STARTUP_AUDIO_START = 6;
+    public static final int STARTUP_NOT_STARTED = 7;
+
     public static native int classifyStartupFailure(
             boolean hasDecoderFailure,
             String stageName,
             boolean hasConnectionErrorMessage,
             int errorCode);
+
+    public static final int LAUNCH_APP_MISSING = 5;
 
     public static native int classifyLaunchFailure(
             boolean isLocal, int code, String trimmedReason);
@@ -156,6 +168,7 @@ public final class NightjarSessionJni {
             int negotiatedFormats,
             boolean paired,
             boolean hasBandwidthProbe,
+            int wiredMbps,
             LinkProbe hostCallback);
 
     public static native int pyroWaveStartKbps(
@@ -177,6 +190,10 @@ public final class NightjarSessionJni {
             int configuredKbps,
             boolean automaticBitrate);
 
+    /** A launch begins: the engine logs one line with its steps once the first frame is decoded. */
+    public static native void beginLaunchTiming();
+
+    /** The packet size, whether jumbo packets failed their test, and whether an earlier start's test was relied on. */
     public static native int[] resolvePacketSizePreflight(
             int locationOrdinal,
             boolean isPrivateAddr,
@@ -187,6 +204,10 @@ public final class NightjarSessionJni {
             boolean jumboFrames,
             boolean autoReconnect,
             int negotiatedPacketSize,
+            String memoryDir,
+            String hostUuid,
+            String hostAddress,
+            int wiredLinkMbps,
             LinkProbe hostCallback);
 
     // --- Launch / Resume / Quit / ConfirmReplace ---

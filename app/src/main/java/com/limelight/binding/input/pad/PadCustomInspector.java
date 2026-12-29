@@ -7,7 +7,6 @@ import android.graphics.Color;
 import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.RectF;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.text.TextPaint;
@@ -44,6 +43,11 @@ final class PadCustomInspector {
     private final float density;
     private boolean binding;
 
+    private TextView gyroMode, gyroValue;
+    private LinearLayout gyroOptions;
+    private SeekBar gyroSensitivity;
+    private final TextView[] gyroCurveChips = new TextView[PadGyroCurve.values().length];
+
     // Zone inspector widgets
     private final TextView[] kindChips = new TextView[4];
     private final TextView[] presetChips = new TextView[4];
@@ -66,6 +70,10 @@ final class PadCustomInspector {
 
     // Custom button inspector widgets
     private TextView keySummaryButton;
+    private TextView groupButton;
+    private TextView sliderButton, picture, shapeHeading;
+    private LinearLayout shapeRow;
+    private SwitchCompat verticalSwitch, springSwitch;
     private TextView secondarySummaryButton;
     private TextView iconSummaryButton;
     private TextView hapticSummaryButton;
@@ -122,6 +130,7 @@ final class PadCustomInspector {
                 if (z == null || z.kind == k) return;
                 editor.recordCheckpoint();
                 z.kind = k;
+                if (k.isMove()) z.gyro = null;
                 if (k == PadTouchZone.Kind.MOVE_WASD && z.tapAction != PadTouchZone.TapAction.NONE) {
                     z.tapAction = PadTouchZone.TapAction.NONE;
                 }
@@ -239,6 +248,39 @@ final class PadCustomInspector {
         tapBlock.addView(tRow);
         tapRow = tapBlock;
         lookCol.addView(tapBlock, marginLp(0, 0, 0, gap));
+        gyroMode = makeChip("");
+        gyroMode.setMaxLines(3);
+        gyroMode.setOnClickListener(v -> PadGyroPicker.show(context, editor));
+        lookCol.addView(gyroMode);
+        gyroOptions = new LinearLayout(context);
+        gyroOptions.setOrientation(LinearLayout.VERTICAL);
+        gyroValue = new TextView(context);
+        gyroSensitivity = makeSeekRow(gyroOptions, context.getString(R.string.touch_gyro_sensitivity),
+                gyroValue, PadTouchZone.MAX_SENSITIVITY - PadTouchZone.MIN_SENSITIVITY, progress -> {
+                    PadTouchZone z = editor.selectedZone();
+                    if (z == null || z.gyro == null) return;
+                    z.gyro = z.gyro.tune(progress + PadTouchZone.MIN_SENSITIVITY, z.gyro.curve);
+                });
+        String gyroCurveTitle = context.getString(R.string.touch_gyro_accel);
+        gyroOptions.addView(makeSectionLabel(gyroCurveTitle), marginLp(0, gap, 0, dp(4)));
+        LinearLayout gyroCurveRow = makeRow(gap);
+        for (PadGyroCurve curve : PadGyroCurve.values()) {
+            int i = curve.ordinal();
+            TextView chip = makeChip(context.getString(curveLabels[i]));
+            // The zone's own acceleration has the same four names just above.
+            chip.setContentDescription(gyroCurveTitle + ", " + chip.getText());
+            chip.setOnClickListener(v -> {
+                PadTouchZone z = editor.selectedZone();
+                if (z == null || z.gyro == null || z.gyro.curve == curve) return;
+                editor.recordCheckpoint();
+                z.gyro = z.gyro.tune(z.gyro.sensitivity, curve);
+                editor.notifyEdited();
+            });
+            gyroCurveChips[i] = chip;
+            gyroCurveRow.addView(chip, weightLp(i < gyroCurveChips.length - 1 ? gap : 0));
+        }
+        gyroOptions.addView(gyroCurveRow, marginLp(0, 0, 0, gap));
+        lookCol.addView(gyroOptions);
         lookGroup = lookCol;
         zoneSection.addView(lookCol);
 
@@ -290,16 +332,35 @@ final class PadCustomInspector {
             PadCustomButton current = editor.selectedButton();
             if (current == null) return;
             androidx.appcompat.app.AlertDialog dialog = PadKeyPickerSheet.create(
-                    context, editor.store(), current, updated -> {
-                        PadCustomButton target = editor.selectedButton();
-                        if (target == null) return;
-                        editor.recordCheckpoint();
-                        target.copyFrom(updated);
-                        editor.notifyEdited();
-                    });
+                    context, editor.store(), current, updated -> editor.applyKeyEdit(current, updated));
             if (dialog != null) editor.showSubDialog(dialog);
         });
         kbmSection.addView(keySummaryButton, marginLp(0, gap, 0, gap));
+
+        groupButton = makeChip(context.getString(R.string.pad_group));
+        groupButton.setOnClickListener(v -> chooseGroup());
+        kbmSection.addView(groupButton, marginLp(0, 0, 0, gap));
+
+        sliderButton = makeChip(context.getString(R.string.pad_slider));
+        sliderButton.setOnClickListener(v -> chooseSlider());
+        kbmSection.addView(sliderButton, marginLp(0, 0, 0, gap));
+        verticalSwitch = makeSwitch(context.getString(R.string.pad_slider_vertical), vertical -> {
+            PadCustomButton b = editor.selectedButton();
+            if (binding || b == null || b.vertical == vertical) return;
+            editor.recordCheckpoint();
+            b.vertical = vertical;
+            b.setSize(b.heightScale, b.widthScale);
+            editor.notifyEdited();
+        });
+        springSwitch = makeSwitch(context.getString(R.string.pad_slider_spring), spring -> {
+            PadCustomButton b = editor.selectedButton();
+            if (binding || b == null || b.spring == spring) return;
+            editor.recordCheckpoint();
+            b.spring = spring;
+            editor.notifyEdited();
+        });
+        kbmSection.addView(verticalSwitch);
+        kbmSection.addView(springSwitch);
 
         secondarySummaryButton = makeChip(context.getString(R.string.pad_kbm_secondary_action));
         secondarySummaryButton.setOnClickListener(v -> {
@@ -327,6 +388,7 @@ final class PadCustomInspector {
                 if (target == null) return;
                 editor.recordCheckpoint();
                 target.setIcon(picked);
+                target.setPicture(null);
                 editor.notifyEdited();
             }));
         });
@@ -346,12 +408,17 @@ final class PadCustomInspector {
         styleRow.addView(hapticSummaryButton, weightLp(0));
         kbmSection.addView(styleRow, marginLp(0, 0, 0, gap));
 
+        picture = makeChip(context.getString(R.string.pad_picture_choose));
+        picture.setOnClickListener(v -> editor.choosePicture());
+        kbmSection.addView(picture, marginLp(0, 0, 0, gap));
+
         PadCustomButton.Shape[] shapes = PadCustomButton.Shape.values();
         int[] shapeLabels = {
                 R.string.pad_kbm_shape_round, R.string.pad_kbm_shape_pill, R.string.pad_kbm_shape_rect
         };
-        kbmSection.addView(makeSectionLabel(context.getString(R.string.pad_kbm_section_shape)), marginLp(0, 0, 0, dp(4)));
-        LinearLayout shapeRow = makeRow(gap);
+        shapeHeading = makeSectionLabel(context.getString(R.string.pad_kbm_section_shape));
+        kbmSection.addView(shapeHeading, marginLp(0, 0, 0, dp(4)));
+        shapeRow = makeRow(gap);
         for (int i = 0; i < shapes.length; i++) {
             final PadCustomButton.Shape s = shapes[i];
             shapeChips[i] = makeChip(context.getString(shapeLabels[i]));
@@ -420,6 +487,15 @@ final class PadCustomInspector {
             deadzoneBar.setProgress(dz);
             deadzoneValue.setText(dz + "%");
         } else {
+            gyroMode.setText(PadGyroPicker.label(context, zone.gyro));
+            gyroOptions.setVisibility(zone.gyro == null ? View.GONE : View.VISIBLE);
+            if (zone.gyro != null) {
+                gyroSensitivity.setProgress(zone.gyro.sensitivity - PadTouchZone.MIN_SENSITIVITY);
+                gyroValue.setText(java.text.NumberFormat.getPercentInstance().format(zone.gyro.sensitivity / 100d));
+                for (PadGyroCurve curve : PadGyroCurve.values()) {
+                    setChipSelected(gyroCurveChips[curve.ordinal()], curve == zone.gyro.curve);
+                }
+            }
             int sensProg = Math.max(0, Math.min(
                     PadTouchZone.MAX_SENSITIVITY - PadTouchZone.MIN_SENSITIVITY,
                     zone.sensitivityPercent - PadTouchZone.MIN_SENSITIVITY));
@@ -451,7 +527,75 @@ final class PadCustomInspector {
         indicatorMatchChip.setVisibility(inherited ? View.GONE : View.VISIBLE);
     }
 
+    private void chooseSlider() {
+        PadCustomButton b = editor.selectedButton();
+        if (b == null) return;
+        PadCustomButton.Axis[] axes = PadCustomButton.Axis.values();
+        String[] names = new String[axes.length];
+        for (int i = 0; i < axes.length; i++) names[i] = PadSlider.name(context, axes[i]);
+        editor.showSubDialog(new com.limelight.ui.NavigationDialogBuilder(context)
+                .setTitle(R.string.pad_slider)
+                .setItems(names, (dialog, which) -> {
+                    editor.recordCheckpoint();
+                    if (b.bindingKind != PadCustomButton.BindingKind.SLIDER) {
+                        b.shape = PadCustomButton.Shape.PILL;
+                        b.setSize(2.4f, 1f);
+                        b.setSlider(axes[which], false, true);
+                        editor.draft().resolveGroups();
+                    } else b.setSlider(axes[which], b.vertical, b.spring);
+                    editor.notifyEdited();
+                }).create());
+    }
+
+    private void chooseGroup() {
+        PadCustomButton button = editor.selectedButton();
+        if (button == null) return;
+        java.util.List<String> labels = new java.util.ArrayList<>();
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        labels.add(context.getString(R.string.pad_group_press));
+        labels.add(context.getString(R.string.pad_group_outside));
+        if (button.bindingKind != PadCustomButton.BindingKind.GROUP) {
+            labels.add(context.getString(R.string.pad_kbm_secondary_none));
+            ids.add("");
+            for (PadCustomButton other : editor.draft().customButtons()) {
+                if (other.bindingKind != PadCustomButton.BindingKind.GROUP) continue;
+                labels.add(other.groupName());
+                ids.add(other.id);
+            }
+        }
+        editor.showSubDialog(new com.limelight.ui.NavigationDialogBuilder(context)
+                .setTitle(R.string.pad_group)
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                    editor.recordCheckpoint();
+                    if (which < 2) button.setGroup(which == 0);
+                    else button.groupId = ids.get(which - 2);
+                    editor.notifyEdited();
+                }).create());
+    }
+
     private void bindButton(PadCustomButton button) {
+        boolean opener = button.bindingKind == PadCustomButton.BindingKind.GROUP;
+        boolean slider = button.bindingKind == PadCustomButton.BindingKind.SLIDER;
+        sliderButton.setText(slider ? context.getString(R.string.pad_slider) + ": " + PadSlider.name(context, button.axis)
+                : context.getString(R.string.pad_slider));
+        verticalSwitch.setVisibility(slider ? View.VISIBLE : View.GONE);
+        verticalSwitch.setChecked(button.vertical);
+        springSwitch.setVisibility(slider ? View.VISIBLE : View.GONE);
+        springSwitch.setChecked(button.spring);
+        picture.setVisibility(slider ? View.GONE : View.VISIBLE);
+        iconSummaryButton.setVisibility(slider ? View.GONE : View.VISIBLE);
+        shapeHeading.setVisibility(slider ? View.GONE : View.VISIBLE);
+        shapeRow.setVisibility(slider ? View.GONE : View.VISIBLE);
+        PadCustomButton parent = editor.draft().customButton(button.groupId);
+        String group = opener ? context.getString(button.closeAfterPress
+                ? R.string.pad_group_press : R.string.pad_group_outside)
+                : parent != null ? parent.groupName() : context.getString(R.string.pad_kbm_secondary_none);
+        groupButton.setText(context.getString(R.string.pad_group) + ": " + group);
+        groupButton.setSingleLine(false);
+        groupButton.setMaxLines(5);
+        secondarySummaryButton.setVisibility(opener || slider ? View.GONE : View.VISIBLE);
+        dragAimSwitch.setVisibility(opener || slider ? View.GONE : View.VISIBLE);
+        toggleSwitch.setVisibility(opener || slider ? View.GONE : View.VISIBLE);
         String title = context.getString(R.string.pad_kbm_change_key) + ": " + button.effectiveLabel();
         keySummaryButton.setText(title);
         String secText;
@@ -466,7 +610,8 @@ final class PadCustomInspector {
         }
         secondarySummaryButton.setText(context.getString(R.string.pad_kbm_secondary_action) + ": " + secText);
         iconSummaryButton.setText(context.getString(R.string.pad_icon_title) + ": "
-                + PadStylePickers.iconLabel(context, button.icon));
+                + (button.picture.isEmpty() ? PadStylePickers.iconLabel(context, button.icon)
+                : context.getString(R.string.pad_picture)));
         hapticSummaryButton.setText(context.getString(R.string.pad_haptic_title) + ": "
                 + PadStylePickers.hapticSummary(context, button.haptic));
         PadCustomButton.Shape[] shapes = PadCustomButton.Shape.values();
@@ -519,7 +664,7 @@ final class PadCustomInspector {
         tile.setHorizontallyScrolling(false);
         tile.setEllipsize(TextUtils.TruncateAt.END);
         tile.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        tile.setTypeface(Typeface.DEFAULT_BOLD);
+        tile.setTypeface(AppTheme.boldFace(context));
         tile.setMinHeight(Math.round(48 * d));
         tile.setMinWidth(Math.round(96 * d));
         tile.setPadding(padH, padV, padH, padV);
@@ -556,7 +701,7 @@ final class PadCustomInspector {
             badgeRim.setStyle(Paint.Style.STROKE);
             text.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 12f,
                     context.getResources().getDisplayMetrics()));
-            text.setTypeface(Typeface.DEFAULT_BOLD);
+            text.setTypeface(AppTheme.boldFace(context));
         }
 
         void draw(Context context, Canvas canvas, PadLayout draft, float w, float h, String selectedZoneId) {
@@ -605,12 +750,6 @@ final class PadCustomInspector {
         }
     }
 
-    static void drawTouchZones(Context context, Canvas canvas, PadLayout draft, float w, float h,
-                               float density, String selectedZoneId) {
-        if (draft == null || w <= 0f || h <= 0f || draft.touchZones().isEmpty()) return;
-        new TouchZoneDrawer(context, density).draw(context, canvas, draft, w, h, selectedZoneId);
-    }
-
     static void drawCustomButtons(PadSkin70 skin, Canvas canvas, PadLayout draft,
                                   float w, float h, float density, float baseOpacity) {
         drawCustomButtons(skin, canvas, draft, w, h, density, baseOpacity, new float[4]);
@@ -639,10 +778,17 @@ final class PadCustomInspector {
     }
 
     static PadCustomButton hitButton(PadLayout draft, float x, float y, float w, float h, float density, float[] box) {
+        return hitButton(draft, x, y, w, h, density, box, null);
+    }
+
+    /** Null shows every button while editing, empty selects only the top level during a test. */
+    static PadCustomButton hitButton(PadLayout draft, float x, float y, float w, float h, float density,
+                                     float[] box, String group) {
         if (draft == null) return null;
         java.util.List<PadCustomButton> buttons = draft.customButtons();
         for (int i = buttons.size() - 1; i >= 0; i--) {
             PadCustomButton b = buttons.get(i);
+            if (group != null && !group.equals(b.groupId)) continue;
             b.bounds(w, h, density, box);
             if (x >= box[0] && x <= box[0] + box[2] && y >= box[1] && y <= box[1] + box[3]) {
                 return b;
@@ -717,6 +863,7 @@ final class PadCustomInspector {
         parent.addView(header, marginLp(0, dp(4), 0, 0));
 
         SeekBar bar = new SeekBar(context);
+        describe(bar, title, valueView);
         bar.setMax(max);
         bar.setMinimumHeight(dp(48));
         final Object[] activeRun = { new Object() };
@@ -748,12 +895,24 @@ final class PadCustomInspector {
         return bar;
     }
 
+    /** Its title and value stand beside a slider: TalkBack reads them with it instead of a share of its range. */
+    static void describe(SeekBar bar, CharSequence title, TextView value) {
+        bar.setContentDescription(title);
+        value.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(android.text.Editable text) {
+                ViewCompat.setStateDescription(bar, text.toString());
+            }
+        });
+    }
+
     private TextView makeSectionLabel(String title) {
         TextView label = new TextView(context);
         label.setText(title);
         label.setTextColor(ContextCompat.getColor(context, R.color.nj_surface_control_center_label_secondary));
         label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setTypeface(AppTheme.boldFace(context));
         ViewCompat.setAccessibilityHeading(label, true);
         return label;
     }
@@ -762,7 +921,7 @@ final class PadCustomInspector {
         TextView chip = new TextView(context);
         chip.setText(text);
         chip.setGravity(Gravity.CENTER);
-        chip.setMaxLines(1);
+        chip.setMaxLines(2);
         chip.setHorizontallyScrolling(false);
         chip.setEllipsize(TextUtils.TruncateAt.END);
         chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
@@ -783,7 +942,7 @@ final class PadCustomInspector {
         int textCol = ContextCompat.getColor(context,
                 hc ? R.color.nj_surface_control_center_label : R.color.nj_color_danger_text);
         chip.setTextColor(ColorStateList.valueOf(textCol));
-        chip.setTypeface(Typeface.DEFAULT_BOLD);
+        chip.setTypeface(AppTheme.boldFace(context));
         chip.setBackground(destructiveChipBackground(context, density));
         return chip;
     }

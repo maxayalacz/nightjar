@@ -5,12 +5,12 @@
 # replaces it and keeps those settings, then uninstalls it. The release workflow runs it as root
 # in a fresh, privileged Fedora container (bubblewrap needs the namespaces):
 #
-#   check-bundle.sh <nightjar-desktop-<version>-<arch>.flatpak> <version> <check-start.sh>
+#   check-bundle.sh <nightjar-desktop-<version>-<arch>.flatpak> <version> <check-start.sh> [networks.sha256]
 #
 # The runtime comes from Flathub, which the bundle names. Installs flatpak, Xvfb, xwininfo and xprop
 # with dnf when missing.
 set -euo pipefail
-[[ $# == 3 ]] || { echo "usage: check-bundle.sh <bundle> <version> <check-start.sh>" >&2; exit 64; }
+[[ $# == 3 || $# == 4 ]] || { echo "usage: check-bundle.sh <bundle> <version> <check-start.sh> [networks.sha256]" >&2; exit 64; }
 bundle=$1 version=$2 check_start=$3
 app_id=io.github.ramazankara.nightjar
 if ! command -v flatpak >/dev/null || ! command -v Xvfb >/dev/null; then
@@ -31,10 +31,19 @@ for try in 1 2 3; do
 	sleep $((try * 20))
 done
 flatpak install --user -y --noninteractive "$bundle" >/dev/null
+if [[ $# == 4 ]]; then
+	# Run the same dependency check against the sandbox's own loader and libraries.
+	check_networks=$(cat "$(dirname "${BASH_SOURCE[0]}")/../check-networks.sh")
+	flatpak run --command=bash "$app_id" -c "$check_networks" bash /app/lib/nightjar < "$4"
+fi
 printed=$(flatpak run "$app_id" --version)
 [[ $printed == "Nightjar $version" ]] || { echo "error: the bundle's nightjar --version printed '$printed'" >&2; exit 1; }
 missing=$(flatpak run --command=sh "$app_id" -c 'ldd /app/lib/nightjar/nightjar | grep "not found"' || true)
 [[ -z $missing ]] || { echo "error: libraries not found in the sandbox: $missing" >&2; exit 1; }
+# What software centers show: the screenshots and this release (a release candidate is not listed).
+listing=$(zcat "$(flatpak info --show-location "$app_id")/files/share/app-info/xmls/$app_id.xml.gz") || { echo "error: the bundle has no app-info for software centers" >&2; exit 1; }
+[[ $listing == *'<image type="source">https://'* ]] || { echo "error: the bundle's app-info has no screenshots" >&2; exit 1; }
+[[ $version == *-* || $listing == *" version=\"$version\""* ]] || { echo "error: the bundle's app-info does not list $version" >&2; exit 1; }
 flatpak info --show-permissions "$app_id" | grep -q '^devices=.*all' || { echo "error: the bundle has no --device=all" >&2; exit 1; }
 # check-start.sh reads the log from NIGHTJAR_CONFIG_DIR; the app runs without it, so its log is
 # there only if its default settings folder is the sandbox's own one in ~/.var/app.

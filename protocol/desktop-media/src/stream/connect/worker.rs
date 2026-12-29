@@ -7,9 +7,15 @@ use super::*;
 pub enum ConnectFailed {
     /// What to tell the user.
     Message(String),
+    /// The PC no longer lists the selected game. Repeating that launch cannot help.
+    AppMissing(String),
     /// The PC asks the user to confirm closing the running app; the plan launches again with
     /// the answer.
-    ConfirmReplace(Box<LaunchPlan>),
+    ConfirmReplace {
+        plan: Box<LaunchPlan>,
+        /// The game that would close, when another device plays it.
+        played: Option<nightjar_core::http::PlayingOn>,
+    },
     /// A recovery found that the stream moved to `device`; it stops there.
     Moved { host: u64, app: i32, device: String },
     /// The PC refused full chroma after the launch: the plan that asked for it, whose app now runs
@@ -80,7 +86,8 @@ pub fn end_before(connecting: Option<Connecting>, wait: Duration, teardown: impl
 /// the launch: the previous session was still stopping at the deadline, and a new session
 /// must never overlap it on the renderer's device (the Teardown contract). The unfinished
 /// handles go back to `shared.teardowns` for the app either way; an interrupted wait is
-/// `Ok`, leaving the cancelled attempt to the usual error path.
+/// `Ok`, leaving the cancelled attempt to the usual error path. A session that refuses a second
+/// launch hangs (nightjar#414): waiting helps no more, and the refusal says to restart Nightjar.
 pub(in crate::stream) fn wait_for_previous(
     previous: Vec<crate::stream::Teardown>,
     shared: &Shared,
@@ -101,8 +108,19 @@ pub(in crate::stream) fn wait_for_previous_until(
     deadline: Instant,
 ) -> Result<(), String> {
     let began = Instant::now();
-    let mut refusal: Option<String> = None;
+    let (mut refused, mut may_still_end) = (false, true);
     for mut ended in previous {
+        if ended.is_abandoned() {
+            if !interrupt.is_interrupted() {
+                eprintln!(
+                    "nightjar: a previous session abandoned a wedged video or sound thread; refusing to start while it holds the device"
+                );
+                may_still_end &= ended.refuse_start();
+                refused = true;
+            }
+            lock(&shared.teardowns).push(ended);
+            continue;
+        }
         let mut stopped = ended.join_until(Instant::now());
         while !stopped && !interrupt.is_interrupted() && Instant::now() < deadline {
             stopped = ended.join_until((Instant::now() + Duration::from_millis(20)).min(deadline));
@@ -113,18 +131,21 @@ pub(in crate::stream) fn wait_for_previous_until(
                     "nightjar: the previous session was still stopping after {} ms; refusing to start while it ends",
                     began.elapsed().as_millis()
                 );
-                refusal.get_or_insert_with(|| {
-                    "The previous stream is still ending. Please wait a moment and try again."
-                        .to_owned()
-                });
+                may_still_end &= ended.refuse_start();
+                refused = true;
             }
             lock(&shared.teardowns).push(ended);
         }
     }
-    match refusal {
-        Some(message) => Err(message),
-        None => Ok(()),
+    if !refused {
+        return Ok(());
     }
+    Err(tr(if may_still_end {
+        MSG_PREVIOUS_STILL_ENDING
+    } else {
+        MSG_PREVIOUS_NEVER_ENDS
+    })
+    .to_owned())
 }
 
 impl Connecting {
@@ -133,9 +154,43 @@ impl Connecting {
         &self.plan
     }
 
+    /// The local pipeline was built after the PC accepted the launch. A video stage
+    /// number alone is ambiguous, and device loss has its own recovery path.
+    pub fn failed_video_rejoin(&self, away: bool) -> Option<LaunchPlan> {
+        if self.interrupt.is_interrupted() || self.plan.join {
+            return None;
+        }
+        let notices = lock(&self.shared.notices);
+        if !notices
+            .iter()
+            .any(|notice| matches!(notice, Notice::DecoderFailed(_)))
+            || notices
+                .iter()
+                .any(|notice| matches!(notice, Notice::RenderDeviceLost(_)))
+        {
+            return None;
+        }
+        drop(notices);
+        automatic_rejoin(
+            &self.plan,
+            self.plan.role(),
+            self.settings.auto_reconnect,
+            away,
+            0,
+            false,
+            false,
+        )
+    }
+
     /// Sessions this attempt set aside to stop.
     pub fn take_teardowns(&self) -> Vec<crate::stream::Teardown> {
         std::mem::take(&mut *lock(&self.shared.teardowns))
+    }
+
+    /// Shared device-loss latch for this attempt's decoder/session threads, watched by `Recovery`
+    /// across start and asynchronous teardown.
+    pub fn loss_flag(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        self.shared.render_device_lost.clone()
     }
 
     /// The game this stream plays, for the recent list.
@@ -148,24 +203,21 @@ impl Connecting {
         waker: Waker,
         previous: Vec<crate::stream::Teardown>,
     ) -> Self {
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "tvos"))]
         {
             let with_mic = ios_start_uses_mic(
                 &plan.app,
                 plan.small_stream_input_only,
                 plan.settings.microphone,
-                plan.mic_only,
+                plan.mic_only(),
                 plan.microphone_muted,
             );
-            crate::ios_bridge::configure_audio_session(
-                with_mic,
-                plan.settings.mic_allow_bluetooth,
-            );
+            crate::ios_bridge::configure_audio_session(with_mic, plan.settings.mic_allow_bluetooth);
             if with_mic {
                 crate::ios_bridge::request_mic_permission();
             }
         }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
         unsafe {
             if SDL_WasInit(SDL_INIT_AUDIO).0 == 0 && !SDL_InitSubSystem(SDL_INIT_AUDIO) {
                 eprintln!(
@@ -208,35 +260,41 @@ impl Connecting {
                     let mut worker_plan = worker_plan;
                     match wait_for_previous(previous, &worker_shared, &worker_interrupt) {
                         Err(message) => {
-                            #[cfg(target_os = "ios")]
+                            #[cfg(any(target_os = "ios", target_os = "tvos"))]
                             crate::ios_bridge::deactivate_audio_session();
                             Err(message.into())
                         }
-                        Ok(()) => match connect_with_recovery(
-                            &mut worker_plan,
-                            worker_shared,
-                            &worker_interrupt,
-                        ) {
-                            Ok((session, _)) if worker_interrupt.is_interrupted() => {
-                                session.stop();
-                                #[cfg(target_os = "ios")]
-                                crate::ios_bridge::deactivate_audio_session();
-                                Err("Cancelled.".into())
+                        Ok(()) => {
+                            let teardown_shared = worker_shared.clone();
+                            match connect_with_recovery(
+                                &mut worker_plan,
+                                worker_shared,
+                                &worker_interrupt,
+                            ) {
+                                Ok((session, _)) if worker_interrupt.is_interrupted() => {
+                                    if !session.stop_checked() {
+                                        lock(&teardown_shared.teardowns)
+                                            .push(crate::stream::Teardown::abandoned());
+                                    }
+                                    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+                                    crate::ios_bridge::deactivate_audio_session();
+                                    Err("Cancelled.".into())
+                                }
+                                Ok((session, facts)) => Ok((session, facts, worker_plan)),
+                                Err(e) => {
+                                    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+                                    crate::ios_bridge::deactivate_audio_session();
+                                    Err(e)
+                                }
                             }
-                            Ok((session, facts)) => Ok((session, facts, worker_plan)),
-                            Err(e) => {
-                                #[cfg(target_os = "ios")]
-                                crate::ios_bridge::deactivate_audio_session();
-                                Err(e)
-                            }
-                        },
+                        }
                     }
                 };
                 if let Err(err) = sender.send(result) {
                     if let Ok((session, _, _)) = err.0 {
                         session.stop();
                     }
-                    #[cfg(target_os = "ios")]
+                    #[cfg(any(target_os = "ios", target_os = "tvos"))]
                     crate::ios_bridge::deactivate_audio_session();
                 }
                 waker();
@@ -244,7 +302,7 @@ impl Connecting {
             .inspect_err(|e| eprintln!("nightjar: the connect thread cannot start: {e}"))
             .ok();
         if worker.is_none() {
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "tvos"))]
             crate::ios_bridge::deactivate_audio_session();
             lock(&shared.teardowns).append(&mut lock(&stopping));
         }
@@ -302,7 +360,7 @@ impl Connecting {
                 wait.as_millis()
             );
         }
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "tvos"))]
         crate::ios_bridge::deactivate_audio_session();
         worker_ended && stopped
     }
@@ -331,10 +389,18 @@ impl Connecting {
                     self.stage = stage_text(stage).into();
                     self.progress = Instant::now();
                 }
+                Notice::StartWaits(wait) => {
+                    self.stage = wait_text(wait).into();
+                    self.progress = Instant::now();
+                }
                 Notice::Reconnecting(attempt) => {
                     keep.clear();
                     decoder_failed = None;
                     self.stage = reconnecting_stage_text(attempt);
+                    self.progress = Instant::now();
+                }
+                Notice::WaitingFor(what) => {
+                    self.stage = waiting_text(what).into();
                     self.progress = Instant::now();
                 }
                 notice @ (Notice::DecoderFailed(_) | Notice::RenderDeviceLost(_)) => {
@@ -356,7 +422,7 @@ impl Connecting {
                 if expired {
                     lock(&self.shared.roam_watch).take();
                     lock(&self.shared.teardowns).push(crate::stream::reap_session(session));
-                    #[cfg(target_os = "ios")]
+                    #[cfg(any(target_os = "ios", target_os = "tvos"))]
                     crate::ios_bridge::deactivate_audio_session();
                     Err(ConnectFailed::Message(recovery_gave_up(
                         lock(&self.shared.last_failure).as_deref(),
@@ -372,18 +438,28 @@ impl Connecting {
                     app: self.plan.app.id,
                     device,
                 }
+            } else if e.refusal == Some(LaunchFailureKind::AppMissing) {
+                ConnectFailed::AppMissing(e.message)
             } else if expired {
                 ConnectFailed::Message(recovery_gave_up(lock(&self.shared.last_failure).as_deref()))
-            } else if e.asks_replace {
-                ConnectFailed::ConfirmReplace(Box::new(self.plan.clone()))
+            } else if e.asks_replace && self.plan.pause_and_play.is_none() {
+                let mut plan = Box::new(self.plan.clone());
+                plan.pause_and_play = lock(&self.shared.pause_offer).take();
+                ConnectFailed::ConfirmReplace {
+                    plan,
+                    played: lock(&self.shared.replaces).take(),
+                }
             } else if e.packed_refused {
-                ConnectFailed::PackedRefused(Box::new(self.plan.clone()))
+                // The app already started. The next request resumes it.
+                let mut plan = Box::new(self.plan.clone());
+                plan.pause_and_play = None;
+                ConnectFailed::PackedRefused(plan)
             } else {
                 ConnectFailed::Message(decoder_failed.unwrap_or(e.message))
             }),
             Err(std::sync::mpsc::TryRecvError::Empty) => Ok(None),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "ios", target_os = "tvos"))]
                 crate::ios_bridge::deactivate_audio_session();
                 Err(ConnectFailed::Message(
                     "The connection attempt ended.".into(),
@@ -400,8 +476,10 @@ impl Connecting {
     }
 }
 
+#[derive(Default)]
 pub(in crate::stream) struct ConnectError {
     pub(in crate::stream) message: String,
+    pub(in crate::stream) refusal: Option<LaunchFailureKind>,
     pub(in crate::stream) retryable: bool,
     pub(in crate::stream) asks_replace: bool,
     pub(in crate::stream) moved_to: Option<String>,
@@ -409,15 +487,25 @@ pub(in crate::stream) struct ConnectError {
     pub(in crate::stream) cause: Option<&'static str>,
 }
 
+impl ConnectError {
+    pub(super) fn host_refused(code: i32, message: &str, guarded: bool) -> Self {
+        let (kind, message) = nightjar_desktop_config::failure_text::launch_refusal(code, message);
+        if guarded && kind != LaunchFailureKind::AppMissing {
+            return pause_unavailable_text().into();
+        }
+        Self {
+            message,
+            refusal: Some(kind),
+            ..Self::default()
+        }
+    }
+}
+
 impl From<String> for ConnectError {
     fn from(message: String) -> Self {
         Self {
             message,
-            retryable: false,
-            asks_replace: false,
-            moved_to: None,
-            packed_refused: false,
-            cause: None,
+            ..Self::default()
         }
     }
 }
@@ -430,7 +518,7 @@ impl From<&str> for ConnectError {
 
 /// Whether iOS `Connect::start` should configure `AVAudioSession` for recording and prompt for
 /// microphone permission up front (deferred until unmute when starting muted).
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "ios", target_os = "tvos")), allow(dead_code))]
 fn ios_start_uses_mic(
     app: &nightjar_policy::http::App,
     small_stream_input_only: bool,
@@ -443,9 +531,7 @@ fn ios_start_uses_mic(
     } else {
         app.role(small_stream_input_only)
     };
-    !microphone_muted
-        && role != AppRole::RemoteMonitor
-        && (settings_microphone || mic_only)
+    !microphone_muted && role != AppRole::RemoteMonitor && (settings_microphone || mic_only)
 }
 
 #[cfg(test)]
@@ -498,8 +584,21 @@ mod tests {
         );
         let message = refused.expect_err("the launch is refused while the previous ends");
         assert!(message.contains("still ending"), "{message}");
+        let kept = std::mem::take(&mut *lock(&shared.teardowns));
+        assert_eq!(
+            kept.len(),
+            1,
+            "the session still stopping is handed to the app"
+        );
+        let refused_again = wait_for_previous_until(
+            kept,
+            &shared,
+            &Interrupt::default(),
+            Instant::now() + Duration::from_millis(50),
+        );
+        let message = refused_again.expect_err("the launch is refused again");
+        assert!(message.contains("Close Nightjar"), "{message}");
         let mut kept = std::mem::take(&mut *lock(&shared.teardowns));
-        assert_eq!(kept.len(), 1, "the session still stopping is handed to the app");
         release.send(()).expect("release the teardown");
         assert!(kept[0].join_until(Instant::now() + Duration::from_secs(10)));
     }

@@ -139,6 +139,7 @@ final class GameVideoReconfigure {
         game.qualityMaxFrameRateMilliHz = fpsMillihz;
         // The surface was created before negotiation supplied the exact stream cadence.
         output.refresh.refreshSurfaceFrameRateVote();
+        output.screens.start();
         scheduleReconfigureCheck();
     }
 
@@ -157,6 +158,14 @@ final class GameVideoReconfigure {
             game.bitrateHandler.postDelayed(game.checkReconfigure, game.reconfigureRequester.remainingMs(now));
             return;
         }
+        // A stream whose PC follows the foldable's screen asks once the screen is certain, not for a
+        // size the display only passes through.
+        long held = output.screens.heldMs(now);
+        if (held > 0) {
+            game.bitrateHandler.removeCallbacks(game.checkReconfigure);
+            game.bitrateHandler.postDelayed(game.checkReconfigure, held);
+            return;
+        }
         if ((Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && game.isInPictureInPictureMode()) ||
                 !MoonBridge.hostSupportsControlMessage(MoonBridge.CONTROL_MESSAGE_RECONFIGURE)) {
             return;
@@ -169,7 +178,12 @@ final class GameVideoReconfigure {
                 game.adaptiveQuality == null ? game.reconfigureRequester.height() : game.qualityMaxHeight,
                 game.adaptiveQuality == null ? game.reconfigureRequester.fpsMillihz() : game.adaptation.qualityCeilingFrameRateMilliHz());
         if (game.adaptiveQuality != null && offered != null) {
-            AdaptiveQualityController.Target target = game.adaptiveQuality.resizeCeiling(offered[0], offered[1],
+            // The same window can report its layout again after a capped resize. Keep the coded
+            // ceiling until the offered display size actually changes.
+            boolean sameDisplay = offered[0] == game.qualityMaxWidth && offered[1] == game.qualityMaxHeight;
+            AdaptiveQualityController.Target coded = game.adaptiveQuality.ceiling();
+            AdaptiveQualityController.Target target = game.adaptiveQuality.resizeCeiling(
+                    sameDisplay ? coded.width : offered[0], sameDisplay ? coded.height : offered[1],
                     Math.round(offered[2] / 1000f), now);
             // The quality ladder uses whole FPS, but a fractional-only display change still
             // needs to reach the host when the current level uses the ceiling's rate.
@@ -203,6 +217,10 @@ final class GameVideoReconfigure {
     }
 
     private boolean requestStreamReconfigure(int[] request, int[] offeredBaseline) {
+        return requestStreamReconfigure(request, offeredBaseline, false);
+    }
+
+    boolean requestStreamReconfigure(int[] request, int[] offeredBaseline, boolean awaitRate) {
         LimeLog.info("Reconfigure: asking for " + request[0] + "x" + request[1] + " at " + request[2] / 1000f +
                 " fps (was " + game.reconfigureRequester.width() + "x" + game.reconfigureRequester.height() + " at " +
                 game.reconfigureRequester.fpsMillihz() / 1000f + " fps)");
@@ -226,9 +244,13 @@ final class GameVideoReconfigure {
             return false;
         }
         boolean fpsChanged = request[2] != game.reconfigureRequester.fpsMillihz();
+        if (awaitRate) {
+            request = request.clone();
+            request[2] = game.reconfigureRequester.fpsMillihz();
+        }
         game.reconfigureRequester.sent(request, offeredBaseline);
         game.decoderRenderer.resetDecodeTiming();
-        if (fpsChanged) setStreamFrameRate(request[2]);
+        if (fpsChanged && !awaitRate) setStreamFrameRate(request[2]);
         return true;
     }
 
@@ -319,6 +341,7 @@ final class GameVideoReconfigure {
     // Display changes also fire for refresh rate switches; only a new panel or a new top refresh
     // rate matters here.
     void onDisplayModesChanged() {
+        output.screens.look();
         // ARR support can change with the active mode even when size and maximum Hz do not.
         // Observe it independently of the selected policy; changing votes here could oscillate modes.
         output.refresh.logDisplayRefreshPolicy(output.getVideoDisplay());

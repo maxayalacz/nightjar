@@ -62,6 +62,7 @@ final class PadSkin70 {
     /** The shape {@link #slab} last drew, sunk by its press; scratch for {@link #glowSlab} and callers otherwise. */
     final RectF inner = new RectF();
     /** Reusable scratch path and rect for zero-allocation custom button vector icon drawing (#294). */
+    final PadPictures.Cache pictures = new PadPictures.Cache();
     final Path iconPath = new Path();
     final RectF iconRect = new RectF();
     private final RectF rect = new RectF();
@@ -80,7 +81,7 @@ final class PadSkin70 {
         ink.setStrokeCap(Paint.Cap.ROUND);
         ink.setStrokeJoin(Paint.Join.ROUND);
         text.setTextAlign(Paint.Align.CENTER);
-        text.setTypeface(AppTheme.uiTypeface(context, true, Typeface.create("sans-serif-medium", Typeface.NORMAL)));
+        text.setTypeface(AppTheme.strongFace(context));
         text.setStrokeJoin(Paint.Join.ROUND);
     }
 

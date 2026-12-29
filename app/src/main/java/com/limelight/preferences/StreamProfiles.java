@@ -114,6 +114,16 @@ public final class StreamProfiles {
                     (String) active : null, Boolean.TRUE.equals(auto), rules, homeWifi, screens);
         }
 
+        /**
+         * This snapshot with profile {@code id} in use and no rules: a stream reading it uses that profile
+         * whatever its screen or network. A missing {@code id} reads as the snapshot unchanged.
+         */
+        public Snapshot pinned(String id) {
+            if (id == null || !names.containsKey(id)) return this;
+            return new Snapshot(new LinkedHashMap<>(names), values, id, false,
+                    new EnumMap<>(StreamLayers.Network.class), homeWifi, Collections.emptyMap());
+        }
+
         /** The screen profile {@code id} is kept for; null for none. */
         public StreamScreen screen(String id) {
             return id == null ? null : screens.get(id);
@@ -266,7 +276,10 @@ public final class StreamProfiles {
         Snapshot snapshot = load(context);
         SharedPreferences.Editor editor = prefs(context).edit();
         String before = StreamLayers.screenProfile(snapshot, screen);
-        if (before != null) editor.remove(SCREEN + before).remove(SCREEN_NAME + before);
+        // A foldable's panel may only be falling back to the built-in screen's profile, which the other panel keeps.
+        if (before != null && (id == null || snapshot.screens.get(before).id.trim().equalsIgnoreCase(screen.id.trim()))) {
+            editor.remove(SCREEN + before).remove(SCREEN_NAME + before);
+        }
         if (id != null && snapshot.exists(id)) editor.putString(SCREEN + id, screen.id).putString(SCREEN_NAME + id, screen.name);
         editor.apply();
     }

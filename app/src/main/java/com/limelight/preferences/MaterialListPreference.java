@@ -26,14 +26,6 @@ public class MaterialListPreference extends ListPreference {
         }
     }
 
-    /** A setting with a preview card shows the picture of its value in its row (SettingsPreviews). */
-    @Override
-    public View getView(View convertView, ViewGroup parent) {
-        View view = super.getView(convertView, parent);
-        SettingsPreviews.bind(this, view, parent);
-        return view;
-    }
-
     private void showHelp() {
         UiHelper.showDialog(getContext(), new NavigationDialogBuilder(getContext()).setTitle(getTitle())
                 .setMessage(getDialogMessage()).setPositiveButton(android.R.string.ok, null).create());
@@ -67,6 +59,19 @@ public class MaterialListPreference extends ListPreference {
         });
     }
 
+    /** Called for a choice made on the row, never for a value read or written elsewhere. */
+    @Override
+    protected boolean callChangeListener(Object newValue) {
+        if (!super.callChangeListener(newValue)) return false;
+        if (PreferenceConfiguration.FRAME_PACING_PREF_STRING.equals(getKey())) {
+            TipSettings.picked(getContext(), TipSettings.AUTO_PACING);
+            BalancedPacingNotice.nothingToAsk(getContext());
+        } else if (PreferenceConfiguration.FPS_PREF_STRING.equals(getKey())) {
+            TipSettings.picked(getContext(), TipSettings.AUTO_FPS);
+        }
+        return true;
+    }
+
     @Override
     protected void showDialog(Bundle state) {
         if (SettingsPreviews.has(getKey()) && getEntries() != null) {
@@ -89,6 +94,11 @@ public class MaterialListPreference extends ListPreference {
                 .setNegativeButton(android.R.string.cancel, null);
         if (getDialogMessage() != null) {
             builder.setNeutralButton(R.string.help, null);
+        }
+        if (PreferenceConfiguration.MIC_INPUT_DEVICE_PREF_STRING.equals(getKey())
+                && getContext() instanceof StreamSettings settings) {
+            builder.setPositiveButton(R.string.mic_test_title, (dialog, which) ->
+                    new MicrophoneTestDialog(settings, PreferenceConfiguration.readPreferences(settings)).show());
         }
         customizePicker(builder);
         AlertDialog picker = builder.create();

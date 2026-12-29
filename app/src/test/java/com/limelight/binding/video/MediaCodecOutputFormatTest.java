@@ -3,6 +3,7 @@ package com.limelight.binding.video;
 import android.app.Activity;
 import android.app.Application;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 
 import com.limelight.preferences.PreferenceConfiguration;
@@ -15,6 +16,7 @@ import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.Implementation;
 import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.MediaCodecInfoBuilder;
 import org.robolectric.shadows.ShadowMediaCodec;
 import org.robolectric.util.ReflectionHelpers;
 
@@ -149,6 +151,47 @@ public class MediaCodecOutputFormatTest {
         }
     }
 
+    /**
+     * nightjar#253: a Snapdragon 8 Gen 2 declares less than 3200x2880 at 120 fps and decodes it at 144. A declared
+     * rate below the packed stream's leaves the answer to the sampling check; only a size it cannot take refuses.
+     */
+    @Test
+    public void aDeclaredRateBelowThePackedStreamStillRunsTheSamplingCheck() {
+        String name = "c2.acme.packed-rate.decoder";
+        MediaCodecInfo.CodecProfileLevel level = new MediaCodecInfo.CodecProfileLevel();
+        level.profile = MediaCodecInfo.CodecProfileLevel.HEVCProfileMain;
+        level.level = MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel5;
+        MediaCodecInfo decoder = MediaCodecInfoBuilder.newBuilder().setName(name).setIsHardwareAccelerated(true)
+                .setCapabilities(MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                        .setMediaFormat(MediaFormat.createVideoFormat("video/hevc", 3840, 2160))
+                        .setProfileLevels(new MediaCodecInfo.CodecProfileLevel[] {level})
+                        .setColorFormats(new int[] {MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible})
+                        .build()).build();
+        MediaCodecInfo.VideoCapabilities caps = decoder.getCapabilitiesForType("video/hevc").getVideoCapabilities();
+        assertTrue(caps.isSizeSupported(1920, 2160));
+        assertFalse(caps.areSizeAndRateSupported(1920, 2160, 120));
+        assertFalse(caps.isSizeSupported(3840, 4320));
+
+        // The check itself needs a GPU: stand in for its answer.
+        java.util.Map<String, Boolean> answers = ReflectionHelpers.getStaticField(Packed444.class, "VERIFY_CACHE");
+        answers.put(name + "|hevc|8", true);
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
+            PreferenceConfiguration prefs = new PreferenceConfiguration();
+            prefs.videoFormat = PreferenceConfiguration.FormatOption.AUTO;
+            prefs.packed444 = true;
+            MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(activity.get(), prefs,
+                    null, 0, false, false, "", null);
+            renderer.hevcDecoder = decoder;
+            renderer.av1Decoder = null;
+            int hevc = com.limelight.nvstream.jni.MoonBridge.VIDEO_FORMAT_H265;
+            assertEquals(0b0001, renderer.preparePacked444Modes(hevc, 1920, 1080, 120));
+            assertEquals(0, renderer.preparePacked444Modes(hevc, 3840, 2160, 60));
+        } finally {
+            answers.remove(name + "|hevc|8");
+        }
+    }
+
     @Test
     public void packedHdrDropNamesWhyTheTenBitPathFailedWithoutOverridingThePreparation() {
         int hdrFormats = com.limelight.nvstream.jni.MoonBridge.VIDEO_FORMAT_H265 |
@@ -255,6 +298,42 @@ public class MediaCodecOutputFormatTest {
         assertEquals(MediaCodecDecoderRenderer.ISSUE_NO_HDR10_DISPLAY, MediaCodecDecoderRenderer.tenBitOutputIssue(false, true));
         assertEquals(MediaCodecDecoderRenderer.ISSUE_NO_HDR10_DISPLAY, MediaCodecDecoderRenderer.tenBitOutputIssue(false, false));
         assertEquals(MediaCodecDecoderRenderer.ISSUE_NO_TEN_BIT_OUTPUT, MediaCodecDecoderRenderer.tenBitOutputIssue(true, false));
+    }
+
+    @Test
+    public void confirmedResizeRestartsDisplayedIntervalsEvenWithTheSameSurfaceAndRate() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
+            PreferenceConfiguration prefs = new PreferenceConfiguration();
+            prefs.videoFormat = PreferenceConfiguration.FormatOption.AUTO;
+            MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(activity.get(), prefs,
+                    null, 0, false, false, "", null);
+            renderer.updateRenderSize(2560, 1440);
+            renderer.streamFrameRateMilliHz = 60_000;
+            renderer.reconfigure.streamWidth = renderer.expectedWidth = 1920;
+            renderer.reconfigure.streamHeight = renderer.expectedHeight = 1080;
+            renderer.reconfigureRequested = true;
+            renderer.setDisplayedIntervalsEnabled(true);
+            FrameLatencyStats stats = renderer.frameLatencyStats;
+            long t = System.nanoTime() + 1_000_000;
+            DisplayedIntervalsTest.direct(stats, 1, t);
+            DisplayedIntervalsTest.direct(stats, 2, t + 10_000_000);
+            DisplayedIntervals.Reading cached = stats.displayedInterval(t + 20_000_000);
+            renderer.outputFormat = MediaFormat.createVideoFormat("video/avc", 1920, 1080);
+            renderer.reconfigure.updateShownSize();
+            assertEquals(10, cached.milliseconds(), 0);
+
+            renderer.expectedWidth = 1280;
+            renderer.expectedHeight = 720;
+            renderer.outputFormat = MediaFormat.createVideoFormat("video/avc", 1280, 720);
+            renderer.reconfigure.updateShownSize();
+            assertArrayEquals(new int[]{1280, 720}, renderer.getStreamSize());
+            assertEquals(60_000, renderer.getStreamFrameRateMilliHz());
+            assertEquals(2560, renderer.renderWidth);
+            assertEquals(1440, renderer.renderHeight);
+            assertEquals(-1, cached.milliseconds(), 0);
+            assertEquals(-1, stats.displayedInterval(t + 20_000_000).milliseconds(), 0);
+        }
     }
 
     @Test

@@ -67,6 +67,13 @@ final class NvHttpLaunch {
                 && getLaunchQuery(context, app.getAppId(), false).contains("&rlLaunchCurtain=1");
     }
 
+    /** Whether the launch named a foldable's other screen (control message 0x555E). */
+    static boolean asksScreenChange(ConnectionContext context) {
+        NvApp app = context.streamConfig.getApp();
+        return app != null && context.hostCaps != null && context.streamConfig.getOtherScreen() != null
+                && getLaunchQuery(context, app.getAppId(), false).contains("&rlScreenChange=1&");
+    }
+
     static String getLaunchQuery(ConnectionContext context, int appId, boolean enableHdr) {
         try {
             String req = buildLaunchRequestJson(context, appId, enableHdr);
@@ -91,6 +98,7 @@ final class NvHttpLaunch {
                 .put("app_uuid", app != null ? app.getAppUuid() : "")
                 .put("role", role.name())
                 .put("small_stream_input_only", app != null && app.isSmallStreamInputOnly())
+                .put("speakers_only", app != null && app.isSpeakersOnly())
                 .put("mic_only", app != null && app.isMicOnly())
                 .put("width", ctx.negotiatedWidth).put("height", ctx.negotiatedHeight)
                 .put("fps", sc.getLaunchRefreshRate())
@@ -110,12 +118,24 @@ final class NvHttpLaunch {
                 .put("playstation_mask", sc.getPlayStationGamepadMask() & 0xFFFF)
                 .put("persist_gamepads", sc.getPersistGamepadsAfterDisconnect())
                 .put("rate_change", ctx.rateChange).put("confirm_replace", ctx.confirmReplace)
+                .put("session_switch", sc.getReturnsAfterSessionSwitch())
                 .put("clipboard_sync", ctx.streamConfig.getClipboardSync())
                 // A game's start, as opposed to a resume or an action: the host's setting decides the rest.
                 .put("launch_curtain", app != null && role == NvApp.Role.STREAM && app.getControl() == NvApp.Control.NONE)
                 // Opt in to 0x554C for any real stream launch/resume; nightjar-core still gates on PartyAudioVersion >= 1.
                 .put("party_audio", app != null && role == NvApp.Role.STREAM && app.getControl() != NvApp.Control.TERMINATE);
+        if (sc.getPauseAndPlay() != null) j.put("pause_and_play", sc.getPauseAndPlay());
         j.put("hdr_static_only", sc.getHdrStaticOnly());
+        // nightjar-core asks only a PC that offers it.
+        Boolean pcSurround = ctx.spatialSound == null ? null : ctx.spatialSound.headphoneSurround();
+        if (pcSurround != null) j.put("headphone_surround", pcSurround.booleanValue());
+        j.put("motion_cover", role == NvApp.Role.STREAM && sc.getMotionCover());
+        int[] other = sc.getOtherScreen();
+        // Only beside the screen's own size: a launch at a reduced one has no pair to name.
+        if (other != null && role == NvApp.Role.STREAM && app != null && app.getControl() != NvApp.Control.TERMINATE
+                && ctx.negotiatedWidth == sc.getWidth() && ctx.negotiatedHeight == sc.getHeight()) {
+            j.put("other_screen", other[0] + "x" + other[1]);
+        }
         if (ctx.fecChoice != null) j.put("fec", ctx.fecChoice.wireValue);
         if (sc.getDisplayLuminance() != null) {
             j.put("display_luminance", Json.obj()

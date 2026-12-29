@@ -38,6 +38,22 @@ public final class ProblemReport {
     private static final java.util.LinkedHashMap<String, String> CONTROLLER_MOTION =
             new java.util.LinkedHashMap<>();
 
+    private static final java.util.LinkedHashSet<String> USB_DRIVERS = new java.util.LinkedHashSet<>();
+
+    /** Keep recent selections so a report exported after leaving Controller test still includes them. */
+    public static synchronized void recordUsbDriver(String summary) {
+        USB_DRIVERS.remove(summary);
+        USB_DRIVERS.add(summary);
+        if (USB_DRIVERS.size() > 8) USB_DRIVERS.remove(USB_DRIVERS.iterator().next());
+    }
+
+    static synchronized String usbDriverSection() {
+        if (USB_DRIVERS.isEmpty()) return "";
+        StringBuilder out = new StringBuilder("Recent USB controller drivers (class/subclass/protocol [directions]):\n");
+        for (String line : USB_DRIVERS) out.append(RedactedLog.redact(line)).append('\n');
+        return out.append('\n').toString();
+    }
+
     public static void setDecoderDiagnostics(String diagnostics) {
         // Only local codec capabilities/settings belong here, never host replies or stream metadata.
         decoderDiagnostics = diagnostics;
@@ -132,12 +148,6 @@ public final class ProblemReport {
                 }
             }
             CONTROLLER_MOTION.put(key, summary);
-        }
-    }
-
-    static void clearControllerMotionForTests() {
-        synchronized (CONTROLLER_MOTION) {
-            CONTROLLER_MOTION.clear();
         }
     }
 
@@ -346,7 +356,7 @@ public final class ProblemReport {
     }
 
     /** Writes the report to the reports provider's folder and returns its content URI. */
-    private static Uri write(Activity activity) throws IOException {
+    static Uri write(Activity activity) throws IOException {
         File report = reportFile(activity);
         File directory = report.getParentFile();
         if (!directory.isDirectory() && !directory.mkdirs()) {
@@ -359,6 +369,7 @@ public final class ProblemReport {
                 + "Last decoder configuration:\n" + decoderDiagnostics + "\n\n"
                 + "Last audio configuration:\n" + audioDiagnostics + "\n\n"
                 + microphoneDiagnosticsSection()
+                + usbDriverSection()
                 + controllerRumbleSection()
                 + controllerMotionSection()
                 + usbDiagnosticsSection()

@@ -43,6 +43,7 @@ public class RustEngineJniParityTest {
         AUTHORIZED_JNI_HOLDERS.put("Java_com_limelight_nvstream_jni_NightjarPolicyJni_", NightjarPolicyJni.class);
         AUTHORIZED_JNI_HOLDERS.put("Java_com_limelight_nvstream_jni_NightjarInputJni_", NightjarInputJni.class);
         AUTHORIZED_JNI_HOLDERS.put("Java_com_limelight_nvstream_jni_NightjarPinJni_", NightjarPinJni.class);
+        AUTHORIZED_JNI_HOLDERS.put("Java_com_limelight_nvstream_jni_NightjarAdviceJni_", NightjarAdviceJni.class);
         AUTHORIZED_JNI_HOLDERS.put("Java_com_limelight_nvstream_jni_NightjarHttpJni_", NightjarHttpJni.class);
         AUTHORIZED_JNI_HOLDERS.put("Java_com_limelight_nvstream_jni_NightjarConsoleJni_", NightjarConsoleJni.class);
         AUTHORIZED_JNI_HOLDERS.put("Java_com_limelight_nvstream_jni_NightjarDiscoveryJni_", NightjarDiscoveryJni.class);
@@ -97,6 +98,7 @@ public class RustEngineJniParityTest {
             case "JIntArray": case "jintArray": return "[I";
             case "JLongArray": case "jlongArray": return "[J";
             case "JFloatArray": case "jfloatArray": return "[F";
+            case "JObjectArray": case "jobjectArray": return "[L";
             case "JObject": case "jobject": return "L";
             default: throw new AssertionError("unknown JNI type in the Rust bridge: " + rustType);
         }
@@ -174,10 +176,11 @@ public class RustEngineJniParityTest {
         return exports;
     }
 
-    /** Object types other than String and arrays are all "L" on the Rust side. */
+    /** JNI erases the component class of an object array, but still distinguishes primitive arrays. */
     private static boolean sameType(String javaDescriptor, String rustDescriptor) {
         return javaDescriptor.equals(rustDescriptor)
-                || (rustDescriptor.equals("L") && javaDescriptor.startsWith("L"));
+                || (rustDescriptor.equals("L") && javaDescriptor.startsWith("L"))
+                || (rustDescriptor.equals("[L") && javaDescriptor.startsWith("[L"));
     }
 
     /** The first mismatch between a Java method and a Rust export, or null. */
@@ -252,6 +255,7 @@ public class RustEngineJniParityTest {
                 "com/limelight/nvstream/jni/NightjarPolicyJni",
                 "com/limelight/nvstream/jni/NightjarInputJni",
                 "com/limelight/nvstream/jni/NightjarPinJni",
+                "com/limelight/nvstream/jni/NightjarAdviceJni",
                 "com/limelight/nvstream/jni/NightjarHttpJni",
                 "com/limelight/nvstream/jni/NightjarConsoleJni",
                 "com/limelight/nvstream/jni/NightjarDiscoveryJni",
@@ -339,6 +343,14 @@ public class RustEngineJniParityTest {
         }
     }
 
+    @Test public void opusFallbackCannotSupplyTheStartupErrorBeforeAudioTrackFails() throws IOException {
+        String renderer = read("renderers.rs");
+        int init = renderer.indexOf("impl AudioRenderer for Audio");
+        int start = renderer.indexOf("fn start(", init);
+        assertTrue(init >= 0 && start > init);
+        assertFalse(renderer.substring(init, start).contains(".display_message"));
+    }
+
     @Test public void startConnectionHasTheSameParameterNamesInTheSameOrder() throws IOException {
         // Many of its parameters share a type, so a swap of two ints passes the type check.
         String source = new String(Files.readAllBytes(new File(
@@ -399,7 +411,7 @@ public class RustEngineJniParityTest {
 
     /** The natives of the slim C library (libmoonlight-core): everything else streaming is RustBridge's. */
     private static final TreeSet<String> SLIM_NATIVES = new TreeSet<>(Arrays.asList(
-            "openUsbMicrophone", "readUsbMicrophone", "openUsbHaptics", "writeUsbHaptics", "closeUsbHaptics",
+            "openUsbMicrophone", "readUsbMicrophone", "openUsbHaptics", "isUsbSpeedKnown", "writeUsbHaptics", "closeUsbHaptics",
             "restoreUsbAudio", "guessControllerType", "guessControllerHasPaddles", "guessControllerHasShareButton"));
 
     @Test public void moonBridgeKeepsOnlyTheSlimLibrarysNatives() throws Exception {
@@ -479,17 +491,19 @@ public class RustEngineJniParityTest {
     }
 
     @Test public void frameWarpWritesTheShiftThenTheLensTermsEverywhere() throws IOException {
-        // Twelve floats: the centre's shift as fractions of the picture and in pixels, the lens terms, then the shader
-        // row. A renderer that read them in another order would turn the picture by its shift in pixels.
+        // Twelve floats: the centre's shift as fractions of the picture and in pixels, the lens terms
+        // [kx, ky, h00, h11], then the shader row [edge, probe, h01, h10]. A renderer that read them in
+        // another order would turn the picture by its shift in pixels.
         String rust = read("frame_warp.rs");
-        assertTrue(rust.contains("pub const API_VERSION: u32 = 4;"));
+        assertTrue(rust.contains("pub const API_VERSION: u32 = 5;"));
         assertTrue(rust.contains("pub const WARP_FLOATS: usize = 12;"));
-        assertTrue(rust.contains("pub const WARP_STILL: [f32; WARP_FLOATS] = "
-                + "[0.0, 0.0, 0.0, 0.0, FLAT[0], FLAT[1], FLAT[2], FLAT[3], 0.0, 0.0, 0.0, 0.0];"));
-        assertTrue(rust.contains("let [kx, ky, nx, ny] = warp.lens;\n"
-                + "    let [edge, probe, confidence, flags] = warp.v2;\n"
-                + "    (code, [warp.uv[0], warp.uv[1], warp.pixels[0], warp.pixels[1], kx, ky, nx, ny, edge, probe, "
-                + "confidence, flags])"));
+        String rustCompact = rust.replaceAll("\\s+", " ");
+        assertTrue(rustCompact.contains("pub const WARP_STILL: [f32; WARP_FLOATS] = [ "
+                + "0.0, 0.0, 0.0, 0.0, FLAT[0], FLAT[1], FLAT[2], FLAT[3], 0.0, 0.0, 0.0, 0.0, ];"));
+        assertTrue(rustCompact.contains("let [kx, ky, h00, h11] = warp.lens; "
+                + "let [edge, probe, h01, h10] = warp.v2; "
+                + "( code, [ warp.uv[0], warp.uv[1], warp.pixels[0], warp.pixels[1], "
+                + "kx, ky, h00, h11, edge, probe, h01, h10, ], )"));
         assertTrue(rust.contains("unsafe fn write_shift(values: &[f32; WARP_FLOATS], out: *mut f32) {"));
         // Java's array is as long as Rust writes, and a shorter one draws the picture as it is.
         String lib = read("lib.rs");
@@ -541,26 +555,40 @@ public class RustEngineJniParityTest {
     }
 
     @Test public void frameWarpTableHasTheSameFieldsInTheSameOrderInRustAndC() throws IOException {
-        // The renderers call through this table by offset: a field out of order calls the wrong function.
-        String rust = read("frame_warp.rs");
-        int rustStart = rust.indexOf("pub struct FrameWarpApi {");
+        assertTableFields("FrameWarpApi", "frame_warp.rs", "frame_warp_api.h",
+                "version", "frame_for_pts", "warp", "mask", "peek", "input_seq", "stick_deflected", "leads");
+    }
+
+    @Test public void frameGenerationTableHasTheSameFieldsInTheSameOrderInRustAndC() throws IOException {
+        assertTableFields("FrameGenApi", "frame_gen.rs", "frame_gen_api.h",
+                "version", "search_sizes", "phase", "worth_it", "test_pictures", "test_size", "score", "choose",
+                "wants", "search_name", "repeats_new", "repeats_free", "repeats_expects", "repeats_came",
+                "repeats_told", "repeats_go_on", "repeats_any", "is_new", "cover_scale", "cover_changed");
+        assertTableFields("FrameGenTrial", "frame_gen.rs", "frame_gen_api.h", "search", "right", "took_ns");
+    }
+
+    // The renderers call through these tables by offset: a field out of order calls the wrong function.
+    private static void assertTableFields(String type, String rustFile, String header, String... expected)
+            throws IOException {
+        String rust = read(rustFile);
+        int rustStart = rust.indexOf("pub struct " + type + " {");
         assertTrue(rustStart >= 0);
         String rustBody = rust.substring(rustStart, rust.indexOf("\n}", rustStart));
         List<String> rustFields = new ArrayList<>();
         Matcher rustField = Pattern.compile("\\n\\s*pub (\\w+):").matcher(rustBody);
         while (rustField.find()) rustFields.add(rustField.group(1));
 
-        String c = new String(Files.readAllBytes(new File("src/main/jni/frame_warp_api.h").toPath()),
+        String c = new String(Files.readAllBytes(new File("src/main/jni/" + header).toPath()),
                 StandardCharsets.UTF_8);
-        int cStart = c.indexOf("typedef struct FrameWarpApi {");
+        int cStart = c.indexOf("typedef struct " + type + " {");
         assertTrue(cStart >= 0);
-        String cBody = c.substring(cStart, c.indexOf("} FrameWarpApi;", cStart));
+        String cBody = c.substring(cStart, c.indexOf("} " + type + ";", cStart));
         List<String> cFields = new ArrayList<>();
-        Matcher cField = Pattern.compile("\\n\\s*(?:uint32_t (\\w+);|[\\w ]+\\(\\*(\\w+)\\)\\()").matcher(cBody);
+        Matcher cField = Pattern.compile("\\n\\s*(?:(?:u?int\\d+_t|float) (\\w+);|[\\w ]+\\*? ?\\(\\*(\\w+)\\)\\()")
+                .matcher(cBody);
         while (cField.find()) cFields.add(cField.group(1) != null ? cField.group(1) : cField.group(2));
 
-        assertEquals(Arrays.asList("version", "frame_for_pts", "warp", "mask", "peek", "input_seq", "stick_deflected"),
-                rustFields);
+        assertEquals(Arrays.asList(expected), rustFields);
         assertEquals(rustFields, cFields);
     }
 
@@ -589,6 +617,13 @@ public class RustEngineJniParityTest {
         assertEquals(Arrays.asList("jint", "JString", "jboolean"), demo.types);
         assertEquals(Arrays.asList("a", "b", "c"), demo.names);
         assertEquals("J", demo.returns);
+    }
+
+    @Test public void objectArrayParametersStayDistinctFromObjectsAndPrimitiveArrays() {
+        String array = jniDescriptor("JObjectArray");
+        assertTrue(sameType(descriptor(String[].class), array));
+        assertFalse(sameType(descriptor(String.class), array));
+        assertFalse(sameType(descriptor(byte[].class), array));
     }
 
     @Test public void aSwappedOrReorderedParameterIsReported() throws Exception {
@@ -645,18 +680,20 @@ public class RustEngineJniParityTest {
         // Not initialized: MoonBridge's static initializer loads the C library.
         Class<?> moonBridge = Class.forName("com.limelight.nvstream.jni.MoonBridge", false,
                 RustEngineJniParityTest.class.getClassLoader());
-        Map<String, String> callbacks = new TreeMap<>();
+        // JNI selects by name and descriptor. Reflection can list the bridgeClTextInput
+        // overloads in either order, so keep both signatures.
+        TreeSet<String> callbacks = new TreeSet<>();
         for (Method method : moonBridge.getDeclaredMethods()) {
-            if (method.getName().startsWith("bridge")) {
-                callbacks.put(method.getName(), descriptor(method));
+            if (method.getName().startsWith("bridge") && Modifier.isStatic(method.getModifiers())) {
+                callbacks.add(method.getName() + descriptor(method));
             }
         }
         Matcher lookup = Pattern.compile("id\\(\"(bridge\\w+)\",\\s*\"([^\"]+)\"\\)").matcher(read("bridge.rs"));
         int found = 0;
         while (lookup.find()) {
             found++;
-            assertEquals("signature of MoonBridge." + lookup.group(1), lookup.group(2),
-                    callbacks.get(lookup.group(1)));
+            String signature = lookup.group(1) + lookup.group(2);
+            assertTrue("missing static callback MoonBridge." + signature, callbacks.contains(signature));
         }
         assertTrue("expected the Rust bridge to look up its callbacks, found " + found, found >= 28);
     }

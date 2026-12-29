@@ -4,7 +4,6 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -45,6 +44,8 @@ public class DesktopControlsPanel extends LinearLayout {
         void scroll(float vertical, float horizontal);
         /** Moonlight mouse buttons: left=1, middle=2, right=3, back=4, forward=5. */
         void mouseButton(int button, boolean down);
+        /** The PC's system: windows, linux, macos, or unknown. */
+        default String hostPlatform() { return "unknown"; }
     }
 
     private final Sink sink;
@@ -354,6 +355,12 @@ public class DesktopControlsPanel extends LinearLayout {
         return button;
     }
 
+    /** Ctrl+Alt+Del opens Windows' security screen. A Linux desktop logs out with it. */
+    boolean offersSecurityScreen() {
+        String platform = sink.hostPlatform();
+        return !"linux".equals(platform) && !"macos".equals(platform);
+    }
+
     void sendChord(int[] keys) {
         sink.sendKeys(keys.clone());
         if (!config.lockModifiers) resetModifiers();
@@ -393,7 +400,7 @@ public class DesktopControlsPanel extends LinearLayout {
 
     void addKeyView(LinearLayout row, MaterialButton button, float weight) {
         float opacity = Math.max(0f, Math.min(1f, config.opacityPercent / 100f));
-        button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        button.setTypeface(AppTheme.strongFace(getContext()));
         button.setTextSize(12);
         button.setPadding(0, 0, 0, 0);
         button.setBackgroundTintList(null);

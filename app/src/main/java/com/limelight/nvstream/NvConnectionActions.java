@@ -14,6 +14,7 @@ import com.limelight.nativeapi.NativeSession;
 import com.limelight.nvstream.http.ClipboardImageException;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.FoundationAbr;
+import com.limelight.nvstream.http.GameQuitTarget;
 import com.limelight.nvstream.http.HostCapabilities;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
@@ -34,6 +35,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 final class NvConnectionActions {
     private static final long STREAM_MOVE_WAIT_MS = 1500;
+    // How long a reconnect waits to hear whether the PC ended the session.
+    static final long ENDED_SESSION_WAIT_MS = 1000;
 
     private NvConnectionActions() {
     }
@@ -71,13 +74,37 @@ final class NvConnectionActions {
         return details;
     }
 
-    static boolean hasEndedSession(NvConnection conn) {
+    /**
+     * Whether the PC says within {@code waitMs} that it ended the session, or, with 0, before the
+     * question itself gives up. No answer by then reads as no: often the link that dropped the
+     * stream is still down, and a recovery must not wait for it. A late yes is not lost to a recovery,
+     * which only resumes and asks the PC again before it does ({@link NvConnectionPreflight}), so a
+     * session that ended closes the stream there. Without a recovery nothing asks again.
+     */
+    static boolean hasEndedSession(NvConnection conn, long waitMs) {
         NvHTTP connection;
         synchronized (conn) {
             if (conn.stopRequested || conn.http == null) return false;
             connection = conn.http;
         }
-        return hasEndedSession(conn, connection);
+        if (waitMs == 0) return hasEndedSession(conn, connection);
+        AtomicBoolean ended = new AtomicBoolean();
+        Thread ask = new Thread(() -> {
+            try {
+                ended.set(hasEndedSession(conn, connection));
+            } catch (RuntimeException e) {
+                LimeLog.warning("The PC's answer whether it ended the session could not be read: " + e);
+            }
+        }, "Ended session");
+        ask.setDaemon(true);
+        ask.start();
+        try {
+            ask.join(waitMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (ask.isAlive()) LimeLog.info("The PC did not say within " + waitMs + " ms whether it ended the session");
+        return ended.get();
     }
 
     static boolean hasEndedSession(NvConnection conn, NvHTTP connection) {
@@ -172,32 +199,53 @@ final class NvConnectionActions {
     }
 
     static void quitApp(NvConnection conn) throws IOException, XmlPullParserException {
-        ComputerDetails details = conn.refreshHostDetails();
-        if ((streamPermissionBits(conn, details) & 8) == 0) {
-            throw new IOException("The host denied permission to quit this app.");
-        }
-        if (!conn.http.quitApp()) {
+        quitApp(conn, conn.gameQuitTarget().checked());
+    }
+
+    private static void quitApp(NvConnection conn, String target) throws IOException, XmlPullParserException {
+        checkSessionAction(conn, NativeSession.ActionId.CLOSE_GAME);
+        if (!conn.http.quitApp(target)) {
             throw new IOException("The host did not quit the app.");
         }
     }
 
     static NativeSession nativeSessionAction(NvConnection conn, NativeSession.ActionId action)
             throws IOException, XmlPullParserException {
-        NativeApiClient client = nativeClientForAction(conn);
+        GameQuitTarget launch = conn.gameQuitTarget();
+        NativeApiClient client = nativeClientForAction(conn, action);
         try {
-            return client.sessionAction(action);
+            if (action == NativeSession.ActionId.END) {
+                return client.restorePc(launch.checked());
+            }
+            return action == NativeSession.ActionId.CLOSE_GAME
+                    ? client.closeGame(launch.checked()) : client.sessionAction(action);
         } catch (NativeApiException e) {
             throw new IOException(e.getMessage(), e);
         }
     }
 
-    private static NativeApiClient nativeClientForAction(NvConnection conn)
+    private static ComputerDetails checkSessionAction(NvConnection conn, NativeSession.ActionId action)
             throws IOException, XmlPullParserException {
+        GameQuitTarget launch = conn.gameQuitTarget();
         ComputerDetails details = conn.refreshHostDetails();
         if ((streamPermissionBits(conn, details) & 8) == 0) {
             throw new IOException("The host denied permission to change this session.");
         }
-        if (!details.caps.has(HostCapabilities.Feature.NATIVE_API)) {
+        GameQuitTarget current = details.caps.gameQuitTarget();
+        // A fresh read can veto the launch target. Only the PC can confirm it at teardown.
+        // A newly advertised target cannot retroactively authorize an unscoped Quit either.
+        boolean staleEnd = action == NativeSession.ActionId.END && (!launch.canRestorePc() || !launch.sameRun(current));
+        boolean unscopedQuit = action == NativeSession.ActionId.CLOSE_GAME
+                && launch == GameQuitTarget.LEGACY && current != GameQuitTarget.LEGACY;
+        if (staleEnd || unscopedQuit) {
+            throw new IOException("The running game changed.");
+        }
+        return details;
+    }
+
+    private static NativeApiClient nativeClientForAction(NvConnection conn, NativeSession.ActionId action)
+            throws IOException, XmlPullParserException {
+        if (!checkSessionAction(conn, action).caps.has(HostCapabilities.Feature.NATIVE_API)) {
             throw new IOException("The host has no native session actions.");
         }
         NativeApiClient client = nativeClient(conn);
@@ -208,16 +256,17 @@ final class NvConnectionActions {
     }
 
     static void closeGame(NvConnection conn) throws IOException, XmlPullParserException {
+        String target = conn.gameQuitTarget().checked();
         if (conn.hasNativeSessionActions()) {
             try {
-                if (nativeClientForAction(conn).closeGameIfAllowed()) {
+                if (nativeClientForAction(conn, NativeSession.ActionId.CLOSE_GAME).closeGameIfAllowed(null, target)) {
                     return;
                 }
             } catch (NativeApiException e) {
                 throw new IOException(e.getMessage(), e);
             }
         }
-        conn.quitApp();
+        quitApp(conn, target);
     }
 
     static void openHostMenu(NvConnection conn) throws IOException {
@@ -273,6 +322,7 @@ final class NvConnectionActions {
                             try {
                                 NativeCapabilities capabilities = client.capabilities();
                                 conn.nativeHostControl = capabilities.hostControl;
+                                conn.nativeRestorePc = capabilities.offersRestorePc();
                                 conn.nativeCouchMenu =
                                         capabilities.has(NativeCapabilities.COUCH_MENU);
                                 conn.nativeUsbForwarding = capabilities.offersUsbForwarding();

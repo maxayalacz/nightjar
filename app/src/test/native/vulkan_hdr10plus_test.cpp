@@ -2,6 +2,7 @@
 #include <cerrno>
 #include <cstdarg>
 #include <cstring>
+#include <string>
 #include <type_traits>
 #include <vector>
 #include "../../main/jni/vulkan/hdr10plus_window.h"
@@ -116,7 +117,67 @@ static void anUnknownOperationIsReportedOnceAndThenLeftAlone() {
     assert(calls.count == 1);
 }
 
+static int resetWindow(NativeWindowMirror*, int operation, ...) {
+    va_list args;
+    va_start(args, operation);
+    assert(va_arg(args, int) == 0);
+    va_end(args);
+    assert(operation == (calls.count == 0 ? 21 : 22));
+    ++calls.count;
+    return operation == 21 ? calls.result : 0;
+}
+
+static void aFrontBufferReturnsToOrdinaryQueueingBeforeDecoderHandover() {
+    NativeWindowMirror fake = window();
+    fake.perform = resetWindow;
+    calls = {};
+    assert(nwds::restoreBufferQueue(&fake) && calls.count == 2);
+    calls = {};
+    calls.result = -EINVAL;
+    assert(!nwds::restoreBufferQueue(&fake) && calls.count == 2);
+    calls = {};
+    fake.common.magic = 0;
+    assert(!nwds::restoreBufferQueue(&fake) && calls.count == 0);
+    assert(!nwds::restoreBufferQueue(nullptr));
+}
+
+static void metadataFollowsDecodedPtsAndOutlivesQueueEntries() {
+    Hdr10PlusQueue queue;
+    auto first = std::make_shared<const std::vector<uint8_t>>(1, 1);
+    auto second = std::make_shared<const std::vector<uint8_t>>(1, 2);
+    queue.note(20, second);
+    queue.note(10, first);
+    queue.note(20, nullptr);
+    assert(!queue.decoded(9));
+    auto frame = queue.decoded(15);
+    assert(frame == first && queue.decoded(19) == first);
+    assert(!queue.decoded(20) && !queue.decoded(21));
+    assert(first.use_count() == 2 && second.use_count() == 1);
+
+    // Keep timestamps 32..95 across wraparound and a late, already evicted input.
+    for (int i = 31; i <= 95; ++i) queue.note(i, second);
+    queue.note(30, first);
+    queue.note(40, first);
+    assert(!queue.decoded(31));
+    assert(queue.decoded(32) == second);
+    assert(queue.decoded(40) == first);
+    assert(queue.decoded(95) == second);
+    assert(frame == first && first.use_count() == 2 && second.use_count() == 2);
+}
+
+// The report must tell an HDR10 picture with HDR10+ from one without it (nightjar#360).
+static void theReportSaysWhetherHdr10PlusReachedTheWindow() {
+    assert(std::string(hdr10PlusReport(true, true, false)) == ", HDR10+ passed on");
+    assert(std::string(hdr10PlusReport(true, false, false)) == ", no HDR10+");
+    assert(std::string(hdr10PlusReport(true, false, true)) == ", HDR10+ refused by the window");
+    // SDR and HLG outputs never carry it, so they say nothing
+    assert(std::string(hdr10PlusReport(false, true, false)).empty());
+}
+
 int main() {
+    theReportSaysWhetherHdr10PlusReachedTheWindow();
+    metadataFollowsDecodedPtsAndOutlivesQueueEntries();
+    aFrontBufferReturnsToOrdinaryQueueingBeforeDecoderHandover();
     theMagicIsAndroidsWindowMagic();
     performGetsOperation34WithThePayload();
     nothingIsClearedThatWasNeverSet();

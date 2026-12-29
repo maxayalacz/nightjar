@@ -1,6 +1,7 @@
 //! Unit tests for the RTP video queue (`RtpQueue`).
 
 use super::*;
+use crate::video::MAX_RTP_HEADER_SIZE;
 use crate::video::tests::config;
 
 /// More packets than a test block uses, so one word covers it whichever way it wraps.
@@ -11,7 +12,6 @@ fn packet(seq: u16) -> Packet {
         buf: vec![0u8; 64].into_boxed_slice(),
         len: 32,
         seq,
-        timestamp: 0,
         receive_time_us: 0,
         presentation_time_us: 0,
         rtp_timestamp: 0,
@@ -38,10 +38,9 @@ fn a_block_starting_at_or_above_0x8000_takes_its_first_packet_in_order() {
     for lowest in [0x8000u16, 0x8001, 0xFFFF, 0x0000] {
         let mut queue = queue_at(lowest);
         assert!(
-            queue.queue_packet(packet(lowest), false, false).is_ok(),
+            queue.queue_packet(packet(lowest), false).is_ok(),
             "lowest {lowest:#06x}"
         );
-        assert!(!queue.received_oos_data, "lowest {lowest:#06x}");
         assert_eq!(queue.next_contiguous_seq, lowest.wrapping_add(1));
     }
 }
@@ -50,14 +49,26 @@ fn a_block_starting_at_or_above_0x8000_takes_its_first_packet_in_order() {
 #[test]
 fn a_duplicate_is_rejected_under_reordering() {
     let mut queue = queue_at(0x8000);
-    assert!(queue.queue_packet(packet(0x8002), false, false).is_ok());
+    assert!(queue.queue_packet(packet(0x8002), false).is_ok());
     assert!(!queue.use_fast_queue_path);
     assert_eq!(queue.next_contiguous_seq, 0x8000);
-    assert!(queue.queue_packet(packet(0x8000), false, false).is_ok());
+    assert!(queue.queue_packet(packet(0x8000), false).is_ok());
     assert_eq!(queue.next_contiguous_seq, 0x8000);
-    assert!(queue.queue_packet(packet(0x8000), false, false).is_err());
-    assert!(queue.queue_packet(packet(0x8002), false, false).is_err());
+    assert!(queue.queue_packet(packet(0x8000), false).is_err());
+    assert!(queue.queue_packet(packet(0x8002), false).is_err());
     assert_eq!(queue.pending.len(), 2);
+}
+
+#[test]
+fn duplicates_on_both_sides_of_a_gap_are_rejected_across_sequence_wrap() {
+    let mut queue = queue_at(0xfffe);
+    for seq in [0xfffe, 0xffff, 0, 2, 1] {
+        assert!(queue.queue_packet(packet(seq), false).is_ok());
+    }
+    for seq in [0xfffe, 0xffff, 0, 1, 2] {
+        assert!(queue.queue_packet(packet(seq), false).is_err());
+    }
+    assert_eq!(queue.pending.len(), 5);
 }
 
 /// The presentation time is the timestamp's, whether computed for the block's first packet
@@ -67,8 +78,8 @@ fn a_blocks_packets_share_one_presentation_time() {
     let mut queue = queue_at(10);
     for (seq, timestamp) in [(10u16, 9000u32), (11, 9000), (12, 18000)] {
         let mut p = packet(seq);
-        p.timestamp = timestamp;
-        assert!(queue.queue_packet(p, false, false).is_ok());
+        p.rtp_timestamp = timestamp;
+        assert!(queue.queue_packet(p, false).is_ok());
     }
     let times: Vec<u64> = queue
         .pending
@@ -84,10 +95,10 @@ fn a_blocks_packets_share_one_presentation_time() {
 fn the_in_order_flag_drops_at_the_first_packet_out_of_order() {
     let mut queue = queue_at(10);
     for seq in [10u16, 11, 12] {
-        assert!(queue.queue_packet(packet(seq), false, false).is_ok());
+        assert!(queue.queue_packet(packet(seq), false).is_ok());
     }
     assert!(queue.use_fast_queue_path);
-    assert!(queue.queue_packet(packet(14), false, false).is_ok());
+    assert!(queue.queue_packet(packet(14), false).is_ok());
     assert!(!queue.use_fast_queue_path);
 }
 
@@ -191,6 +202,7 @@ fn multi_fec_block_0_loss_emits_no_stale_fec_status_and_notifies_frame_lost() {
 
     let frame2_block1 = av1_block_datagrams(2, 1, 1, 2, 110, 2, 20);
     rx.receive(&frame2_block1[0], 2000, &mut events);
+    rx.expire_reorder(3000, &mut events);
     assert!(
         !events
             .iter()
@@ -221,6 +233,7 @@ fn multi_fec_block_0_loss_emits_no_stale_fec_status_and_notifies_frame_lost() {
     let frame2 = av1_block_datagrams(2, 1, 0, 1, 110, 4, 20);
     rx.receive(&frame2[0], 3000, &mut events);
     rx.receive(&frame2[3], 3001, &mut events);
+    rx.expire_reorder(4001, &mut events);
     assert!(events.iter().any(|e| matches!(
         e,
         VideoEvent::Signal(VideoSignal::InvalidateFrames { first: 2, last: 2 })
@@ -228,7 +241,8 @@ fn multi_fec_block_0_loss_emits_no_stale_fec_status_and_notifies_frame_lost() {
     events.clear();
 
     let frame3_block1 = av1_block_datagrams(3, 1, 1, 2, 120, 2, 20);
-    rx.receive(&frame3_block1[0], 4000, &mut events);
+    rx.receive(&frame3_block1[0], 4100, &mut events);
+    rx.expire_reorder(5100, &mut events);
     let fec_statuses: Vec<_> = events
         .iter()
         .filter_map(|e| match e {

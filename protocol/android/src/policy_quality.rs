@@ -6,13 +6,14 @@ use jni::objects::{JBooleanArray, JClass, JString};
 use jni::sys::{JNI_FALSE, jboolean, jdouble, jfloat, jint, jintArray, jlong, jstring};
 use nightjar_core::http::foundation::{AbrAction, HostAbr};
 use nightjar_core::http::pace::{self, Measurement, PaceSearch};
-use nightjar_core::http::{jumbo_probe_passes, jumbo_probe_size};
+use nightjar_policy::choices::{BitrateMode, LowerBitrate};
 use nightjar_policy::quality::{
     self, AdaptiveQualityController, Bounds, DecodeTiming, Mode, Target,
 };
 use nightjar_policy::stats::Stats;
 use serde_json::{Value, json};
 
+use crate::http::new_jstring;
 use crate::native_api;
 use crate::policy::{int_array, jbool, non_neg_u32, non_neg_u64, shifted_u64};
 use crate::slab::MutexSlab;
@@ -37,6 +38,42 @@ fn mode_from_ordinal(ordinal: jint) -> Mode {
         3 => Mode::Battery,
         _ => Mode::Off,
     }
+}
+
+// The Android slider persists the computed target too. Its user-set flag tells us when
+// to pass zero here, the common representation for a target chosen by Nightjar.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarPolicyJni_bitrateMode(
+    mut env: JNIEnv,
+    _: JClass,
+    target_kbps: jint,
+    lower: JString,
+) -> jstring {
+    let saved = native_api::string(&mut env, &lower);
+    let mode = LowerBitrate::ALL
+        .into_iter()
+        .find(|value| saved.as_deref() == Some(value.as_str()))
+        .map_or(BitrateMode::Custom, |value| {
+            BitrateMode::from_saved(non_neg_u32(target_kbps), value)
+        });
+    new_jstring(&env, mode.as_str())
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarPolicyJni_bitrateAdjustment(
+    mut env: JNIEnv,
+    _: JClass,
+    mode: JString,
+    manual_kbps: jint,
+) -> jstring {
+    let selected = native_api::string(&mut env, &mode);
+    [BitrateMode::Auto, BitrateMode::Sooner, BitrateMode::Manual]
+        .into_iter()
+        .find(|value| selected.as_deref() == Some(value.as_str()))
+        .and_then(|value| value.settings(non_neg_u32(manual_kbps)))
+        .map_or(std::ptr::null_mut(), |(_, lower)| {
+            new_jstring(&env, lower.as_str())
+        })
 }
 
 // --- AdaptiveQualityController ---
@@ -281,6 +318,23 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarPolicyJni_quality
     handle: jlong,
 ) {
     QUALITY_SLAB.with(handle, |e| e.ctrl.suspend());
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarPolicyJni_canSmoothLoss(
+    _: JNIEnv,
+    _: JClass,
+    samples: jint,
+    hits: jint,
+    loss: jfloat,
+    received: jfloat,
+) -> jboolean {
+    jbool(nightjar_policy::health::can_smooth_loss(
+        non_neg_u32(samples) as usize,
+        non_neg_u32(hits) as usize,
+        loss,
+        received,
+    ))
 }
 
 #[unsafe(no_mangle)]
@@ -651,30 +705,6 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarPolicyJni_paceQua
         .and_then(|s| parse_measurement(&s))
         .is_some_and(|m| m.qualified());
     jbool(ok)
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarPolicyJni_paceJumboProbeSize(
-    _: JNIEnv,
-    _: JClass,
-    configured: jint,
-) -> jint {
-    jumbo_probe_size(u16::try_from(configured.max(0)).unwrap_or(u16::MAX)) as jint
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarPolicyJni_paceJumboPasses(
-    mut env: JNIEnv,
-    _: JClass,
-    jumbo_json: JString,
-    control_json: JString,
-) -> jboolean {
-    let Some(jumbo) = native_api::string(&mut env, &jumbo_json).and_then(|s| parse_measurement(&s))
-    else {
-        return JNI_FALSE;
-    };
-    let control = native_api::string(&mut env, &control_json).and_then(|s| parse_measurement(&s));
-    jbool(jumbo_probe_passes(&jumbo, control.as_ref()))
 }
 
 #[unsafe(no_mangle)]

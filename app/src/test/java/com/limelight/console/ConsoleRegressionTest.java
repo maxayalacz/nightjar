@@ -11,7 +11,6 @@ import android.app.Activity;
 import android.app.Application;
 import android.content.Context;
 import android.widget.ImageView;
-import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.recyclerview.widget.GridLayoutManager;
@@ -47,13 +46,7 @@ public class ConsoleRegressionTest {
     private final Context context = RuntimeEnvironment.getApplication();
 
     @Test
-    public void homeListAndTopFadeRecyclerViewExtendTopFadeIntoTopPadding() {
-        HomeList homeList = new HomeList(context);
-        homeList.setPadding(0, 96, 0, 48);
-        assertTrue(homeList.isPaddingOffsetRequired());
-        assertEquals(-96, homeList.getTopPaddingOffset());
-        assertEquals(0f, homeList.getBottomFadingEdgeStrength(), 0f);
-
+    public void aTelevisionsListsExtendTheirTopFadeIntoTheTopPadding() {
         TopFadeRecyclerView allGames = new TopFadeRecyclerView(context);
         allGames.setPadding(0, 72, 0, 24);
         assertTrue(allGames.isPaddingOffsetRequired());
@@ -106,7 +99,7 @@ public class ConsoleRegressionTest {
             Activity activity = controller.get();
             RecyclerView list = new RecyclerView(activity);
             GridLayoutManager grid = new GridLayoutManager(activity, 2);
-            ConsoleHomeListAdapter adapter = new ConsoleHomeListAdapter(activity, null, uuid -> null, null, false);
+            ConsoleHomeListAdapter adapter = new ConsoleHomeListAdapter(activity, null, uuid -> null, null);
             list.setLayoutManager(grid);
             list.setAdapter(adapter);
             HomeFocusManager focus = new HomeFocusManager(new HomeFocusManager.Host() {
@@ -165,8 +158,7 @@ public class ConsoleRegressionTest {
                 Robolectric.buildActivity(ToolbarIconTintTest.Screen.class).setup();
         try {
             Activity activity = controller.get();
-            AllGamesFactFilter filter = new AllGamesFactFilter(activity, new LinearLayout(activity),
-                    HomeModel::empty, () -> HomeModel.FILTER_ALL, reset -> { });
+            AllGamesFactFilter filter = new AllGamesFactFilter(activity, HomeModel::empty, () -> HomeModel.FILTER_ALL, reset -> { });
             ReflectionHelpers.callInstanceMethod(filter, "factsArrived");
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
             filter.destroy();
@@ -186,8 +178,8 @@ public class ConsoleRegressionTest {
         suspended.runningGameId = 42;
         suspended.sessionIdle = true;
         assertNotEquals("sessionIdle change must invalidate refreshedSignature",
-                ConsoleHomeActivity.signature(Collections.singletonList(running)),
-                ConsoleHomeActivity.signature(Collections.singletonList(suspended)));
+                LibraryActivity.signature(Collections.singletonList(running)),
+                LibraryActivity.signature(Collections.singletonList(suspended)));
     }
 
     @Test

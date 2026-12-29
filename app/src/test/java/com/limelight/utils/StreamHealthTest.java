@@ -9,6 +9,20 @@ public class StreamHealthTest {
         return new StreamHealth.Sample(time, fresh, 60, loss, 1, decode, host, display,
                 released, released, shown, heat, false);
     }
+    @Test public void autoOnlyRespondsToSustainedCurrentNetworkLoss() {
+        StreamHealth network = new StreamHealth();
+        StreamHealth decoder = new StreamHealth();
+        for (int n = 1; n <= 15; n++) {
+            float loss = n >= 12 ? 4 : 0;
+            network.add(sample(n * 1000L, true, loss, 4, 3, 2, 55, 55, 0));
+            decoder.add(sample(n * 1000L, true, loss, 21, 3, 2, 55, 55, 0));
+            if (n < 15) assertFalse(network.sustainedLoss(n * 1000L));
+        }
+        assertTrue(network.sustainedLoss(15_000));
+        assertFalse(decoder.sustainedLoss(15_000));
+        assertFalse(network.sustainedLoss(18_000));
+    }
+
     @Test public void hostEvidenceSaysWhetherItIncludesTheSend() {
         StreamHealth withSend = new StreamHealth();
         StreamHealth withoutSend = new StreamHealth();
@@ -95,6 +109,18 @@ public class StreamHealthTest {
         assertEquals(120_000, health.stallPeriodMs());
         // The last 30 seconds were healthy; only the rhythm is reported.
         assertEquals(java.util.Collections.singletonList(StreamHealth.Finding.PERIODIC), report.findings);
+    }
+    /** As nightjar-policy's a_router_that_leaves_its_channel_is_a_finding_while_it_does. */
+    @Test public void aRouterThatLeavesItsChannelIsAFindingWhileItDoes() {
+        ChannelScan.Beat beat = new ChannelScan.Beat(5_000, 225, 28);
+        StreamHealth health = new StreamHealth();
+        for (int n = 1; n <= 5; n++) {
+            health.add(new StreamHealth.Sample(n * 1000L, true, 60, 0, 1, 4, 3, 2, 60, 60, 60, 0, false, 0, -1,
+                    StreamHealth.Pictures.NONE, n < 5 ? beat : null));
+            StreamHealth.Report report = health.report(n * 1000L);
+            assertSame(n < 5 ? beat : null, report.channelScan);
+            assertEquals(n < 5, report.findings.contains(StreamHealth.Finding.PERIODIC));
+        }
     }
     @Test public void fewStallsAndContinuousLossAreNoRhythm() {
         assertEquals(0, scanRhythm(5).report(300_000).stallPeriodMs);

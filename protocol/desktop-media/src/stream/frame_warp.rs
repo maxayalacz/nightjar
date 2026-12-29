@@ -19,26 +19,34 @@
 //! fill's strength and the probe's reach, `frame_warp_v2`); the SDL renderer path draws the same
 //! mapping as triangles (`Mesh`, `render_texture`), without the probe. An identity shift takes
 //! each path's draw as it was.
+//!
+//! Motion cover (`nightjar_core::motion_cover`) goes the same way: while pictures are missing the
+//! predictor's shift moves the held one on to where they would be, and the presenter looks at it
+//! every refresh from when the next one is late.
 
 #[cfg(any(windows, test))]
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use nightjar_core::frame_warp::{FLAT, FrameWarp, Mask, Model, Status, Warp};
+use nightjar_core::frame_warp::{FLAT, FrameWarp, Mask, Model, Scanout, Status, Warp};
 #[cfg(test)]
 use nightjar_core::frame_warp::{MIN_DEPTH, source_homography};
 #[cfg(test)]
 use sdl3_sys::everything::SDL_FRect;
 
 use super::frame_warp_v2::Refusal;
+use super::overlay::Wording;
 use crate::config::{HostRecord, NOTICE_FRAME_WARP_UNAVAILABLE};
-use crate::strings::tr;
+use crate::strings::{en, tr};
 
 /// The HUD masks the presenter draws, the most the protocol sends (`MAX_MASK_EDGE` cells a side).
 pub const MASK_EDGE: u16 = rubylight_protocol::frame_warp::MAX_MASK_EDGE;
 /// The least move of the shift, in picture pixels, that presents the held picture again.
 pub const REPEAT_STEP: f32 = 0.25;
+/// The least move of the off-diagonal homography cross terms (`[h01, h10]`) that presents the
+/// held picture again, matching Android's `kFrameWarpRedrawCross`.
+pub const REPEAT_CROSS: f32 = 1e-4;
 /// The most HUD rectangles the SDL renderer path draws; a finer mask is drawn coarser.
 pub const MAX_HUD_RECTS: usize = 1024;
 /// Frame Warp's HLSL, which the HLSL shaders include as `frame_warp.hlsl` (`hlsl`).
@@ -107,8 +115,9 @@ pub struct WarpDraw {
     pub lens: [f32; 4],
     /// The cells that stay in place; None for none.
     pub hud: Option<Arc<Hud>>,
-    /// The edge fill's strength and the HUD probe's reach, then the confidence and the flags, as
-    /// the predictor gave them (`Warp::v2`, drawn as `v2_row`).
+    /// The edge fill's strength, the HUD probe's reach in mask cells, and the off-diagonal 3x3
+    /// rotational homography cross terms `[h01, h10]`, as the predictor gave them (`Warp::v2`,
+    /// drawn as `v2_row`).
     pub v2: [f32; 4],
 }
 
@@ -173,12 +182,40 @@ impl WarpDraw {
 /// `y` holding cell `x` in bit `x % 8`. Returns the row's bytes and the rows.
 pub fn mask_bytes(mask: &Mask) -> (usize, Vec<u8>) {
     let row = Mask::stride(mask.width) * 4;
-    let mut bytes: Vec<u8> = mask
-        .words
-        .iter()
-        .flat_map(|word| word.to_le_bytes())
-        .collect();
-    bytes.resize(row * usize::from(mask.height), 0);
+    let total = row * usize::from(mask.height);
+    let copy_words = mask.words.len().min(total / 4);
+    let mut bytes = Vec::with_capacity(total);
+    #[cfg(target_endian = "little")]
+    {
+        let copied = copy_words * 4;
+        if copied > 0 {
+            // SAFETY: `mask.words[..copy_words]` is valid for `copied` bytes and `bytes` has
+            // capacity `total >= copied`; on little-endian targets `u32` has identical byte
+            // representation to `u32::to_le_bytes()`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    mask.words.as_ptr().cast::<u8>(),
+                    bytes.as_mut_ptr(),
+                    copied,
+                );
+            }
+        }
+        if copied < total {
+            // SAFETY: `bytes` has capacity `total`, so `copied..total` is a valid writable tail.
+            unsafe {
+                std::ptr::write_bytes(bytes.as_mut_ptr().add(copied), 0, total - copied);
+            }
+        }
+        // SAFETY: both `0..copied` and `copied..total` were initialized above.
+        unsafe { bytes.set_len(total) };
+    }
+    #[cfg(not(target_endian = "little"))]
+    {
+        for &word in &mask.words[..copy_words] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes.resize(total, 0);
+    }
     (row, bytes)
 }
 
@@ -201,20 +238,25 @@ fn row_runs(words: &[u32], width: u16, out: &mut Vec<(u16, u16)>) {
         if base >= width {
             break;
         }
+        let rem = width - base;
         // Cells past the width are clear, so a run ends at the width at the latest.
-        let valid = if width - base >= 32 {
-            u64::from(u32::MAX)
+        let bits = if rem >= 32 {
+            word
         } else {
-            (1u64 << (width - base)) - 1
+            word & ((1u32 << rem) - 1)
         };
-        let bits = u64::from(word) & valid;
+        if bits == 0 {
+            if let Some(first) = start.take() {
+                out.push((first as u16, (base - first) as u16));
+            }
+            continue;
+        }
+        if bits == u32::MAX && start.is_some() {
+            continue;
+        }
         let mut at = 0u32;
         while at < 32 {
-            let looking = if start.is_none() {
-                bits
-            } else {
-                !bits & u64::from(u32::MAX)
-            };
+            let looking = if start.is_none() { bits } else { !bits };
             let rest = looking >> at;
             if rest == 0 {
                 break;
@@ -238,11 +280,12 @@ fn row_runs(words: &[u32], width: u16, out: &mut Vec<(u16, u16)>) {
 /// growing that rectangle down. Every set cell is in exactly one rectangle.
 pub fn cell_rects(mask: &Mask) -> Vec<CellRect> {
     let stride = Mask::stride(mask.width);
-    let mut done = Vec::new();
+    let row_cap = usize::from(mask.width / 2).clamp(8, 128);
+    let mut done = Vec::with_capacity(row_cap * 2);
     // Rectangles that reach the row above, by first column.
-    let mut open: Vec<CellRect> = Vec::new();
-    let mut next = Vec::new();
-    let mut runs = Vec::new();
+    let mut open: Vec<CellRect> = Vec::with_capacity(row_cap);
+    let mut next: Vec<CellRect> = Vec::with_capacity(row_cap);
+    let mut runs: Vec<(u16, u16)> = Vec::with_capacity(row_cap);
     for y in 0..mask.height {
         let start = usize::from(y) * stride;
         let Some(words) = mask.words.get(start..start + stride) else {
@@ -250,25 +293,29 @@ pub fn cell_rects(mask: &Mask) -> Vec<CellRect> {
         };
         row_runs(words, mask.width, &mut runs);
         next.clear();
-        let mut above = open.drain(..).peekable();
+        let mut idx = 0usize;
+        let open_len = open.len();
         for &(x, w) in &runs {
             // The open rectangles left of this run end above it.
-            while above.peek().is_some_and(|r| r.x < x) {
-                done.push(above.next().expect("peeked"));
+            while idx < open_len && open[idx].x < x {
+                done.push(open[idx]);
+                idx += 1;
             }
-            match above.peek() {
-                Some(r) if r.x == x && r.w == w => {
-                    let mut grown = above.next().expect("peeked");
-                    grown.h += 1;
-                    next.push(grown);
-                }
-                _ => next.push(CellRect { x, y, w, h: 1 }),
+            if idx < open_len && open[idx].x == x && open[idx].w == w {
+                let mut grown = open[idx];
+                idx += 1;
+                grown.h += 1;
+                next.push(grown);
+            } else {
+                next.push(CellRect { x, y, w, h: 1 });
             }
         }
-        done.extend(above);
+        if idx < open_len {
+            done.extend_from_slice(&open[idx..open_len]);
+        }
         std::mem::swap(&mut open, &mut next);
     }
-    done.append(&mut open);
+    done.extend_from_slice(&open);
     done
 }
 
@@ -312,6 +359,8 @@ use mesh::{LENS_ERROR, MAX_LENS_CELLS, lens_bend, lens_cells};
 /// When the display waits and when the next picture is expected, for `Repeat::decide`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Timing {
+    /// Object motion on screen, when this refresh can update it.
+    pub residual_shown: Option<f32>,
     pub refresh_us: u64,
     /// The present waits for the refresh (V-Sync): a repeat must leave the next picture's refresh to it.
     pub vsync: bool,
@@ -319,46 +368,116 @@ pub struct Timing {
     pub next_picture_us: Option<u64>,
 }
 
-/// Presents the held picture again when the shift moved by `REPEAT_STEP` since the last present:
-/// at most once a refresh, and never into the refresh the next picture is expected for.
+/// Presents the held picture again when the shift moved by `REPEAT_STEP` (or off-diagonal
+/// homography cross terms moved by `REPEAT_CROSS`) since the last present: at most once a
+/// refresh, and never into the refresh the next picture is expected for.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Repeat {
     last_present_us: Option<u64>,
     last_pixels: [f32; 2],
+    last_cross: [f32; 2],
+    /// h00 and h11 relative to the identity, for a turn along the panel's scan.
+    last_diagonal: [f32; 2],
     /// A check that found nothing to present waits until then.
     next_check_us: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RepeatDecision {
+    NotDue,
+    Unchanged,
+    WaitNextPicture,
+    Redraw,
 }
 
 impl Repeat {
     /// A present went out at `at_us` with the shift `pixels`.
     pub fn presented(&mut self, at_us: u64, pixels: [f32; 2]) {
+        self.presented_with_cross(at_us, pixels, [0.0; 2]);
+    }
+
+    /// A present went out at `at_us` with the shift `pixels` and off-diagonal homography cross
+    /// terms `cross` (`[h01, h10]`).
+    pub fn presented_with_cross(&mut self, at_us: u64, pixels: [f32; 2], cross: [f32; 2]) {
         self.last_present_us = Some(at_us);
         self.last_pixels = pixels;
+        self.last_cross = cross;
+        self.last_diagonal = [0.0; 2];
+        // Clear any late-picture deferral left over from an earlier picture so a fresh present
+        // is eligible on its very next refresh.
+        self.next_check_us = 0;
     }
 
     pub fn last_pixels(&self) -> [f32; 2] {
         self.last_pixels
     }
 
+    pub fn last_cross(&self) -> [f32; 2] {
+        self.last_cross
+    }
+
     /// When to look again: a refresh after the last present, or the later check.
     pub fn due_us(&self, refresh_us: u64) -> Option<u64> {
         self.last_present_us
-            .map(|last| (last + refresh_us).max(self.next_check_us))
+            .map(|last| last.saturating_add(refresh_us).max(self.next_check_us))
     }
 
     /// Whether to present the held picture again now, its shift `pixels` now.
     pub fn decide(&mut self, now_us: u64, pixels: [f32; 2], timing: Timing) -> bool {
+        self.decide_with_cross(now_us, pixels, [0.0; 2], timing)
+    }
+
+    /// Whether to present the held picture again now, its shift `pixels` and cross terms `cross`
+    /// now.
+    pub fn decide_with_cross(
+        &mut self,
+        now_us: u64,
+        pixels: [f32; 2],
+        cross: [f32; 2],
+        timing: Timing,
+    ) -> bool {
+        self.decide_outcome(now_us, pixels, cross, [0.0; 2], false, timing)
+            == RepeatDecision::Redraw
+    }
+
+    fn decide_outcome(
+        &mut self,
+        now_us: u64,
+        pixels: [f32; 2],
+        cross: [f32; 2],
+        diagonal: [f32; 2],
+        objects_changed: bool,
+        timing: Timing,
+    ) -> RepeatDecision {
         let refresh = timing.refresh_us.max(1);
         let Some(due) = self.due_us(refresh) else {
-            return false;
+            return RepeatDecision::NotDue;
         };
         if now_us < due {
-            return false;
+            return RepeatDecision::NotDue;
         }
-        let moved = (pixels[0] - self.last_pixels[0]).hypot(pixels[1] - self.last_pixels[1]);
-        if moved < REPEAT_STEP {
+        // Returning from a non-identity presentation (even a sub-step 0.1 px displacement) to exact
+        // identity once the predictor becomes inactive gets one final redraw so the held frame does
+        // not stay shifted or spin repeat wakes forever.
+        let returning_to_identity = pixels == [0.0, 0.0]
+            && cross == [0.0, 0.0]
+            && (self.last_pixels != [0.0, 0.0] || self.last_cross != [0.0, 0.0]);
+        let dx = pixels[0] - self.last_pixels[0];
+        let dy = pixels[1] - self.last_pixels[1];
+        let moved_within = dx * dx + dy * dy < REPEAT_STEP * REPEAT_STEP;
+        let cdx = cross[0] - self.last_cross[0];
+        let cdy = cross[1] - self.last_cross[1];
+        let cross_within = cdx * cdx + cdy * cdy < REPEAT_CROSS * REPEAT_CROSS;
+        let diagonal_within = (diagonal[0] - self.last_diagonal[0]).abs() < REPEAT_CROSS
+            && (diagonal[1] - self.last_diagonal[1]).abs() < REPEAT_CROSS;
+        if !objects_changed
+            && !returning_to_identity
+            && moved_within
+            && cross_within
+            && diagonal_within
+        {
             self.next_check_us = now_us + refresh;
-            return false;
+            return RepeatDecision::Unchanged;
         }
         if let Some(next) = timing.next_picture_us {
             let guard = if timing.vsync { refresh } else { refresh / 2 };
@@ -366,10 +485,10 @@ impl Repeat {
             if !late && next < now_us + guard {
                 // The next picture takes this refresh; look again once it is late.
                 self.next_check_us = next + refresh / 2 + 1;
-                return false;
+                return RepeatDecision::WaitNextPicture;
             }
         }
-        true
+        RepeatDecision::Redraw
     }
 }
 
@@ -382,14 +501,27 @@ struct Held {
 
 /// Maximum mid-scanout forward prediction lead applied on desktop displays (half a refresh,
 /// capped at 8 ms).
-pub const MAX_DESKTOP_SCANOUT_LEAD: Duration = Duration::from_millis(8);
+pub const MAX_DESKTOP_SCANOUT_LEAD: Duration = nightjar_core::frame_warp::MAX_MIDPOINT;
+
+fn rotation(
+    natural: sdl3_sys::everything::SDL_DisplayOrientation,
+    current: sdl3_sys::everything::SDL_DisplayOrientation,
+) -> Option<u8> {
+    use sdl3_sys::everything::SDL_DisplayOrientation as Orientation;
+    let turns = |orientation| match orientation {
+        Orientation::PORTRAIT => Some(0u8),
+        Orientation::LANDSCAPE => Some(1),
+        Orientation::PORTRAIT_FLIPPED => Some(2),
+        Orientation::LANDSCAPE_FLIPPED => Some(3),
+        _ => None,
+    };
+    Some((turns(current)? + 4 - turns(natural)?) % 4)
+}
 
 /// Frame Warp on the presenting thread for one stream.
 pub struct Presenter {
     warp: Arc<FrameWarp>,
     held: Option<Held>,
-    /// The shift the next present of the held picture uses (a repeat's check), instead of a new one.
-    pending: Option<Shift>,
     /// The shift of the last draw, for `presented`.
     drawn: Shift,
     /// The input count (`FrameWarp::input_seq`) the last present's shift saw.
@@ -400,7 +532,16 @@ pub struct Presenter {
     locked: bool,
     /// Consistent forward prediction lead toward mid-scanout applied across normal draws and
     /// repeat checks so none of them jump backwards relative to another.
-    scanout_lead: Duration,
+    scanout: Scanout,
+    display_changed: bool,
+    /// `(input_seq, locked)` snapshot at which repeat checks proved stationary, disarming idle
+    /// repeat wakeups until new input, stick deflection, lock-state change, or a new picture.
+    stationary: Option<(u32, bool)>,
+    /// Previous unchanged sub-step peek `(pixels, cross, input_seq)` so a stationary sub-step
+    /// shift settles and disarms while an in-flight fade continues advancing.
+    last_unchanged_peek: Option<([f32; 2], [f32; 2], u32)>,
+    /// The held picture has stood in for later ones as long as it may: no more looks for them.
+    cover_over: bool,
 }
 
 /// A shift and the input count (`FrameWarp::input_seq`) read before it was computed.
@@ -415,52 +556,87 @@ impl Presenter {
         Self {
             warp,
             held: None,
-            pending: None,
             drawn: Shift::default(),
             presented_seq: 0,
             hud: None,
             mask_known: None,
             repeat: Repeat::default(),
             locked: false,
-            scanout_lead: Duration::ZERO,
+            scanout: Scanout::default(),
+            display_changed: true,
+            stationary: None,
+            last_unchanged_peek: None,
+            cover_over: false,
         }
     }
 
     /// Half a display refresh toward mid-scanout, capped at [`MAX_DESKTOP_SCANOUT_LEAD`].
     pub fn scanout_lead_for_refresh(refresh_hz: f32) -> Duration {
-        let refresh_us = (1_000_000.0 / refresh_hz.max(1.0)) as u64;
-        Duration::from_micros(refresh_us / 2).min(MAX_DESKTOP_SCANOUT_LEAD)
+        Scanout::midpoint(refresh_hz)
     }
 
     /// Configures the consistent scanout prediction lead (clamped to `MAX_SCANOUT_LEAD`) used by
     /// [`Self::draw`] and [`Self::repeat_now`].
     pub fn set_scanout_lead(&mut self, lead: Duration) {
-        self.scanout_lead = lead.min(nightjar_core::frame_warp::MAX_SCANOUT_LEAD);
+        self.scanout.lead = lead.min(nightjar_core::frame_warp::MAX_SCANOUT_LEAD);
     }
 
     /// Updates [`Self::scanout_lead`] from the active display's refresh rate.
     pub fn set_refresh_hz(&mut self, refresh_hz: f32) {
-        self.scanout_lead = Self::scanout_lead_for_refresh(refresh_hz);
+        self.scanout.lead = Self::scanout_lead_for_refresh(refresh_hz);
     }
 
     /// Current forward prediction lead toward display scanout.
     pub fn scanout_lead(&self) -> Duration {
-        self.scanout_lead
+        self.scanout.lead
     }
 
-    /// The shift of picture `frame` drawn at `now`, counted as drawn.
-    fn shift(&self, frame: u32, now: Instant) -> Shift {
-        let input_seq = self.warp.input_seq();
-        Shift {
-            warp: self.warp.warp_at(frame, now),
-            input_seq,
+    pub(super) fn display_changed(&mut self) {
+        self.scanout.rotation = None;
+        self.display_changed = true;
+    }
+
+    /// Ask SDL once per display. Without a physical refresh rate or either orientation
+    /// keep the same midpoint prediction for the whole picture.
+    ///
+    /// # Safety
+    /// `window` is the renderer's live window (or null) on the presenting thread.
+    pub(super) unsafe fn set_display(
+        &mut self,
+        window: *mut sdl3_sys::everything::SDL_Window,
+        reported: bool,
+    ) {
+        use sdl3_sys::everything::*;
+        if !reported || window.is_null() {
+            self.display_changed();
+            return;
+        }
+        if !self.display_changed || !self.warp.warps() {
+            return;
+        }
+        self.display_changed = false;
+        // SAFETY: the live window above, and SDL restricts the display queries to the main thread.
+        unsafe {
+            // SDL substitutes landscape for both answers on drivers that do
+            // not report rotation. Those must keep the midpoint prediction.
+            if SDL_IsMainThread()
+                && matches!(crate::sdl::video_driver().as_str(), "windows" | "wayland")
+            {
+                let display = SDL_GetDisplayForWindow(window);
+                self.scanout.rotation = rotation(
+                    SDL_GetNaturalDisplayOrientation(display),
+                    SDL_GetCurrentDisplayOrientation(display),
+                );
+            }
         }
     }
 
     /// The decoder's picture `number` goes on the screen; `ready_us` is when it was decoded.
     pub fn picture(&mut self, number: u32, ready_us: u64) {
         self.held = Some(Held { number, ready_us });
-        self.pending = None;
+        self.stationary = None;
+        self.last_unchanged_peek = None;
+        self.cover_over = false;
     }
 
     /// Takes a new HUD mask, if one came.
@@ -473,44 +649,92 @@ impl Presenter {
 
     /// The draw of this present of the held picture, predicted forward by [`Self::scanout_lead`].
     pub fn draw(&mut self) -> WarpDraw {
-        self.draw_at(Instant::now() + self.scanout_lead)
+        self.draw_with_lead(self.scanout.lead)
     }
 
     /// As [`Self::draw`], predicting forward by `lead` (clamped to `MAX_SCANOUT_LEAD`) toward
     /// the target display scanout instant so stick/gyro turns reflect scanout time.
     pub fn draw_with_lead(&mut self, lead: Duration) -> WarpDraw {
-        self.draw_at(Instant::now() + lead.min(nightjar_core::frame_warp::MAX_SCANOUT_LEAD))
+        self.poll_mask();
+        self.latch(
+            Instant::now(),
+            Scanout {
+                lead,
+                ..self.scanout
+            },
+        )
     }
 
     pub fn draw_at(&mut self, now: Instant) -> WarpDraw {
         self.poll_mask();
-        let shift = match (self.pending.take(), self.held) {
-            (Some(shift), _) => shift,
-            (None, Some(held)) => self.shift(held.number, now),
-            (None, None) => Shift {
-                warp: Warp::default(),
-                input_seq: self.warp.input_seq(),
-            },
+        self.latch(now, Scanout::default())
+    }
+
+    // A repeat check may precede the swap-chain wait. Re-read input after the wait
+    // and HUD preparation, and count only this draw.
+    fn latch(&mut self, now: Instant, scanout: Scanout) -> WarpDraw {
+        self.drawn = Shift {
+            input_seq: self.warp.input_seq(),
+            warp: self.held.map_or_else(Warp::default, |held| {
+                self.warp.warp_for_scanout(held.number, now, scanout)
+            }),
         };
-        self.drawn = shift;
-        WarpDraw::of(&shift.warp, self.hud.as_ref())
+        WarpDraw::of(&self.drawn.warp, self.hud.as_ref())
     }
 
     /// The present of the last draw went out at `at_us`.
     pub fn presented(&mut self, at_us: u64) {
-        self.repeat.presented(at_us, self.drawn.warp.pixels);
+        let (pixels, cross) = if self.drawn.warp.active {
+            (
+                self.drawn.warp.pixels,
+                [self.drawn.warp.v2[2], self.drawn.warp.v2[3]],
+            )
+        } else {
+            ([0.0; 2], [0.0; 2])
+        };
+        self.repeat.presented_with_cross(at_us, pixels, cross);
+        let lens = self.drawn.warp.lens;
+        self.repeat.last_diagonal = [lens[2] - 1.0, lens[3] - 1.0];
         self.presented_seq = self.drawn.input_seq;
+        self.stationary = None;
+        self.last_unchanged_peek = None;
     }
 
     /// When the held picture may go out again, for the loop's wait: None while nothing is held,
-    /// and unless the last present was shifted, or the model is locked and input
-    /// that can move the shift was sent since that present's shift (`FrameWarp::input_seq`) or
-    /// the stick is held out of its dead zone. Otherwise the shift stays where it was drawn, so
-    /// an idle stream does not wake every refresh to find that out.
+    /// once a repeat check has proved the held frame stationary (until new input, stick
+    /// deflection, lock change, or a new picture arrives), or when the last present was identity
+    /// with no new input since (`FrameWarp::input_seq`) and no deflected stick. With motion cover,
+    /// also from when the next picture is late.
     pub fn repeat_due_us(&self, refresh_us: u64) -> Option<u64> {
+        match (self.input_due_us(refresh_us), self.cover_due_us(refresh_us)) {
+            (Some(input), Some(cover)) => Some(input.min(cover)),
+            (input, cover) => input.or(cover),
+        }
+    }
+
+    /// [`Self::repeat_due_us`] for motion cover.
+    fn cover_due_us(&self, refresh_us: u64) -> Option<u64> {
+        let held = self
+            .held
+            .filter(|_| !self.cover_over && self.warp.covers())?;
+        let late_us = held.ready_us.saturating_add(self.warp.period_us());
+        self.repeat.due_us(refresh_us).map(|due| due.max(late_us))
+    }
+
+    /// [`Self::repeat_due_us`] for the input.
+    fn input_due_us(&self, refresh_us: u64) -> Option<u64> {
         self.held.as_ref()?;
-        let moved = self.repeat.last_pixels() != [0.0, 0.0];
-        let input = (self.locked || self.warp.gyro_locked())
+        let locked_now = self.locked || self.warp.gyro_locked();
+        if let Some((seq, locked_then)) = self.stationary
+            && self.warp.input_seq() == seq
+            && locked_now == locked_then
+            && !self.warp.stick_deflected()
+        {
+            return None;
+        }
+        let moved =
+            self.repeat.last_pixels() != [0.0, 0.0] || self.repeat.last_cross() != [0.0, 0.0];
+        let input = locked_now
             && (self.warp.input_seq() != self.presented_seq || self.warp.stick_deflected());
         if !moved && !input {
             return None;
@@ -522,7 +746,7 @@ impl Presenter {
     /// picture is one already waiting, if any; the held picture's arrival plus `frame_us` (one
     /// frame of the stream) is expected too.
     pub fn repeat_now(&mut self, now_us: u64, timing: Timing, frame_us: u64) -> bool {
-        self.repeat_at(now_us, Instant::now() + self.scanout_lead, timing, frame_us)
+        self.repeat_at(now_us, Instant::now(), timing, frame_us)
     }
 
     fn repeat_at(&mut self, now_us: u64, now: Instant, timing: Timing, frame_us: u64) -> bool {
@@ -533,26 +757,70 @@ impl Presenter {
         {
             return false;
         }
-        let expected = held.ready_us + frame_us;
-        let next_picture_us = Some(
-            timing
-                .next_picture_us
-                .map_or(expected, |waiting| waiting.min(expected)),
-        );
+        self.cover_over = now_us > held.ready_us.saturating_add(self.warp.longest_cover_us());
+        let expected = held.ready_us.saturating_add(frame_us);
+        // A queued picture owns its refresh even when the expected one was lost.
+        let next_picture_us = timing.next_picture_us.or(Some(expected));
+        // Sample `input_seq` BEFORE peeking so concurrent input arriving during or after the peek
+        // always invalidates any stationary disarm recorded below.
+        let seq_before = self.warp.input_seq();
+        let locked_now = self.locked || self.warp.gyro_locked();
         // Deciding counts nothing; only a repeat that goes out is counted as drawn.
-        let peeked = self.warp.peek_at(held.number, now);
-        let again = self.repeat.decide(
+        let peeked = self.warp.peek_for_scanout(held.number, now, self.scanout);
+        let (peek_pixels, peek_cross) = if peeked.active {
+            (peeked.pixels, [peeked.v2[2], peeked.v2[3]])
+        } else {
+            ([0.0; 2], [0.0; 2])
+        };
+        let decision = self.repeat.decide_outcome(
             now_us,
-            peeked.pixels,
+            peek_pixels,
+            peek_cross,
+            [peeked.lens[2] - 1.0, peeked.lens[3] - 1.0],
+            timing
+                .residual_shown
+                .is_some_and(|shown| self.warp.residual_at(now + self.scanout.lead) != shown),
             Timing {
                 next_picture_us,
                 ..timing
             },
         );
-        if again {
-            self.pending = Some(self.shift(held.number, now));
+        match decision {
+            RepeatDecision::Redraw => {
+                self.stationary = None;
+                self.last_unchanged_peek = None;
+                true
+            }
+            RepeatDecision::Unchanged => {
+                let matches_last_present = peek_pixels == self.repeat.last_pixels()
+                    && peek_cross == self.repeat.last_cross();
+                let matches_prev_peek =
+                    self.last_unchanged_peek == Some((peek_pixels, peek_cross, seq_before));
+                if (matches_last_present && (peeked.active || !locked_now)) || matches_prev_peek {
+                    self.stationary = Some((seq_before, locked_now));
+                    self.last_unchanged_peek = None;
+                } else {
+                    self.last_unchanged_peek = Some((peek_pixels, peek_cross, seq_before));
+                }
+                false
+            }
+            RepeatDecision::NotDue | RepeatDecision::WaitNextPicture => {
+                self.stationary = None;
+                self.last_unchanged_peek = None;
+                false
+            }
         }
-        again
+    }
+
+    /// Whether the picture follows the input: Frame Warp moves the camera now (its model is
+    /// locked by mouse, stick, or gyro, or still fading out).
+    pub fn leads(&self) -> bool {
+        self.warp.leads()
+    }
+
+    /// Object motion for the last camera draw.
+    pub fn reprojection(&self) -> nightjar_core::reprojection::Plan {
+        self.warp.reprojection()
     }
 
     /// A model from the host: the log line when it locked or unlocked.
@@ -561,10 +829,12 @@ impl Presenter {
         if std::mem::replace(&mut self.locked, locked) == locked {
             return None;
         }
+        self.stationary = None;
+        self.last_unchanged_peek = None;
         Some(if locked {
             format!(
                 "nightjar: Frame Warp: locked ({}), the picture follows the input",
-                locked_text(model)
+                locked_text(Wording::English, model)
             )
         } else {
             "nightjar: Frame Warp: unlocked, learning again".to_owned()
@@ -577,27 +847,44 @@ impl Presenter {
 }
 
 /// The input a locked model follows and its gain.
-fn locked_text(model: &Model) -> String {
+fn locked_text(say: Wording, model: &Model) -> String {
     let gain = |g: [f32; 2]| g[0].abs().max(g[1].abs());
     let mut parts = Vec::new();
     if model.mouse_locked {
-        parts.push(format!("{:.2} px/count", gain(model.mouse_gain)));
+        let gain = format!("{:.2}", gain(model.mouse_gain));
+        parts.push(say.fill(en("{} px/count"), &[&gain]));
     }
     if model.stick_locked {
-        parts.push(format!("{:.0} px/s", gain(model.stick_gain)));
+        let gain = format!("{:.0}", gain(model.stick_gain));
+        parts.push(say.fill(en("{} px/s"), &[&gain]));
     }
     if let Some(degrees) = nightjar_core::frame_warp::field_of_view(model) {
-        parts.push(format!("{degrees:.0} degree lens"));
+        parts.push(say.fill(en("{} degree lens"), &[&format!("{degrees:.0}")]));
     }
     parts.join(", ")
+}
+
+/// The statistics overlay's line about motion cover, for a stream with the setting on: `None` for
+/// `status` when the PC does not offer it.
+pub(crate) fn cover_line(
+    say: Wording,
+    status: Option<nightjar_core::motion_cover::Status>,
+) -> String {
+    match status {
+        None => say.word(en("not offered by the PC")).to_owned(),
+        Some(status) => say.fill(
+            en("{0} covered in {1} gaps"),
+            &[&status.pictures, &status.gaps],
+        ),
+    }
 }
 
 /// The statistics overlay's Frame Warp line: what the host's model locked (with the gyro and how
 /// sure the host is, `frame_warp_v2::locked_clauses`), its lag and the shift, "learning" before
 /// it locks, or "not offered by the PC".
-pub fn status_line(status: Option<&Status>) -> String {
+pub(crate) fn status_line(say: Wording, status: Option<&Status>) -> String {
     let Some(status) = status else {
-        return "not offered by the PC".to_owned();
+        return say.word(en("not offered by the PC")).to_owned();
     };
     let gyro_locked = status
         .v2
@@ -606,32 +893,37 @@ pub fn status_line(status: Option<&Status>) -> String {
     let Some(model) = status.model.filter(|m| m.locked() || gyro_locked) else {
         return match status.model {
             Some(model) if model.confidence > 0.0 => {
-                format!("learning ({:.0}% fit)", model.confidence * 100.0)
+                let fit = format!("{:.0}", model.confidence * 100.0);
+                say.fill(en("learning ({}% fit)"), &[&fit])
             }
-            _ => "learning".to_owned(),
+            _ => say.word(en("learning")).to_owned(),
         };
     };
     let shift = status.pixels[0].hypot(status.pixels[1]);
-    let base = locked_text(&model);
-    let clauses = super::frame_warp_v2::locked_clauses(status);
+    let base = locked_text(say, &model);
+    let clauses = super::frame_warp_v2::locked_clauses(say, status);
     let summary = if base.is_empty() {
         clauses.trim_start_matches(", ").to_owned()
     } else {
         format!("{base}{clauses}")
     };
-    let mut line = format!(
-        "locked {summary}, lag {:.0} ms, shift {shift:.0} px (peak {:.0})",
-        f64::from(model.lag_us) / 1000.0,
-        status.peak
+    let mut line = say.fill(
+        en("locked {0}, lag {1} ms, shift {2} px (peak {3})"),
+        &[
+            &summary,
+            &format!("{:.0}", f64::from(model.lag_us) / 1000.0),
+            &format!("{shift:.0}"),
+            &format!("{:.0}", status.peak),
+        ],
     );
     if status.mask_cells > 0 {
-        line.push_str(&format!(", HUD {} cells", status.mask_cells));
+        line.push_str(&say.fill(en(", HUD {} cells"), &[&status.mask_cells]));
     }
     line
 }
 
 /// The notice that this PC doesn't offer Frame Warp, or that it needs the current version here and
-/// there (`Refusal`), once per PC like the PyroWave fallback's (`pyrowave_notice`): the first
+/// there (`Refusal`), once per PC: the first
 /// stream from it with the setting on and Frame Warp refused says it, then nothing until Frame
 /// Warp runs there again. Returns the text and whether `record` changed.
 pub fn frame_warp_notice(

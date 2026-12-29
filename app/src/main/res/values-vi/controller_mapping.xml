@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="controller_mapping_title">Gán lại nút</string>
-    <string name="controller_mapping_summary">Gán lại nút và cần điều khiển hoặc đổi loại tay cầm báo về PC khi trò chơi hiển thị sai biểu tượng nút.</string>
-    <string name="controller_mapping_intro">Nhấn “Gán một nút”, rồi nhấn nút trên tay cầm điều khiển cần gán lại.\nThay đổi áp dụng cho stream tiếp theo.</string>
-    <string name="controller_mapping_waiting">Hãy kết nối tay cầm điều khiển rồi nhấn “Gán một nút”.</string>
-    <string name="controller_mapping_unnamed">Tay cầm điều khiển</string>
+    <string name="controller_mapping_summary">Gán lại nút và cần analog, hoặc đổi loại tay cầm báo về PC khi trò chơi hiện sai biểu tượng nút.</string>
+    <string name="controller_mapping_intro">Nhấn “Gán một nút”, rồi nhấn nút trên tay cầm cần gán lại.\nThay đổi áp dụng cho stream tiếp theo.</string>
+    <string name="controller_mapping_waiting">Hãy kết nối tay cầm rồi nhấn “Gán một nút”.</string>
+    <string name="controller_mapping_unnamed">Tay cầm</string>
     <string name="controller_mapping_none">Tất cả các nút đang dùng cách gán mặc định.</string>
     <string name="controller_mapping_row">Gửi %1$s</string>
     <string name="controller_mapping_choose">%1$s gửi…</string>
     <string name="controller_mapping_default">%1$s (mặc định)</string>
     <string name="controller_mapping_disabled">Không có</string>
-    <string name="controller_mapping_reset">Đặt lại tay cầm điều khiển này</string>
+    <string name="controller_mapping_reset">Đặt lại tay cầm này</string>
     <string name="controller_button_left_stick">Nhấn cần analog trái</string>
     <string name="controller_button_right_stick">Nhấn cần analog phải</string>
     <string name="controller_button_start">Start</string>
@@ -19,9 +19,15 @@
     <string name="controller_button_number">Nút %1$d</string>
     <string name="controller_button_touchpad">Nhấn bàn di chuột</string>
     <string name="controller_button_misc">Chia sẻ / Chụp</string>
-    <string name="controller_button_paddle">Nút sau %1$d</string>
+    <string name="controller_button_paddle">Nút lưng %1$d</string>
     <string name="controller_connect_as">Kết nối dưới dạng</string>
     <string name="controller_connect_as_automatic">Tự động</string>
     <string name="controller_connect_as_xbox_summary">Xbox (không có cảm biến chuyển động và bàn di chuột)</string>
     <string name="controller_button_scan">Nút phụ %1$s</string>
+    <string name="controller_remaps_summary">Chỉ gán lại các nút, nút lưng, cần analog và cò của tay cầm tại đây. Phần còn lại theo cài đặt chính. Thay đổi có hiệu lực khi bắt đầu lần phát trực tuyến tiếp theo.</string>
+    <string name="controller_remaps_main_only">Kết nối dưới dạng, vùng chết và chuyển động theo cài đặt chính. Để đổi loại tay cầm mà trò chơi nhận thấy tại đây, hãy dùng Tay cầm mô phỏng.</string>
+    <string name="controller_remaps_default">Nút mặc định</string>
+    <string name="controller_remaps_from_pc">Đặt cho PC này</string>
+    <string name="controller_mapping_buttons">Nút</string>
+    <string name="controller_mapping_choose_device">Chọn tay cầm</string>
 </resources>

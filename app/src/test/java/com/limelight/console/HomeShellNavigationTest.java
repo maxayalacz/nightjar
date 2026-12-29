@@ -12,7 +12,6 @@ import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Application;
-import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
@@ -31,6 +30,7 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.limelight.PcViewLifecycleTest;
 import com.limelight.R;
 import com.limelight.nativeapi.NativeApiFixtures;
+import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.ui.GlassForm;
 import com.limelight.ui.ShellBar;
 import com.limelight.ui.TvAudit;
@@ -42,6 +42,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
+import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.util.ReflectionHelpers;
@@ -64,7 +65,6 @@ public class HomeShellNavigationTest extends HomeShellCase {
         try {
             HomeShellTest.Home home = controller.get();
             showHosts(home, NativeApiFixtures.nativeHost("tower", "Tower", true));
-            View card = hostCard(home, "tower");
             View homeButton = home.findViewById(R.id.shell_home);
             View pcs = home.findViewById(R.id.shell_pcs);
             View settings = home.findViewById(R.id.shell_settings);
@@ -74,16 +74,39 @@ public class HomeShellNavigationTest extends HomeShellCase {
             View below = HomeShellTest.focusAfter(home, homeButton, View.FOCUS_DOWN);
             assertNotNull("down from the bar reaches a card", below);
             assertTrue("a card of the list", isInside(list(home), below));
-            // The library's game is first on the page; the PC's card sits under it.
             ConsoleHomeAdapter adapter = ReflectionHelpers.getField(home, "shelves");
             View first = adapter.cardView(list(home), adapter.initialFocus());
             assertNotNull(first);
-            assertSame("up from the PC's card reaches the game above it", first,
-                    HomeShellTest.focusAfter(home, card, View.FOCUS_UP));
-            View above = HomeShellTest.focusAfter(home, first, View.FOCUS_UP);
-            assertNotNull("up from the first card reaches the bar", above);
-            assertTrue("a button of the bar", isInside(home.findViewById(R.id.shell_bar), above));
+            // Over a shelf's cards stands its heading, which opens all of its games, and at the first one how Home is laid out.
+            View heading = HomeShellTest.focusAfter(home, first, View.FOCUS_UP);
+            assertNotNull("up from the first card", heading);
+            assertEquals("reaches its shelf's heading", R.id.shelf_head, heading.getId());
+            assertSame("beside it is View", list(home).findViewById(R.id.console_view),
+                    HomeShellTest.focusAfter(home, heading, View.FOCUS_RIGHT));
+            View above = walkUp(home, first, 6);
+            assertTrue("and then a button of the bar, not " + above, isInside(home.findViewById(R.id.shell_bar), above));
         } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
+    @Test
+    @Config(shadows = {PcViewLifecycleTest.NoNativeMoonBridge.class, GameShortcutTest.Launcher.class})
+    public void homeChecksTheCurrentPcWhenCreateShortcutIsPressed() throws Exception {
+        ActivityController<HomeShellTest.Home> controller = home();
+        ConsoleRig rig = new ConsoleRig(temporary.newFolder());
+        try {
+            HomeShellTest.Home home = controller.get();
+            ReflectionHelpers.setField(home, "repository", rig.repository);
+            ComputerDetails pc = nativeHost("tower", "Tower", true);
+            pc.rawAppList = "<root status_code=\"200\"><App><AppTitle>Portal</AppTitle><ID>1</ID></App></root>";
+            HostFeed feed = ReflectionHelpers.getField(home, "feed");
+            feed.update(pc);
+            HomeModel.GameCard portal = new HomeModel.GameCard("portal", "Portal", pc.uuid, pc.name, 1,
+                    HomeModel.Badge.NONE, null, 1, false);
+            GameShortcutTest.checkOpenMenu(home, feed, pc, () -> home.askFavourite(portal), "Portal", 1);
+        } finally {
+            rig.close();
             controller.pause().stop().destroy();
         }
     }
@@ -131,9 +154,9 @@ public class HomeShellNavigationTest extends HomeShellCase {
             assertNotNull("a phone keeps the list of cards", adapter);
             RecyclerView.ViewHolder top = list(home).findViewHolderForAdapterPosition(adapter.initialFocus());
             assertNotNull(top);
-            View above = HomeShellTest.focusAfter(home, top.itemView, View.FOCUS_UP);
-            assertNotNull("up from the first card reaches the top row", above);
-            assertTrue("a control of the top row (the tabs are at the foot)", isInside(home.findViewById(R.id.home_top_row), above));
+            // Over it stand its heading's View and the stage's actions.
+            View above = walkUp(home, top.itemView, 8);
+            assertTrue("a control of the top row (the tabs are at the foot), not " + above, isInside(home.findViewById(R.id.home_top_row), above));
             View below = HomeShellTest.focusAfter(home, above, View.FOCUS_DOWN);
             assertNotNull("down from the bar reaches a card", below);
             assertTrue("a card of the list", isInside(list(home), below));
@@ -155,18 +178,113 @@ public class HomeShellNavigationTest extends HomeShellCase {
             HomeShellTest.focusAfter(home, at, View.FOCUS_UP);
             if (!home.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP))) {
                 View next = HomeShellTest.focusAfter(home, at, View.FOCUS_UP);
-                if (next == null) return null;
+                assertNotNull("something above " + at + " after " + i + " steps", next);
                 if (next != at) next.requestFocus();
             }
             View now = home.getWindow().getDecorView().findFocus();
             assertNotNull("focus after step " + i + " from " + at, now);
-            if (isInside(home.findViewById(R.id.home_top_row), now)) return now;
+            // A phone has its picker and Search over the page, a wide window the bar.
+            View row = home.findViewById(R.id.home_top_row);
+            if (isInside(row != null ? row : home.findViewById(R.id.shell_bar), now)) return now;
             // A press may only scroll the list to the header above the first row; the next one moves on.
             if (now == at && ++stuck > 2) return at;
             if (now != at) stuck = 0;
             at = now;
         }
         return at;
+    }
+
+    /** Submit once and drain the posted focus request before the TV frame or the handheld's first row. */
+    private void startBeforeStage(HomeShellTest.Home home) throws Exception {
+        ConsoleRig rig = new ConsoleRig(temporary.newFolder());
+        try {
+            rig.transport.reply("tower", "library", ok(library("t",
+                    NativeApiFixtures.game("portal", 1, "Portal", null, true))));
+            rig.transport.reply("tower", "session", ok(NativeApiFixtures.session("streaming", "you",
+                    "{\"install_id\":\"portal\",\"app_id\":1,\"title\":\"Portal\"}", "[]")));
+            HomeModel model = HomeModel.of(rig.repository.refresh(Collections.singletonList(
+                    nativeHost("tower", "Tower", true))), Collections.singleton("tower"));
+            Object root = ReflectionHelpers.callInstanceMethod(home.getWindow().getDecorView(), "getViewRootImpl");
+            ReflectionHelpers.callInstanceMethod(root, "ensureTouchMode",
+                    ReflectionHelpers.ClassParameter.from(boolean.class, false));
+            shadowOf(Looper.getMainLooper()).idle();
+            // The empty list has taken focus before a card or Play can receive it.
+            RecyclerView list = list(home);
+            list.setFocusable(true);
+            list.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+            assertTrue(list.requestFocus());
+            shadowOf(Looper.getMainLooper()).idle();
+            // Hold the list's traversal so its barrier cannot defer the posted focus request until after layout.
+            list.suppressLayout(true);
+            ShadowChoreographer.setPaused(true);
+            ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+            HomeFocusManager focus = ReflectionHelpers.getField(home, "focus");
+            focus.submitKeepingFocus(model);
+            focus.focusFirstCard(false);
+            shadowOf(Looper.getMainLooper()).idle();
+            list.suppressLayout(false);
+            GameStage stage = home.findViewById(R.id.home_stage);
+            assertTrue("Play is not ready yet", stage == null || !stage.isShown());
+        } finally {
+            rig.close();
+        }
+    }
+
+    private void checkDelayedPlay() throws Exception {
+        try (ActivityController<HomeShellTest.Home> controller = home()) {
+            HomeShellTest.Home home = controller.get();
+            startBeforeStage(home);
+            layOut(home);
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64));
+            GameStage stage = home.findViewById(R.id.home_stage);
+            assertTrue(stage.play().isShown());
+            assertSame("Play takes focus without another refresh", stage.play(), home.getWindow().getDecorView().findFocus());
+            assertFalse(ReflectionHelpers.<Boolean>getField(home, "focusPending"));
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    public void televisionWaitsForTheStageFrame() throws Exception {
+        checkDelayedPlay();
+    }
+
+    @Test
+    @Config(qualifiers = "w853dp-h480dp-land-xhdpi")
+    public void handheldWaitsForTheStageRow() throws Exception {
+        chooseGrid();
+        checkDelayedPlay();
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    public void aLatePlayDoesNotTakeFocusBackFromTheBar() throws Exception {
+        try (ActivityController<HomeShellTest.Home> controller = home()) {
+            HomeShellTest.Home home = controller.get();
+            startBeforeStage(home);
+            home.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP));
+            View tab = home.findViewById(R.id.shell_home);
+            assertTrue(tab.requestFocus());
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64));
+            assertTrue(home.findViewById(R.id.home_stage).isShown());
+            assertSame(tab, home.getWindow().getDecorView().findFocus());
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    public void searchCancelsTheWaitForPlay() throws Exception {
+        try (ActivityController<HomeShellTest.Home> controller = home()) {
+            HomeShellTest.Home home = controller.get();
+            startBeforeStage(home);
+            View lens = home.findViewById(R.id.home_search);
+            lens.performClick();
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(32));
+            assertTrue(home.findViewById(R.id.home_search_field).isFocused());
+            home.getOnBackPressedDispatcher().onBackPressed();
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64));
+            assertSame(lens, home.getWindow().getDecorView().findFocus());
+        }
     }
 
     /** Home waits for the first key to place its start. Once a key has placed focus, a refresh must not take it back there. */
@@ -197,20 +315,13 @@ public class HomeShellNavigationTest extends HomeShellCase {
             FrameLayout.LayoutParams banner = (FrameLayout.LayoutParams) root.getLayoutParams();
             assertEquals(Gravity.BOTTOM, banner.gravity & Gravity.VERTICAL_GRAVITY_MASK);
             assertTrue(banner.bottomMargin >= home.getResources().getDimensionPixelSize(R.dimen.nj_size_tab_bar_height));
-            // A pad's hints stand there too: they ran through each other. The banner rests on them, and comes back down.
-            View hints = home.findViewById(R.id.home_hints);
-            View decor = home.getWindow().getDecorView();
-            hints.setVisibility(View.VISIBLE);
-            hints.layout(0, 0, 100, 40);
-            decor.getViewTreeObserver().dispatchOnGlobalLayout();
-            assertTrue("lifted over the hints: " + root.getTranslationY(), root.getTranslationY() <= -40);
-            hints.setVisibility(View.GONE);
-            decor.getViewTreeObserver().dispatchOnGlobalLayout();
-            assertEquals(0f, root.getTranslationY(), 0f);
+            // A pad's hints stood there too and ran through it: a phone has no such line, whatever key is pressed.
+            home.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN));
+            ShadowLooper.idleMainLooper();
+            assertFalse("no line of keys under the banner", home.findViewById(R.id.home_hints).isShown());
             // Over a bright sky their words vanished, and a cover's label read through the chip.
             int fill = ((GradientDrawable) root.getBackground()).getColor().getDefaultColor();
             assertTrue("dense over art: " + Integer.toHexString(fill), Color.alpha(fill) >= 0xD0);
-            assertEquals(R.drawable.glass_chip_over_art, shadowOf(hints.getBackground()).getCreatedFromResId());
         } finally {
             controller.pause().stop().destroy();
         }
@@ -305,7 +416,7 @@ public class HomeShellNavigationTest extends HomeShellCase {
             HomeAmbience ambience = ReflectionHelpers.getField(home, "ambience");
             assertEquals("the hero follows the card focus would start on", shelves.keyAt(first), ambience.current());
             assertEquals(shelves.itemAt(first).game.title,
-                    ((TextView) home.findViewById(R.id.home_hero_title)).getText().toString());
+                    ((TextView) home.findViewById(R.id.hero_title)).getText().toString());
         } finally {
             controller.pause().stop().destroy();
         }
@@ -319,6 +430,8 @@ public class HomeShellNavigationTest extends HomeShellCase {
     @Test
     @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
     public void onTelevisionNothingIsPaintedOverTheTopOfTheListWhileItScrolls() throws Exception {
+        // One shelf fills a TV's list: the grid is what scrolls by less than a row.
+        chooseGrid();
         ActivityController<HomeShellTest.Home> controller = home();
         try {
             HomeShellTest.Home home = controller.get();
@@ -326,7 +439,7 @@ public class HomeShellNavigationTest extends HomeShellCase {
             root.measure(View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY));
             root.layout(0, 0, 1920, 1080);
-            RecyclerView list = showHosts(home, 14, NativeApiFixtures.nativeHost("tower", "Tower", true));
+            RecyclerView list = showHosts(home, 60, NativeApiFixtures.nativeHost("tower", "Tower", true));
             list.measure(View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY));
             list.layout(0, 0, 1920, 1080);
@@ -419,6 +532,70 @@ public class HomeShellNavigationTest extends HomeShellCase {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    public void searchKeepsRemoteFocusAndDropsAStoreThatNoLongerExists() throws Exception {
+        ActivityController<HomeShellTest.Home> controller = home();
+        ConsoleRig rig = new ConsoleRig(temporary.newFolder());
+        try {
+            HomeShellTest.Home home = controller.get();
+            rig.transport.reply("tower", "capabilities", ok("{\"api_version\":1,\"features\":[\"library\"],"
+                    + "\"permissions\":{\"list\":true,\"view\":true,\"launch\":true}}"));
+            rig.transport.reply("tower", "library", ok(library("t", HomeLibraryRowsTest.game(1, "Portal", "steam", true, null))));
+            rig.transport.reply("tower", "session", ok(NativeApiFixtures.IDLE));
+            HomeModel games = HomeModel.of(rig.repository.refresh(Collections.singletonList(
+                    nativeHost("tower", "Tower", true))), Collections.singleton("tower"));
+            ReflectionHelpers.setField(home, "model", games);
+            home.findViewById(R.id.home_search).performClick();
+            layOut(home);
+            HomeSearch search = ReflectionHelpers.getField(home, "search");
+            ViewGroup chips = home.findViewById(R.id.home_search_quick_filters);
+            View steam = chips.getChildAt(1);
+            assertTrue(steam.requestFocusFromTouch());
+            steam.performClick();
+            search.onModel();
+            assertTrue(chips.getChildAt(1).isFocused());
+            assertTrue(chips.getChildAt(1).isSelected());
+
+            rig.classicApps.put("old", Collections.singletonList(new com.limelight.nvstream.http.NvApp("Desktop", 1, false)));
+            HomeModel plain = HomeModel.of(rig.repository.refresh(Collections.singletonList(
+                    NativeApiFixtures.classicHost("old", "Old PC"))), Collections.singleton("old"));
+            ReflectionHelpers.setField(home, "model", plain);
+            search.onModel();
+            assertTrue(home.findViewById(R.id.home_search_field).isFocused());
+            RecyclerView results = home.findViewById(R.id.home_search_results);
+            assertEquals("no invisible store filter", 1, results.getAdapter().getItemCount());
+        } finally {
+            rig.close();
+            controller.pause().stop().destroy();
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "television")
+    public void aLateStageUpdateCannotOfferPlayBehindSearchOrAfterTheLibraryEmpties() throws Exception {
+        ActivityController<HomeShellTest.Home> controller = home();
+        try {
+            HomeShellTest.Home home = controller.get();
+            showHosts(home, 3, nativeHost("tower", "Tower", true));
+            ConsoleHomeAdapter shelves = ReflectionHelpers.getField(home, "shelves");
+            HomeAmbience ambience = ReflectionHelpers.getField(home, "ambience");
+            View stage = home.findViewById(R.id.home_stage);
+            ambience.refresh(shelves.itemAt(shelves.initialFocus()));
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100));
+            assertEquals(View.VISIBLE, stage.getVisibility());
+            home.findViewById(R.id.home_search).performClick();
+            ambience.refresh();
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100));
+            assertEquals(View.INVISIBLE, stage.getVisibility());
+            ambience.clear();
+            home.getOnBackPressedDispatcher().onBackPressed();
+            assertEquals(View.INVISIBLE, stage.getVisibility());
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
     /** A TV's lens opened All games, which has no field: it searches on the page, as every other form does, and comes back. */
     @Test
     @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
@@ -428,30 +605,70 @@ public class HomeShellNavigationTest extends HomeShellCase {
             HomeShellTest.Home home = controller.get();
             layOut(home);
             ViewCompat.dispatchApplyWindowInsets(home.getWindow().getDecorView(), new WindowInsetsCompat.Builder().build());
-            View lens = home.findViewById(R.id.home_search);
+            View lens = home.findViewById(R.id.home_search), stage = home.findViewById(R.id.home_stage);
+            int before = stage.getVisibility();
             lens.performClick();
             ShadowLooper.idleMainLooper();
             assertNull("no other page", shadowOf(home).getNextStartedActivity());
             View bar = home.findViewById(R.id.home_search_bar);
             assertEquals(View.VISIBLE, bar.getVisibility());
-            assertEquals(View.INVISIBLE, home.findViewById(R.id.home_top_row).getVisibility());
-            assertEquals("the title makes room", View.INVISIBLE, home.findViewById(R.id.home_hero).getVisibility());
+            assertTrue("the frame's bar stays", home.findViewById(R.id.shell_top).isShown());
+            assertEquals("the stage makes room", View.INVISIBLE, stage.getVisibility());
             layOut(home);
             int foot = ((ViewGroup.MarginLayoutParams) bar.getLayoutParams()).topMargin + bar.getHeight();
+            assertTrue("the field stands under the bar", ((ViewGroup.MarginLayoutParams) bar.getLayoutParams()).topMargin
+                    >= home.findViewById(R.id.shell_top).getHeight());
             View results = home.findViewById(R.id.home_search_results);
-            assertEquals("covers end at the field's foot and go no further", foot, results.getTop());
+            assertTrue("covers end at the field's foot and go no further", results.getTop() >= foot);
             assertEquals(new Rect(0, 0, results.getWidth(), results.getHeight()), results.getClipBounds());
-            assertEquals("a fading edge stands at the padding", 0, results.getPaddingTop());
             home.getOnBackPressedDispatcher().onBackPressed();
             assertEquals(View.GONE, bar.getVisibility());
-            assertEquals(View.VISIBLE, home.findViewById(R.id.home_top_row).getVisibility());
-            assertEquals(View.VISIBLE, home.findViewById(R.id.home_hero).getVisibility());
+            assertEquals("and comes back as it was", before, stage.getVisibility());
         } finally {
             controller.pause().stop().destroy();
         }
     }
 
-    /** Right along the top of a TV: tabs, PC, View, search, then a wall. The remote has no other way up there. */
+    /** Turning a phone makes Home again in another form: the open search and its words go along, a closed one does not. */
+    @Test
+    public void anOpenSearchSurvivesTheScreenBeingMadeAgain() {
+        android.os.Bundle open = new android.os.Bundle();
+        ActivityController<HomeShellTest.Home> controller = home();
+        try {
+            HomeShellTest.Home home = controller.get();
+            layOut(home);
+            home.findViewById(R.id.home_search).performClick();
+            ((TextView) home.findViewById(R.id.home_search_field)).setText("port");
+            ShadowLooper.idleMainLooper();
+            controller.saveInstanceState(open);
+        } finally {
+            controller.pause().stop().destroy();
+        }
+        android.os.Bundle closed = new android.os.Bundle();
+        controller = org.robolectric.Robolectric.buildActivity(HomeShellTest.Home.class).setup(open).visible();
+        try {
+            HomeShellTest.Home home = controller.get();
+            layOut(home);
+            ShadowLooper.idleMainLooper();
+            assertEquals(View.VISIBLE, home.findViewById(R.id.home_search_bar).getVisibility());
+            assertEquals("port", ((TextView) home.findViewById(R.id.home_search_field)).getText().toString());
+            home.getOnBackPressedDispatcher().onBackPressed();
+            assertEquals(View.VISIBLE, home.findViewById(R.id.home_top_row).getVisibility());
+            controller.saveInstanceState(closed);
+        } finally {
+            controller.pause().stop().destroy();
+        }
+        controller = org.robolectric.Robolectric.buildActivity(HomeShellTest.Home.class).setup(closed).visible();
+        try {
+            layOut(controller.get());
+            ShadowLooper.idleMainLooper();
+            assertEquals(View.GONE, controller.get().findViewById(R.id.home_search_bar).getVisibility());
+        } finally {
+            controller.pause().stop().destroy();
+        }
+    }
+
+    /** Right along the top of a TV: tabs, search, PC, then a wall. The remote has no other way up there. */
     @Test
     @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
     public void onATelevisionRightWalksTheWholeTopRow() {
@@ -461,14 +678,26 @@ public class HomeShellNavigationTest extends HomeShellCase {
             Object root = ReflectionHelpers.callInstanceMethod(home.getWindow().getDecorView(), "getViewRootImpl");
             ReflectionHelpers.callInstanceMethod(root, "ensureTouchMode", ReflectionHelpers.ClassParameter.from(boolean.class, false));
             home.findViewById(R.id.home_pc).setVisibility(View.VISIBLE);
+            // As the picker does when its first PC comes.
+            com.limelight.ui.ShellBar.onPicker(home.findViewById(R.id.home_pc));
             layOut(home);
             View at = home.findViewById(R.id.shell_settings);
-            for (int id : new int[] {R.id.home_pc, R.id.console_view, R.id.home_search}) {
+            for (int id : new int[] {R.id.home_search, R.id.home_pc}) {
                 View next = at.focusSearch(View.FOCUS_RIGHT);
                 assertEquals(home.findViewById(id), next);
                 at = next;
             }
             assertEquals("a wall", at, at.focusSearch(View.FOCUS_RIGHT));
+            // With two PCs paired, split screen stands between Search and the PC picker.
+            View split = home.findViewById(R.id.home_split), search = home.findViewById(R.id.home_search);
+            assertEquals(View.GONE, split.getVisibility());
+            split.setVisibility(View.VISIBLE);
+            com.limelight.ui.ShellBar.onPicker(split);
+            layOut(home);
+            assertEquals(split, search.focusSearch(View.FOCUS_RIGHT));
+            assertEquals(home.findViewById(R.id.home_pc), split.focusSearch(View.FOCUS_RIGHT));
+            assertEquals(split, home.findViewById(R.id.home_pc).focusSearch(View.FOCUS_LEFT));
+            assertTrue("beside the picker", split.getLeft() >= search.getRight() && split.getRight() <= home.findViewById(R.id.home_pc).getLeft());
         } finally {
             controller.pause().stop().destroy();
         }
@@ -526,8 +755,8 @@ public class HomeShellNavigationTest extends HomeShellCase {
 
     /**
      * nightjar#7 (TCL C6K): scrolled, the TV's shelves drew over the hero and the top row, since nothing clipped the
-     * list; and the last shelf could not reach the top. The list now clips at its own top, fades there, and has the
-     * foot to bring its last shelf up.
+     * list; and the last shelf could not reach the top. The list now clips at its own top, fades there, and every shelf is
+     * as high as the list, the last one too. Under it the list ends over the line of keys.
      */
     @Test
     @Config(qualifiers = "television")
@@ -536,29 +765,31 @@ public class HomeShellNavigationTest extends HomeShellCase {
         try {
             HomeShellTest.Home screen = controller.get();
             RecyclerView list = screen.findViewById(R.id.console_list);
-            assertTrue(list instanceof HomeList);
+            assertTrue(list instanceof TopFadeRecyclerView);
             assertTrue("fades at its top", list.isVerticalFadingEdgeEnabled());
-            float density = screen.getResources().getDisplayMetrics().density;
-            assertTrue("room for the last shelf to reach the top", list.getPaddingBottom() >= Math.round(244 * density));
+            assertTrue(list.getVerticalFadingEdgeLength() > 0);
             list.measure(View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY));
             list.layout(0, 168, 800, 568);
-            assertEquals(new Rect(0, 0, 800, 400), list.getClipBounds());
+            assertEquals(new Rect(0, 0, 800, 400 - list.getPaddingBottom()), list.getClipBounds());
+            assertTrue("room for the line of keys", list.getPaddingBottom() > 0);
+            ShadowLooper.idleMainLooper();
+            int shelf = ReflectionHelpers.getField(ReflectionHelpers.getField(screen, "shelves"), "rowHeight");
+            assertTrue(shelf > 0);
+            assertEquals("a shelf fills the list, so the last one reaches the top too",
+                    list.getHeight() - list.getPaddingTop() - list.getPaddingBottom(), shelf);
         } finally {
             controller.pause().stop().destroy();
         }
     }
 
-    /** nightjar#7: a TV's grid and list ran into the overscan band; they stand back to it, the shelves as before. */
+    /** nightjar#7: a TV's grid and list ran into the overscan band; every page's margin keeps out of it. */
     @Test
-    @Config(qualifiers = "television")
-    public void onTelevisionTheGridAndListStandBackToTheOverscanEdge() {
-        Resources res = context.getResources();
-        int overscan = res.getDimensionPixelSize(R.dimen.shell_overscan_horizontal);
-        int card = res.getDimensionPixelSize(R.dimen.cover_inset);
+    @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    public void onTelevisionAPagesMarginStandsBackToTheOverscanEdge() {
+        int overscan = context.getResources().getDimensionPixelSize(R.dimen.shell_overscan_horizontal);
         assertTrue(overscan > 0);
-        assertEquals(overscan - card, HomeChrome.listInset(res, GlassForm.TELEVISION, false));
-        assertEquals(0, HomeChrome.listInset(res, GlassForm.TELEVISION, true));
+        assertEquals(overscan, com.limelight.ui.PageMetrics.of(context).marginPx());
     }
 
     @Test
@@ -615,7 +846,11 @@ public class HomeShellNavigationTest extends HomeShellCase {
             assertTrue("without a strip, Down reaches the shelf below", isInside(
                     list(home).getLayoutManager().findViewByPosition(1), next));
             assertTrue(next.requestFocus());
-            assertSame(play, next.focusSearch(View.FOCUS_UP));
+            // Up from a card stops on its shelf's heading, which opens all of its games.
+            View heading = next.focusSearch(View.FOCUS_UP);
+            assertEquals(R.id.shelf_head, heading.getId());
+            assertTrue(heading.requestFocus());
+            assertSame(play, heading.focusSearch(View.FOCUS_UP));
         } finally {
             controller.pause().stop().destroy();
         }

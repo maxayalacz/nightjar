@@ -6,9 +6,12 @@ import android.content.ContentProvider;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ShortcutManager;
 import android.content.pm.ProviderInfo;
 import android.database.Cursor;
 import android.database.MatrixCursor;
@@ -16,18 +19,26 @@ import android.graphics.Bitmap;
 import android.media.tv.TvContract;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
+import android.preference.PreferenceManager;
 
 import com.limelight.AppView;
 import com.limelight.Game;
 import com.limelight.PosterContentProvider;
 import com.limelight.ShortcutTrampoline;
+import com.limelight.computers.ComputerDatabaseManager;
 import com.limelight.computers.ComputerManagerListener;
 import com.limelight.computers.ComputerManagerService;
+import com.limelight.grid.assets.ChosenPictures;
 import com.limelight.grid.assets.DiskAssetLoader;
 import com.limelight.nativeapi.ConsoleRepository;
+import com.limelight.nativeapi.HiddenStore;
+import com.limelight.nativeapi.NativeApiFixtures;
+import com.limelight.nvstream.NvConnection;
+import com.limelight.nvstream.StreamConfiguration;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.PairingManager;
+import com.limelight.outside.GamesOutside;
 import com.limelight.pin.PinLockActivity;
 
 import org.json.JSONArray;
@@ -123,35 +134,30 @@ public class TvChannelShortcutLaunchTest {
                 MatrixCursor cursor = new MatrixCursor(new String[] {
                         TvContract.Channels._ID, TvContract.Channels.COLUMN_INTERNAL_PROVIDER_ID
                 });
+                if (projection != null && projection[1].equals(TvContract.Channels.COLUMN_BROWSABLE)) cursor = new MatrixCursor(projection);
                 for (Map.Entry<Long, ContentValues> entry : channels.entrySet()) {
-                    cursor.addRow(new Object[] {
-                            entry.getKey(),
-                            entry.getValue().getAsString(TvContract.Channels.COLUMN_INTERNAL_PROVIDER_ID)
-                    });
+                    Object second = entry.getValue().get(cursor.getColumnName(1));
+                    // A channel is shown until the player takes it off the home screen.
+                    if (second == null && cursor.getColumnName(1).equals(TvContract.Channels.COLUMN_BROWSABLE)) second = 1;
+                    cursor.addRow(new Object[] {entry.getKey(), second});
                 }
                 return cursor;
             }
             if (path != null && path.startsWith("/preview_program")) {
                 String channelParam = uri.getQueryParameter("channel");
-                MatrixCursor cursor = new MatrixCursor(new String[] {
-                        TvContract.PreviewPrograms._ID,
-                        TvContract.PreviewPrograms.COLUMN_INTERNAL_PROVIDER_ID,
-                        TvContract.PreviewPrograms.COLUMN_BROWSABLE,
-                        TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI
-                });
+                MatrixCursor cursor = new MatrixCursor(projection);
                 for (Map.Entry<Long, ContentValues> entry : programs.entrySet()) {
                     ContentValues values = entry.getValue();
                     if (channelParam != null && !channelParam.equals(
                             String.valueOf(values.getAsLong(TvContract.PreviewPrograms.COLUMN_CHANNEL_ID)))) {
                         continue;
                     }
-                    cursor.addRow(new Object[] {
-                            entry.getKey(),
-                            values.getAsString(TvContract.PreviewPrograms.COLUMN_INTERNAL_PROVIDER_ID),
-                            values.containsKey(TvContract.PreviewPrograms.COLUMN_BROWSABLE)
-                                    ? values.getAsInteger(TvContract.PreviewPrograms.COLUMN_BROWSABLE) : 1,
-                            values.getAsString(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI)
-                    });
+                    Object[] row = new Object[projection.length];
+                    for (int i = 0; i < row.length; i++) {
+                        row[i] = TvContract.PreviewPrograms._ID.equals(projection[i]) ? entry.getKey()
+                                : values.get(projection[i]);
+                    }
+                    cursor.addRow(row);
                 }
                 return cursor;
             }
@@ -201,6 +207,11 @@ public class TvChannelShortcutLaunchTest {
         @Override
         public int delete(Uri uri, String selection, String[] selectionArgs) {
             String path = uri.getPath();
+            if ("/preview_program".equals(path)) {
+                int all = programs.size();
+                programs.clear();
+                return all;
+            }
             if (path != null && path.startsWith("/preview_program/")) {
                 return programs.remove(ContentUris.parseId(uri)) != null ? 1 : 0;
             }
@@ -239,12 +250,151 @@ public class TvChannelShortcutLaunchTest {
         tvProvider.attachInfo(application, tvInfo);
         ShadowContentResolver.registerProviderInternal(TvContract.AUTHORITY, tvProvider);
 
+        namesOutside(true);
         posterProvider = Robolectric.buildContentProvider(PosterContentProvider.class).create().get();
     }
 
     @After
     public void tearDown() {
+        GamesOutside.forgetHost(PC_UUID);
         ConsoleRepository.resetForTests();
+        ComputerDatabaseManager.resetForTests();
+    }
+
+    private void namesOutside(boolean on) {
+        PreferenceManager.getDefaultSharedPreferences(application).edit().putBoolean(GamesOutside.PREF, on).commit();
+    }
+
+    @Test
+    public void connectedGameUsesLivePermissionsForContinueAndTvCards() throws Exception {
+        ComputerDetails saved = onlineComputer();
+        saved.serverCert = NativeApiFixtures.certificate();
+        saved.manualAddress = saved.activeAddress;
+        ComputerDatabaseManager database = new ComputerDatabaseManager(application);
+        try {
+            assertTrue(database.updateComputer(saved));
+        } finally {
+            database.close();
+        }
+        storeClassicAppList(APP_ID, APP_NAME, APP_UUID, COVER_VERSION_V1);
+        ConsoleRepository.recordLaunch(application, PC_UUID, APP_ID, APP_NAME, APP_UUID);
+        Game game = Robolectric.buildActivity(Game.class, new Intent().putExtra(Game.EXTRA_PC_UUID, PC_UUID)).get();
+        NvConnection connection = new NvConnection(application, onlineComputer().activeAddress, 47984, "device",
+                new StreamConfiguration.Builder().build(), null, null);
+        ReflectionHelpers.setField(game, "conn", connection);
+        ReflectionHelpers.setField(game, "pcName", PC_NAME);
+        ReflectionHelpers.setField(game, "appName", APP_NAME);
+        ReflectionHelpers.setField(game, "app", new NvApp(APP_NAME, APP_ID, false));
+        ComputerDetails live = connection.getHostDetails();
+        live.uuid = "server-id";
+        live.pairState = PairingManager.PairState.PAIRED;
+        live.permission = ComputerDetails.PERMISSION_VIEW;
+        ShortcutManager manager = game.getSystemService(ShortcutManager.class);
+
+        // Drive the real publication callback without starting the playback UI.
+        namesOutside(false);
+        game.connectionStarted();
+        assertTrue(manager.getDynamicShortcuts().isEmpty());
+        namesOutside(true);
+        game.connectionStarted();
+        // The saved PC has its certificate but no permission mask. Sync must respect the live answer.
+        GamesOutside.sync(application);
+        assertTrue(manager.getDynamicShortcuts().isEmpty());
+        assertTrue(tvProvider.programs.isEmpty());
+        assertTrue(tvProvider.channels.isEmpty());
+
+        live.permission = -1;
+        live.pairState = PairingManager.PairState.NOT_PAIRED;
+        game.connectionStarted();
+        GamesOutside.sync(application);
+        assertTrue(manager.getDynamicShortcuts().isEmpty());
+        assertTrue(tvProvider.programs.isEmpty());
+        live.pairState = PairingManager.PairState.PAIRED;
+        game.connectionStarted();
+        assertEquals(APP_NAME, singleProgram().getAsString(TvContract.PreviewPrograms.COLUMN_TITLE));
+        namesOutside(false);
+        game.connectionStarted();
+        assertEquals(PC_UUID + ShortcutHelper.CONTINUE_SUFFIX, manager.getDynamicShortcuts().get(0).getId());
+        assertEquals("server-id", live.uuid);
+        namesOutside(true);
+        GamesOutside.sync(application);
+        assertEquals(APP_NAME, manager.getDynamicShortcuts().get(0).getShortLabel().toString());
+        assertNotNull(ContinueChannel.id(application));
+    }
+
+    private void play(int appId, String title) {
+        Activity activity = Robolectric.buildActivity(Activity.class).setup().get();
+        new ShortcutHelper(activity).reportGameLaunched(onlineComputer(), new NvApp(title, appId, false), null);
+    }
+
+    @Test
+    public void offMeansNoGameInTheChannelOfAPcEither() {
+        play(7, "Hades");
+        assertEquals("Hades", singleProgram().getAsString(TvContract.PreviewPrograms.COLUMN_TITLE));
+
+        namesOutside(false);
+        GamesOutside.sync(application);
+        assertTrue("what stood there goes", tvProvider.programs.isEmpty());
+        assertEquals("the PC itself stays", 1, tvProvider.channels.size());
+        play(7, "Hades");
+        assertTrue("and nothing new comes", tvProvider.programs.isEmpty());
+    }
+
+    @Test
+    public void aTvThatShowedGamesBeforeTheSwitchCameKeepsThem() {
+        SharedPreferences settings = PreferenceManager.getDefaultSharedPreferences(application);
+        settings.edit().remove(GamesOutside.PREF).commit();
+        GamesOutside.keepWhatTheTvShowed(application);
+        assertFalse("nothing there, nothing to keep", settings.contains(GamesOutside.PREF));
+
+        namesOutside(true);
+        play(7, "Hades");
+        settings.edit().remove(GamesOutside.PREF).commit();
+        ContentValues channel = tvProvider.channels.values().iterator().next();
+        channel.put(TvContract.Channels.COLUMN_BROWSABLE, 0);
+        GamesOutside.keepWhatTheTvShowed(application);
+        assertFalse("the player took the channel off the home screen", settings.contains(GamesOutside.PREF));
+
+        channel.put(TvContract.Channels.COLUMN_BROWSABLE, 1);
+        GamesOutside.keepWhatTheTvShowed(application);
+        GamesOutside.sync(application);
+        assertTrue(settings.getBoolean(GamesOutside.PREF, false));
+        assertFalse(tvProvider.programs.isEmpty());
+
+        namesOutside(false);
+        GamesOutside.keepWhatTheTvShowed(application);
+        assertFalse("the player's own choice stays", settings.getBoolean(GamesOutside.PREF, true));
+    }
+
+    @Test
+    public void aFailingShortcutServiceKeepsNoNameOnTheTv() {
+        play(7, "Hades");
+        assertEquals(1, tvProvider.programs.size());
+        namesOutside(false);
+        boolean[] asked = {false};
+        GamesOutside.sync(new ContextWrapper(application) {
+            @Override public Object getSystemService(String name) {
+                if (Context.SHORTCUT_SERVICE.equals(name)) {
+                    asked[0] = true;
+                    throw new IllegalStateException("the shortcut service went away");
+                }
+                return super.getSystemService(name);
+            }
+        });
+        assertTrue("it was on the path", asked[0]);
+        assertTrue(tvProvider.programs.isEmpty());
+    }
+
+    @Test
+    public void aHiddenGameLeavesTheChannelOfItsPcAndDoesNotComeBack() {
+        play(7, "Hades");
+        play(8, "Celeste");
+        assertEquals(2, tvProvider.programs.size());
+        new HiddenStore.Preferences(application).set(PC_UUID, 7, "", true);
+        GamesOutside.sync(application);
+        assertEquals("Celeste", singleProgram().getAsString(TvContract.PreviewPrograms.COLUMN_TITLE));
+        play(7, "Hades");
+        assertEquals("Celeste", singleProgram().getAsString(TvContract.PreviewPrograms.COLUMN_TITLE));
     }
 
     private ComputerDetails onlineComputer() {
@@ -588,6 +738,36 @@ public class TvChannelShortcutLaunchTest {
         ContentValues card = singleProgram();
         assertEquals(PosterContentProvider.createBoxArtUri(PC_UUID, coverKey).toString(),
                 card.getAsString(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI));
+    }
+
+    @Test
+    public void aCardFollowsThePictureChosenForItsGameWithoutAnotherStart() throws Exception {
+        Activity hostActivity = Robolectric.buildActivity(Activity.class).setup().get();
+        ComputerDetails computer = onlineComputer();
+        NvApp game = new NvApp(APP_NAME, APP_ID, false);
+        writeRealCover(game.getAssetCacheKey(), 60, 90);
+        TvChannelHelper helper = new TvChannelHelper(hostActivity);
+        helper.createTvChannel(computer);
+        helper.pictureChanged(computer, game);
+        assertTrue("a game that was never started gets no card by it", tvProvider.programs.isEmpty());
+        helper.addGameToChannel(computer, game, null);
+        String before = singleProgram().getAsString(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI);
+        Integer weight = singleProgram().getAsInteger(TvContract.PreviewPrograms.COLUMN_WEIGHT);
+
+        assertTrue(ChosenPictures.choose(application, PC_UUID, game, null));
+        helper.pictureChanged(computer, game);
+        String chosen = ChosenPictures.artKey(application, PC_UUID, game);
+        String poster = singleProgram().getAsString(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI);
+        assertEquals(PosterContentProvider.createBoxArtUri(PC_UUID, chosen).toString(), poster);
+        assertEquals("the game's title, for the TV has no tile", PosterContentProvider.titlePosterFile(application, PC_UUID, chosen).length(),
+                openPosterSize(poster));
+        assertEquals(chosen, Intent.parseUri(singleProgram().getAsString(TvContract.PreviewPrograms.COLUMN_INTENT_URI),
+                Intent.URI_INTENT_SCHEME).getStringExtra(Game.EXTRA_APP_ART_KEY));
+        assertEquals("it was not played", weight, singleProgram().getAsInteger(TvContract.PreviewPrograms.COLUMN_WEIGHT));
+
+        assertTrue(ChosenPictures.automatic(application, PC_UUID, game));
+        helper.pictureChanged(computer, game);
+        assertEquals(before, singleProgram().getAsString(TvContract.PreviewPrograms.COLUMN_POSTER_ART_URI));
     }
 
     @Test

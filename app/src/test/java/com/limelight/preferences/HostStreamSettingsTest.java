@@ -56,6 +56,14 @@ public class HostStreamSettingsTest {
         return row.getSummary() == null ? "" : row.getSummary().toString();
     }
 
+    private String fromMain(String value) {
+        return app.getString(R.string.layers_value_from, value, app.getString(R.string.settings_from_main));
+    }
+
+    private String usingMain(String value) {
+        return app.getString(R.string.settings_joined, app.getString(R.string.settings_using_main), value);
+    }
+
     private static void click(Preference preference) {
         preference.getOnPreferenceClickListener().onPreferenceClick(preference);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -80,14 +88,13 @@ public class HostStreamSettingsTest {
                     app.getString(R.string.host_profile_on), app.getString(R.string.layers_from_pc));
             assertTrue(summary(rtxHdr), summary(rtxHdr).startsWith(expectedFromPc + "\n"));
 
-            String expectedDefault = app.getString(R.string.layers_value_from,
-                    app.getString(R.string.fec_choice_host), app.getString(R.string.layers_from_main));
+            String expectedDefault = fromMain(app.getString(R.string.fec_choice_host));
             assertTrue(summary(rtxVideo), summary(rtxVideo).startsWith(expectedDefault + "\n"));
 
             click(rtxHdr);
             AlertDialog hdrDialog = (AlertDialog) ShadowDialog.getLatestDialog();
             assertEquals(4, hdrDialog.getListView().getAdapter().getCount());
-            assertEquals(app.getString(R.string.layers_not_set_value, app.getString(R.string.host_profile_on)),
+            assertEquals("the game inherits from the PC layer here", expectedFromPc,
                     hdrDialog.getListView().getAdapter().getItem(0).toString());
             assertEquals(app.getString(R.string.fec_choice_host),
                     hdrDialog.getListView().getAdapter().getItem(1).toString());
@@ -102,7 +109,7 @@ public class HostStreamSettingsTest {
             click(rtxVideo);
             AlertDialog videoDialog = (AlertDialog) ShadowDialog.getLatestDialog();
             assertEquals(4, videoDialog.getListView().getAdapter().getCount());
-            assertEquals(app.getString(R.string.layers_not_set_value, app.getString(R.string.fec_choice_host)),
+            assertEquals(usingMain(app.getString(R.string.fec_choice_host)),
                     videoDialog.getListView().getAdapter().getItem(0).toString());
             videoDialog.getListView().performItemClick(null, 2, 2);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -194,6 +201,32 @@ public class HostStreamSettingsTest {
     }
 
     @Test
+    public void gameCanKeepAutomaticUsbDevicesLocalAndStillAllowManualForwarding() {
+        android.content.SharedPreferences main = android.preference.PreferenceManager.getDefaultSharedPreferences(app);
+        Shadows.shadowOf(app.getPackageManager()).setSystemFeature(android.content.pm.PackageManager.FEATURE_USB_HOST, true);
+        main.edit().putBoolean("checkbox_usb_forwarding", true).commit();
+        Intent intent = HostStreamSettings.intentForGame(app, "pc", "PC", "split", 7, "Split");
+        try (ActivityController<HostStreamSettings> controller = Robolectric.buildActivity(HostStreamSettings.class, intent).setup()) {
+            HostStreamSettings screen = controller.get();
+            HostStreamSettings.SettingsFragment fragment = (HostStreamSettings.SettingsFragment)
+                    screen.getFragmentManager().findFragmentById(R.id.host_profile_settings);
+            click(fragment.findPreference("usb_auto_forwarding"));
+            AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
+            dialog.getListView().performItemClick(null, 2, 2);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            screen.findViewById(R.id.host_profile_save).performClick();
+            PreferenceConfiguration split = PreferenceConfiguration.readPreferences(
+                    app, "pc", HostCapabilities.UNKNOWN, "split", 7, StreamLayers.Network.OTHER);
+            assertTrue(split.usbForwarding);
+            assertFalse(split.usbAutoForwarding);
+            assertTrue(PreferenceConfiguration.readPreferences(
+                    app, "pc", HostCapabilities.UNKNOWN, "solo", 8, StreamLayers.Network.OTHER).usbAutoForwarding);
+        } finally {
+            main.edit().remove("checkbox_usb_forwarding").commit();
+        }
+    }
+
+    @Test
     public void monitorCanMuteLocalAudioWithoutMutingDesktop() {
         NvApp monitor = new NvApp("Remote Monitor", 2147483505, false);
         NvApp resume = new NvApp("Resume", 2147483501, false);
@@ -239,13 +272,12 @@ public class HostStreamSettingsTest {
             Preference hostAudio = fragment.findPreference("host_audio");
             assertNotNull("per-game stream settings must offer Play audio on the PC too", hostAudio);
 
-            String expectedDefault = app.getString(R.string.layers_value_from,
-                    app.getString(R.string.host_profile_off), app.getString(R.string.layers_from_main));
+            String expectedDefault = fromMain(app.getString(R.string.host_profile_off));
             assertTrue(summary(hostAudio), summary(hostAudio).startsWith(expectedDefault + "\n"));
 
             click(hostAudio);
             AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
-            assertEquals(app.getString(R.string.layers_not_set_value, app.getString(R.string.host_profile_off)),
+            assertEquals(usingMain(app.getString(R.string.host_profile_off)),
                     dialog.getListView().getAdapter().getItem(0).toString());
             dialog.getListView().performItemClick(null, 1, 1);
             Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -283,7 +315,7 @@ public class HostStreamSettingsTest {
             Preference rtxHdr = fragment.findPreference("rtx_hdr");
             assertNotNull(rtxHdr);
             assertTrue(summary(rtxHdr), summary(rtxHdr).startsWith(
-                    app.getString(R.string.host_profile_follows, app.getString(R.string.host_profile_on)) + "\n"));
+                    fromMain(app.getString(R.string.host_profile_on)) + "\n"));
 
             click(rtxHdr);
             AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
@@ -446,7 +478,27 @@ public class HostStreamSettingsTest {
         }
     }
 
+    /** On an Android version without the Vulkan renderer the row is left out, and upscaling keeps acting. */
     @Test
+    public void aPcsSettingsLeaveOutVulkanBeforeAndroid10() {
+        PreferenceConfiguration.readPreferences(app);
+        String tvId = StreamProfiles.create(app, "TV", HostStreamProfile.deserialize("v2;upscaling=FSR1"));
+        try (ActivityController<HostStreamSettings> controller = Robolectric.buildActivity(HostStreamSettings.class,
+                new Intent(app, HostStreamSettings.class).putExtra(HostStreamSettings.EXTRA_MODE, "PROFILE")
+                        .putExtra(HostStreamSettings.EXTRA_PROFILE_ID, tvId)).setup()) {
+            HostStreamSettings.SettingsFragment fragment = (HostStreamSettings.SettingsFragment)
+                    controller.get().getFragmentManager().findFragmentById(R.id.host_profile_settings);
+            click(fragment.findPreference("more_video"));
+            android.preference.PreferenceScreen list = fragment.getPreferenceScreen();
+            assertNotNull("the further rows are open", list.findPreference("codec"));
+            assertNull(list.findPreference("vulkan_render"));
+            assertNotNull(list.findPreference("upscaling"));
+            assertNotNull(list.findPreference("sharpness"));
+        }
+    }
+
+    @Test
+    @Config(sdk = 30)
     public void profileAndGameSettingsOfferVulkanRenderOverrideWithInheritanceAndReset() {
         PreferenceConfiguration.readPreferences(app);
         android.content.SharedPreferences main = android.preference.PreferenceManager.getDefaultSharedPreferences(app);
@@ -470,8 +522,7 @@ public class HostStreamSettingsTest {
                 Preference sharpness = fragment.findPreference("sharpness");
                 assertNotNull("Profile editor must offer Render through Vulkan", vulkan);
                 assertEquals(app.getString(R.string.title_vulkan_render), vulkan.getTitle().toString());
-                String inheritedOff = app.getString(R.string.layers_value_from,
-                        app.getString(R.string.host_profile_off), app.getString(R.string.layers_from_main));
+                String inheritedOff = fromMain(app.getString(R.string.host_profile_off));
                 assertTrue(summary(vulkan), summary(vulkan).startsWith(inheritedOff + "\n"));
                 assertTrue(summary(vulkan), summary(vulkan).contains(app.getString(R.string.summary_vulkan_render)));
                 assertTrue("Sharpness stays enabled while Vulkan is off", sharpness.isEnabled());
@@ -480,7 +531,7 @@ public class HostStreamSettingsTest {
                 click(vulkan);
                 AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
                 assertEquals(3, dialog.getListView().getAdapter().getCount());
-                assertEquals(app.getString(R.string.layers_not_set_value, app.getString(R.string.host_profile_off)),
+                assertEquals(usingMain(app.getString(R.string.host_profile_off)),
                         dialog.getListView().getAdapter().getItem(0).toString());
                 assertEquals(app.getString(R.string.host_profile_on),
                         dialog.getListView().getAdapter().getItem(1).toString());
@@ -518,7 +569,8 @@ public class HostStreamSettingsTest {
                 // Override to Off for this game.
                 click(vulkan);
                 AlertDialog dialog = (AlertDialog) ShadowDialog.getLatestDialog();
-                assertEquals(app.getString(R.string.layers_not_set_value, app.getString(R.string.host_profile_on)),
+                assertEquals(app.getString(R.string.layers_value_from, app.getString(R.string.host_profile_on),
+                        app.getString(R.string.layers_from_profile, "TV")),
                         dialog.getListView().getAdapter().getItem(0).toString());
                 dialog.getListView().performItemClick(null, 2, 2);
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
@@ -551,8 +603,7 @@ public class HostStreamSettingsTest {
                 confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
                 Shadows.shadowOf(Looper.getMainLooper()).idle();
                 Preference vulkan = fragment.findPreference("vulkan_render");
-                String inheritedOff = app.getString(R.string.layers_value_from,
-                        app.getString(R.string.host_profile_off), app.getString(R.string.layers_from_main));
+                String inheritedOff = fromMain(app.getString(R.string.host_profile_off));
                 assertTrue(summary(vulkan), summary(vulkan).startsWith(inheritedOff + "\n"));
                 assertTrue(fragment.findPreference("sharpness").isEnabled());
                 screen.findViewById(R.id.host_profile_save).performClick();

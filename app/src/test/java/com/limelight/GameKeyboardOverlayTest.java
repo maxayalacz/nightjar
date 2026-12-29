@@ -1,3 +1,4 @@
+/** Tests keyboard events and overlays during a stream. */
 package com.limelight;
 
 import android.app.Application;
@@ -128,6 +129,36 @@ public class GameKeyboardOverlayTest {
 
         assertFalse(shadowOf(input).isSoftInputVisible());
         assertEquals(View.VISIBLE, panel.getVisibility());
+    }
+
+    /** nightjar#357: Android's "Use on-screen keyboard" setting is off, so the request changes nothing on screen. */
+    @Test
+    public void aKeyboardAndroidHidesBesideAPhysicalOneIsExplained() {
+        for (boolean physical : new boolean[] {false, true}) {
+            for (boolean shown : new boolean[] {false, true}) {
+                Game game = game(new RecordingConnection());
+                game.setTheme(R.style.AppTheme);
+                StreamView stream = new StreamView(game);
+                FrameLayout parent = new FrameLayout(game);
+                parent.addView(stream);
+                game.setContentView(parent);
+                ReflectionHelpers.setField(game, "streamView", stream);
+                android.content.res.Configuration config = game.getResources().getConfiguration();
+                config.keyboard = physical ? android.content.res.Configuration.KEYBOARD_QWERTY
+                        : android.content.res.Configuration.KEYBOARD_NOKEYS;
+                config.hardKeyboardHidden = physical ? android.content.res.Configuration.HARDKEYBOARDHIDDEN_NO
+                        : android.content.res.Configuration.HARDKEYBOARDHIDDEN_YES;
+
+                org.robolectric.shadows.ShadowToast.reset();
+                game.toggleKeyboard();
+                if (shown) game.keyboardInput.onKeyboardInsets(true, 300);
+                shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
+
+                assertEquals("physical=" + physical + ", shown=" + shown,
+                        physical && !shown ? game.getString(R.string.system_keyboard_hidden_by_android) : null,
+                        org.robolectric.shadows.ShadowToast.getTextOfLatestToast());
+            }
+        }
     }
 
     /**
@@ -436,6 +467,38 @@ public class GameKeyboardOverlayTest {
         ReflectionHelpers.setField(game, "foreground", true);
         ReflectionHelpers.setField(game, "connected", true);
         return game;
+    }
+
+    /** nightjar#476: check both directions, including the normalization flag sent to the host. */
+    @Test
+    public void spanishIsoKeepsRealShiftAndTheSeparateCedillaKey() {
+        RecordingConnection connection = new RecordingConnection() {
+            @Override public void sendKeyboardInput(short key, byte direction, byte modifiers, byte flags) {
+                keys.add(new int[] {key & 0xffff, direction, modifiers, flags});
+            }
+        };
+        Game game = game(connection);
+        assertKeyPair(game, connection, KeyEvent.KEYCODE_PLUS, 86, 0, 0, 0x80E2, 0, 0);
+        assertKeyPair(game, connection, KeyEvent.KEYCODE_PLUS, 86, KeyEvent.META_SHIFT_ON, 0,
+                0x80E2, KeyboardPacket.MODIFIER_SHIFT, 0);
+        assertKeyPair(game, connection, KeyEvent.KEYCODE_BACKSLASH, 43, 0, 0, 0x80DC, 0, 0);
+        assertKeyPair(game, connection, KeyEvent.KEYCODE_PLUS, 0, 0, 0,
+                0x80BB, KeyboardPacket.MODIFIER_SHIFT, 1);
+        assertKeyPair(game, connection, KeyEvent.KEYCODE_PLUS, 86, 0, KeyEvent.FLAG_SOFT_KEYBOARD,
+                0x80BB, KeyboardPacket.MODIFIER_SHIFT, 1);
+    }
+
+    private static void assertKeyPair(Game game, RecordingConnection connection, int key, int scanCode,
+                                      int meta, int flags, int vk, int modifiers, int hostFlags) {
+        connection.keys.clear();
+        for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+            KeyEvent event = new KeyEvent(0, 0, action, key, 0, meta, 31, scanCode, flags, InputDevice.SOURCE_KEYBOARD);
+            shadowOf(event).setDevice(keyboardKey(action, key).getDevice());
+            assertTrue(action == KeyEvent.ACTION_DOWN ? game.handleKeyDown(event) : game.handleKeyUp(event));
+        }
+        assertEquals(2, connection.keys.size());
+        assertArrayEquals(new int[] {vk, KeyboardPacket.KEY_DOWN, modifiers, hostFlags}, connection.keys.get(0));
+        assertArrayEquals(new int[] {vk, KeyboardPacket.KEY_UP, modifiers, hostFlags}, connection.keys.get(1));
     }
 
     /** A key of a physical keyboard (a device that is not a game controller). */

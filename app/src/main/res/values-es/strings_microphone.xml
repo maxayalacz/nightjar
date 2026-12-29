@@ -29,7 +29,7 @@
     <string name="mic_effect_not_on_device">No disponible en este dispositivo</string>
     <string name="mic_failed">El micrófono dejó de funcionar y ahora está silenciado. Actívalo para volver a intentarlo.</string>
     <string name="title_list_mic_input_device">Entrada de micrófono</string>
-    <string name="summary_list_mic_input_device">Elige qué micrófono de Android enviar. Automático mantiene los auriculares Bluetooth clásicos en estéreo usando el micrófono integrado.</string>
+    <string name="summary_list_mic_input_device">Elige o prueba una entrada en este dispositivo sin activar el reenvío del micrófono. La opción Automático suele usar el micrófono integrado para mantener el sonido estéreo de los auriculares Bluetooth clásicos.</string>
     <string name="mic_input_auto">Automático</string>
     <string name="mic_input_builtin">Micrófono integrado</string>
     <string name="mic_input_wired">Auriculares con cable</string>
@@ -44,4 +44,6 @@
     <string name="mic_input_sheet_bt_sco_active">El micrófono Bluetooth clásico está activo (el audio del juego usa perfil mono manos libres).</string>
     <string name="mic_input_sheet_bt_blocked">Activa \"Permitir micrófono de auriculares Bluetooth\" abajo para usar un auricular Bluetooth clásico.</string>
     <string name="mic_input_sheet_bt_tradeoff">Permite capturar desde auriculares Bluetooth clásicos, lo que cambia el audio Bluetooth clásico de estéreo (A2DP) a mono (HFP) sin silencio. LE Audio sigue en estéreo.</string>
+    <string name="title_checkbox_sound_as_media">Reproducir el sonido como multimedia</string>
+    <string name="summary_checkbox_sound_as_media">Para auriculares Bluetooth LE Audio que suenan peor durante la transmisión. Puede añadir un poco de retardo. Se aplica en la próxima transmisión.</string>
 </resources>

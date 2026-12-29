@@ -83,7 +83,7 @@ public final class Haptics {
     /**
      * Answers an interface event with its touch and subtle UI chime, unless a stream is on the screen {@code view}
      * belongs to. The system's touch feedback setting still decides whether anything is felt, and
-     * {@code checkbox_ui_sounds} controls the synthesized soundscape.
+     * {@code checkbox_ui_sounds} controls the Facet interface sounds.
      */
     public static void feedback(View view, Event event) {
         if (view == null || event == null) return;
@@ -337,5 +337,6 @@ public final class Haptics {
 
     public static void toggle(View view, boolean on) {
         perform(view, on ? Kind.TOGGLE_ON : Kind.TOGGLE_OFF);
+        UiSoundscape.play(view.getContext(), Event.TOGGLE);
     }
 }

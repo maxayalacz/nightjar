@@ -1,16 +1,11 @@
 package com.limelight.ui;
 
-import android.app.Application;
-
 import com.limelight.nvstream.jni.NightjarJni;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.robolectric.RobolectricTestRunner;
-import org.robolectric.annotation.Config;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -31,8 +26,6 @@ import static org.junit.Assert.*;
  * {@link NightjarJni#streamMenuCall} to the Rust library, and every response matches
  * protocol/android/src/stream_menu_contract.json.
  */
-@RunWith(RobolectricTestRunner.class)
-@Config(sdk = 29, application = Application.class)
 public class StreamMenuModelContractTest {
     private static JSONArray cases() throws Exception {
         for (String path : new String[] {"../protocol/android/src/stream_menu_contract.json", "protocol/android/src/stream_menu_contract.json"}) {
@@ -133,7 +126,7 @@ public class StreamMenuModelContractTest {
                     assertEquals("Shift + Caps Lock", StreamMenuModel.chordLabel(new String[] {"CAPS_LOCK", "SHIFT"}));
                     break;
                 case "mode_line":
-                    assertEquals("1440p · 144 FPS · HEVC HDR", StreamMenuModel.modeLine(2560, 1440, 144, 0x0200, true));
+                    assertEquals("2560 × 1440 · 144 fps · HEVC HDR", StreamMenuModel.modeLine(2560, 1440, 144, 0x0200, true));
                     break;
                 case "mode_line_unknown":
                     assertNull(StreamMenuModel.modeLine(0, 0, 0, 0, false));

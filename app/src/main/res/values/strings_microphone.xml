@@ -3,6 +3,8 @@
     <string name="title_checkbox_enable_mic">Microphone forwarding</string>
     <string name="summary_checkbox_enable_mic">Send this device\'s microphone to the PC for voice chat. Toggle mute from the Control Center; requires PC support.</string>
     <string name="mic_permission_denied">Microphone access was not allowed, so the microphone stays off. Allow it in Android settings to talk through the PC.</string>
+    <string name="title_checkbox_sound_as_media">Play sound as media</string>
+    <string name="summary_checkbox_sound_as_media">For Bluetooth LE Audio earbuds that sound worse during a stream. Can add a little delay. Applies to the next stream.</string>
     <string name="mic_status_sending">Microphone: sending</string>
     <string name="mic_status_muted">Microphone: muted</string>
     <string name="mic_status_not_offered">Microphone: not offered by the PC</string>
@@ -31,7 +33,7 @@
     <string name="mic_effect_not_on_device">Not on this device</string>
     <string name="mic_failed">The microphone stopped working, so it is muted now. Unmute it to try again.</string>
     <string name="title_list_mic_input_device">Microphone input</string>
-    <string name="summary_list_mic_input_device">Choose which Android microphone input to send. Automatic keeps classic Bluetooth headphones in stereo by using the built-in microphone.</string>
+    <string name="summary_list_mic_input_device">Choose or test an input on this device without turning on microphone forwarding. Automatic normally uses the built-in microphone to keep classic Bluetooth headphones in stereo.</string>
     <string name="mic_input_auto">Automatic</string>
     <string name="mic_input_builtin">Built-in microphone</string>
     <string name="mic_input_wired">Wired headset</string>

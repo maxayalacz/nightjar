@@ -123,14 +123,37 @@ impl OverlaySprite {
     }
 }
 
-/// The OS cursor surface's scale: surface pixels per stream pixel. SDL draws a color cursor
-/// surface in points on macOS (a 32-pixel surface shows as 64 physical pixels on a 2x display)
-/// but in physical pixels elsewhere, where SDL's DPI-scaled cursors are opt-in and off by
-/// default. `dst_w` is the picture's width in render pixels.
-fn os_cursor_scale(dst_w: f32, stream_w: i32, pixel_density: f32) -> f32 {
+/// Whether SDL sizes `SDL_CreateColorCursor` surfaces in logical points rather than physical
+/// pixels: macOS/iOS (`NSImage` points) and Linux Wayland (`Wayland_ShowCursor` sets
+/// `wp_viewport_set_destination` to the custom surface's dimensions in logical surface units when
+/// the window uses `SDL_WINDOW_HIGH_PIXEL_DENSITY`). Windows and X11 draw them in physical pixels.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+fn os_cursor_in_points() -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn os_cursor_in_points() -> bool {
+    crate::sdl::video_driver_is("wayland")
+}
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "linux"
+)))]
+fn os_cursor_in_points() -> bool {
+    false
+}
+
+/// The OS cursor surface's scale: surface pixels per stream pixel. `dst_w` is the picture's width
+/// in render pixels, and `in_points` is true when SDL interprets the cursor surface in logical
+/// points (macOS/iOS and Linux Wayland) so it must be divided by `pixel_density`.
+fn os_cursor_scale_for(dst_w: f32, stream_w: i32, pixel_density: f32, in_points: bool) -> f32 {
     let pixels = dst_w / stream_w as f32;
-    if cfg!(any(target_os = "macos", target_os = "ios")) {
-        // Render pixels per point: an NSImage cursor is sized in points.
+    if in_points {
+        // Render pixels per logical point: macOS NSImage and Wayland wp_viewport cursors are sized in points.
         let density = if pixel_density.is_finite() {
             pixel_density.clamp(1.0, 4.0)
         } else {
@@ -140,6 +163,10 @@ fn os_cursor_scale(dst_w: f32, stream_w: i32, pixel_density: f32) -> f32 {
     } else {
         pixels
     }
+}
+
+fn os_cursor_scale(dst_w: f32, stream_w: i32, pixel_density: f32) -> f32 {
+    os_cursor_scale_for(dst_w, stream_w, pixel_density, os_cursor_in_points())
 }
 
 /// One cached OS cursor (`SDL_CreateColorCursor`) with the compact received image it was made
@@ -188,6 +215,7 @@ trait OsOps {
         h: u32,
         x: u32,
         y: u32,
+        hidpi: Option<(&[u8], u32, u32)>,
     ) -> Result<*mut SDL_Cursor, String>;
     fn set_cursor(&mut self, cursor: *mut SDL_Cursor);
     fn destroy_cursor(&mut self, cursor: *mut SDL_Cursor);
@@ -207,6 +235,7 @@ impl OsOps for SdlOsOps {
         h: u32,
         x: u32,
         y: u32,
+        hidpi: Option<(&[u8], u32, u32)>,
     ) -> Result<*mut SDL_Cursor, String> {
         // SAFETY: `pixels` holds `w * h * 4` RGBA32 bytes and outlives `surface`, which is
         // destroyed right after `SDL_CreateColorCursor` copies its pixels.
@@ -222,10 +251,42 @@ impl OsOps for SdlOsOps {
         if surface.is_null() {
             return Err(crate::sdl::error());
         }
-        // SAFETY: `surface` is a live `SDL_Surface` backed by `pixels` on the main SDL thread.
+        // On HiDPI logical-point backends (Wayland, macOS), attach the higher-resolution source
+        // image as an SDL alternate surface so the compositor renders a crisp native-DPI cursor
+        // while keeping `(w, h)` as the logical pointer extent.
+        let mut alt_copy: Vec<u8> = Vec::new();
+        let alt_surface =
+            if let Some((alt_pixels, aw, ah)) = hidpi.filter(|&(_, aw, ah)| aw > w || ah > h) {
+                alt_copy.extend_from_slice(alt_pixels);
+                // SAFETY: `alt_copy` holds `aw * ah * 4` RGBA32 bytes and outlives `alt_surface`.
+                let alt = unsafe {
+                    SDL_CreateSurfaceFrom(
+                        aw as i32,
+                        ah as i32,
+                        SDL_PIXELFORMAT_RGBA32,
+                        alt_copy.as_mut_ptr().cast(),
+                        (aw * 4) as i32,
+                    )
+                };
+                if !alt.is_null() {
+                    // SAFETY: both `surface` and `alt` are live SDL surfaces on the main thread.
+                    unsafe {
+                        let _ = SDL_AddSurfaceAlternateImage(surface, alt);
+                    }
+                }
+                alt
+            } else {
+                std::ptr::null_mut()
+            };
+        // SAFETY: `surface` (and any alternate image) is live and backed by slices until destroyed below.
         let cursor = unsafe { SDL_CreateColorCursor(surface, x as i32, y as i32) };
-        // SAFETY: `surface` was created above and is no longer needed after cursor creation.
-        unsafe { SDL_DestroySurface(surface) };
+        // SAFETY: destroy `surface` before `alt_surface` and before `pixels`/`alt_copy` drop.
+        unsafe {
+            SDL_DestroySurface(surface);
+            if !alt_surface.is_null() {
+                SDL_DestroySurface(alt_surface);
+            }
+        }
         if cursor.is_null() {
             return Err(crate::sdl::error());
         }
@@ -272,7 +333,14 @@ fn remake_os_with(
 ) -> Result<(), String> {
     let target @ (w, h, x, y) = sprite.size_at(factor);
     let mut pixels = scale(&sprite.source, w, h);
-    let cursor = ops.create_cursor(pixels.as_mut(), w, h, x, y)?;
+    let hidpi = os_cursor_in_points().then(|| {
+        (
+            sprite.source.as_raw().as_slice(),
+            sprite.source.width(),
+            sprite.source.height(),
+        )
+    });
+    let cursor = ops.create_cursor(pixels.as_mut(), w, h, x, y, hidpi)?;
     let old = std::mem::replace(&mut sprite.cursor, cursor);
     sprite.made = target;
     sprite.failed_target = None;
@@ -407,6 +475,14 @@ pub struct Cursor {
     overlay_hidden: bool,
     /// When a hide from the PC takes effect, unless a show comes first.
     hide_at: Option<Instant>,
+    /// The system shows no pointer of its own (Apple TV): the sprite stands for the PC's cursor in
+    /// absolute input too, and no OS cursor is ever made or set. Outlives [`Self::clear`].
+    pub overlay_only: bool,
+    /// With `overlay_only` in absolute input: this device's pointer, normalized like the PC's. The
+    /// sprite draws there; until it is known, at the PC's position.
+    local_position: Option<(u16, u16)>,
+    /// The sprite's first draw, or its failure, was logged since the last request.
+    draw_logged: bool,
 }
 
 /// What a hide from the PC does: when it takes effect, if it waits for one.
@@ -419,6 +495,13 @@ fn hide_due(pending: Option<Instant>, visible: bool, now: Instant) -> Option<Ins
 }
 
 impl Cursor {
+    /// UIKit has no pointer on Apple TV, whether or not the remote moves one.
+    pub fn for_system() -> Self {
+        let mut cursor = Self::default();
+        cursor.overlay_only = cfg!(target_os = "tvos");
+        cursor
+    }
+
     /// Applies a host cursor shape (`0x5541`). Returns `Ok(true)` when overlay rendering needs a
     /// redraw (only in `overlay_mode`).
     pub fn apply(&mut self, shape: CursorShape) -> Result<bool, String> {
@@ -614,6 +697,13 @@ impl Cursor {
         ops: &mut impl OsOps,
     ) -> Result<bool, String> {
         let redraw = self.auto_sprite;
+        if self.overlay_only {
+            // The state says what shows, never a hide.
+            if matches!(shape, CursorShape::Hide) {
+                return Ok(false);
+            }
+            return self.apply_overlay(shape).map(|_| redraw);
+        }
         match shape {
             CursorShape::Hide => Ok(false),
             CursorShape::Default => {
@@ -728,14 +818,16 @@ impl Cursor {
     fn automatic_default(&mut self, ops: &mut impl OsOps) {
         self.os_current = None;
         self.overlay_current = None;
-        ops.set_default();
+        if !self.overlay_only {
+            ops.set_default();
+        }
     }
 
     /// Automatic mode: whether the OS cursor shows the PC's shape (absolute input with a visible
     /// cursor the PC left out of the video, `AutomaticMouse::draws_local_cursor`; hidden
     /// otherwise, never SDL's own arrow instead) and whether the sprite draws
-    /// (`AutomaticMouse::draws_sprite`). Both follow the PC's state at once. True when the sprite
-    /// appeared or went, for a redraw.
+    /// (`AutomaticMouse::draws_sprite`). Both follow the PC's state at once. With `overlay_only` the
+    /// sprite draws for both. True when the sprite appeared or went, for a redraw.
     pub fn show_automatic(&mut self, os: bool, sprite: bool) -> bool {
         self.show_automatic_with(os, sprite, &mut SdlOsOps)
     }
@@ -743,6 +835,11 @@ impl Cursor {
     fn show_automatic_with(&mut self, os: bool, sprite: bool, ops: &mut impl OsOps) -> bool {
         if !self.enabled || !self.automatic {
             return false;
+        }
+        if self.overlay_only {
+            let redraw = (os || sprite) != self.auto_sprite;
+            self.auto_sprite = os || sprite;
+            return redraw;
         }
         if os {
             // The PC's shape, should anything have set another one meanwhile.
@@ -774,11 +871,7 @@ impl Cursor {
             y_norm: state.y_norm,
             seq: state.seq,
         };
-        let changed = self.host_position.is_none_or(|prev| {
-            prev.visible != position.visible
-                || prev.x_norm != position.x_norm
-                || prev.y_norm != position.y_norm
-        });
+        let changed = self.position_shows(position);
         self.host_position = Some(position);
         self.auto_sprite && changed
     }
@@ -798,6 +891,9 @@ impl Cursor {
             return true;
         }
         self.hide_at = None;
+        if self.overlay_only {
+            return false;
+        }
         // SAFETY: restoring SDL's default cursor and visibility on the main thread.
         unsafe {
             SDL_SetCursor(SDL_GetDefaultCursor());
@@ -826,7 +922,7 @@ impl Cursor {
         }
         let factor = os_cursor_scale(dst.w, stream.0, pixel_density);
         self.picture_scale = Some(factor);
-        if !self.enabled || self.overlay_mode {
+        if !self.enabled || self.overlay_mode || self.overlay_only {
             return;
         }
         let Some(id) = self.os_current else {
@@ -847,7 +943,7 @@ impl Cursor {
 
     /// Whether [`Self::draw_overlay`] will issue a texture draw this frame.
     pub fn draws_overlay(&self) -> bool {
-        self.enabled && self.sprite_shown() && self.host_position.is_some_and(|p| p.visible)
+        self.enabled && self.sprite_shown() && self.sprite_position().is_some()
     }
 
     /// Whether the sprite is on: in automatic mode as its state says, otherwise in overlay mode
@@ -886,24 +982,54 @@ impl Cursor {
         if !self.enabled || !self.want_position {
             return false;
         }
-        let visual_changed = self.host_position.is_none_or(|prev| {
-            prev.visible != pos.visible || prev.x_norm != pos.x_norm || prev.y_norm != pos.y_norm
-        });
+        let visual_changed = self.position_shows(pos);
         self.host_position = Some(pos);
         self.overlay_mode && visual_changed
     }
 
-    /// Maps the synced host cursor position onto the video destination rectangle `(x, y, w, h)`
+    /// Whether a position from the PC changes what a drawn sprite looks like. One that follows
+    /// this device's own pointer only appears or goes with the PC's.
+    fn position_shows(&self, pos: CursorPosition) -> bool {
+        self.host_position.is_none_or(|prev| {
+            prev.visible != pos.visible
+                || (self.local_position.is_none()
+                    && (prev.x_norm != pos.x_norm || prev.y_norm != pos.y_norm))
+        })
+    }
+
+    /// Puts the sprite on this device's pointer (absolute input with `overlay_only`), or back on
+    /// the PC's position with None. True when a drawn sprite moved, for a redraw.
+    pub fn follow_local(&mut self, at: Option<(u16, u16)>) -> bool {
+        // Manual absolute mode has no automatic warp updates. Follow the host so a
+        // move on the PC also moves the sprite before the next button press.
+        let at = at.filter(|_| self.overlay_only && self.automatic);
+        let was_drawn = self.draws_overlay();
+        let moved = at != self.local_position;
+        self.local_position = at;
+        moved && (was_drawn || self.draws_overlay())
+    }
+
+    /// Where the sprite draws, normalized: nowhere while the PC hides its cursor.
+    fn sprite_position(&self) -> Option<(u16, u16)> {
+        match self.host_position {
+            Some(pos) if !pos.visible => None,
+            Some(pos) => self.local_position.or(Some((pos.x_norm, pos.y_norm))),
+            None => self.local_position,
+        }
+    }
+
+    /// Maps the sprite's position ([`Self::sprite_position`]: the synced host cursor's, or this
+    /// device's own pointer) onto the video destination rectangle `(x, y, w, h)`
     /// when visible.
     pub fn synced_window_point(&self, dest: (f32, f32, f32, f32)) -> Option<(f32, f32)> {
-        let pos = self.host_position.filter(|p| p.visible)?;
+        let (x_norm, y_norm) = self.sprite_position()?;
         let (x, y, w, h) = dest;
         if w <= 0.0 || h <= 0.0 {
             return None;
         }
         Some((
-            x + f32::from(pos.x_norm) / f32::from(u16::MAX) * w,
-            y + f32::from(pos.y_norm) / f32::from(u16::MAX) * h,
+            x + f32::from(x_norm) / f32::from(u16::MAX) * w,
+            y + f32::from(y_norm) / f32::from(u16::MAX) * h,
         ))
     }
 
@@ -918,6 +1044,8 @@ impl Cursor {
         renderer: *mut SDL_Renderer,
         dst: &SDL_FRect,
         picture: (i32, i32),
+        // The picture is drawn turned half round ("Flip screen").
+        flipped: bool,
         render_state: *mut SDL_GPURenderState,
     ) {
         if !self.enabled
@@ -948,14 +1076,44 @@ impl Cursor {
         // SAFETY: `renderer` is live on the main rendering thread.
         unsafe {
             let tex = sprite.ensure_texture(renderer);
+            if self.overlay_only && !std::mem::replace(&mut self.draw_logged, true) {
+                eprintln!(
+                    "nightjar: cursor overlay: {}, {}",
+                    if tex.is_null() {
+                        "no texture for it"
+                    } else {
+                        "first drawn"
+                    },
+                    if self.local_position.is_some() {
+                        "at this device's pointer"
+                    } else {
+                        "at the PC's position"
+                    }
+                );
+            }
             if tex.is_null() {
                 return;
             }
-            let rect = sprite.draw_rect(wx, wy, factor);
+            let mut rect = sprite.draw_rect(wx, wy, factor);
+            if flipped {
+                rect = half_turned(rect, (wx, wy), dst);
+            }
             if !render_state.is_null() {
                 SDL_SetGPURenderState(renderer, render_state);
             }
-            SDL_RenderTexture(renderer, tex, std::ptr::null(), &rect);
+            if flipped {
+                SDL_RenderTextureRotated(
+                    renderer,
+                    tex,
+                    std::ptr::null(),
+                    &rect,
+                    180.0,
+                    std::ptr::null(),
+                    SDL_FLIP_NONE,
+                );
+            } else {
+                SDL_RenderTexture(renderer, tex, std::ptr::null(), &rect);
+            }
             if !render_state.is_null() {
                 SDL_SetGPURenderState(renderer, std::ptr::null_mut());
             }
@@ -989,6 +1147,8 @@ impl Cursor {
         self.enabled = false;
         self.want_position = false;
         self.host_position = None;
+        self.local_position = None;
+        self.draw_logged = false;
     }
 }
 
@@ -1021,13 +1181,53 @@ fn scale(source: &RgbaImage, w: u32, h: u32) -> RgbaImage {
     })
 }
 
+/// Where `sprite`, drawn with its hotspot at `point`, lies once the picture in `dst` is turned
+/// half round; drawn turned in there, the hotspot stays on the same spot of the picture.
+fn half_turned(sprite: SDL_FRect, point: (f32, f32), dst: &SDL_FRect) -> SDL_FRect {
+    let turned = (2.0 * dst.x + dst.w - point.0, 2.0 * dst.y + dst.h - point.1);
+    SDL_FRect {
+        x: turned.0 - (sprite.x + sprite.w - point.0),
+        y: turned.1 - (sprite.y + sprite.h - point.1),
+        ..sprite
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_turned_picture_turns_the_cursor_with_it() {
+        let dst = SDL_FRect {
+            x: 100.0,
+            y: 50.0,
+            w: 1000.0,
+            h: 500.0,
+        };
+        // Hotspot 2,3 inside a 20 by 30 sprite, at 20 % across and 30 % down.
+        let sprite = SDL_FRect {
+            x: 298.0,
+            y: 197.0,
+            w: 20.0,
+            h: 30.0,
+        };
+        let turned = half_turned(sprite, (300.0, 200.0), &dst);
+        // The hotspot, now 2,3 from the far corner, is at 80 % across and 70 % down.
+        assert_eq!(
+            (turned.x + turned.w - 2.0, turned.y + turned.h - 3.0),
+            (900.0, 400.0)
+        );
+    }
+
     #[derive(Debug, PartialEq, Eq)]
     enum Op {
-        Create { w: u32, h: u32, x: u32, y: u32, ptr: usize },
+        Create {
+            w: u32,
+            h: u32,
+            x: u32,
+            y: u32,
+            ptr: usize,
+        },
         Set(usize),
         Destroy(usize),
         Default,
@@ -1058,6 +1258,7 @@ mod tests {
             h: u32,
             x: u32,
             y: u32,
+            _hidpi: Option<(&[u8], u32, u32)>,
         ) -> Result<*mut SDL_Cursor, String> {
             if self.fail {
                 self.log.push(Op::Create { w, h, x, y, ptr: 0 });
@@ -1192,18 +1393,37 @@ mod tests {
         cursor.os_current = Some(1);
 
         // Same scale as `made`: no remake and no cache reordering.
-        let same = SDL_FRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        let same = SDL_FRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        };
         cursor.set_picture_with(&same, (1920, 1080), 1.0, &mut ops);
         assert!(ops.log.is_empty(), "unchanged target size must not remake");
-        assert_eq!(cursor.cache[0].0, 1, "unchanged target size must not churn cache order");
+        assert_eq!(
+            cursor.cache[0].0, 1,
+            "unchanged target size must not churn cache order"
+        );
 
         // Half scale: creates new cursor, sets it active BEFORE destroying old_ptr.
-        let half = SDL_FRect { x: 0.0, y: 0.0, w: 960.0, h: 540.0 };
+        let half = SDL_FRect {
+            x: 0.0,
+            y: 0.0,
+            w: 960.0,
+            h: 540.0,
+        };
         cursor.set_picture_with(&half, (1920, 1080), 1.0, &mut ops);
         assert_eq!(
             ops.log,
             vec![
-                Op::Create { w: 32, h: 32, x: 2, y: 4, ptr: 0x1000 },
+                Op::Create {
+                    w: 32,
+                    h: 32,
+                    x: 2,
+                    y: 4,
+                    ptr: 0x1000
+                },
                 Op::Set(0x1000),
                 Op::Destroy(0x0800),
             ]
@@ -1233,25 +1453,48 @@ mod tests {
         ));
         cursor.os_current = Some(1);
 
-        let half = SDL_FRect { x: 0.0, y: 0.0, w: 960.0, h: 540.0 };
+        let half = SDL_FRect {
+            x: 0.0,
+            y: 0.0,
+            w: 960.0,
+            h: 540.0,
+        };
         cursor.set_picture_with(&half, (1920, 1080), 1.0, &mut ops);
         assert_eq!(ops.log.len(), 1, "first failure attempts once");
-        assert_eq!(cursor.cache[0].1.cursor, old_ptr, "old cursor stays intact on failure");
+        assert_eq!(
+            cursor.cache[0].1.cursor, old_ptr,
+            "old cursor stays intact on failure"
+        );
         assert_eq!(cursor.cache[0].1.failed_target, Some((32, 32, 2, 4)));
 
         // Repeated frames at the same target size must NOT retry.
         cursor.set_picture_with(&half, (1920, 1080), 1.0, &mut ops);
         cursor.set_picture_with(&half, (1920, 1080), 1.0, &mut ops);
-        assert_eq!(ops.log.len(), 1, "same failed target size must not retry per frame");
+        assert_eq!(
+            ops.log.len(),
+            1,
+            "same failed target size must not retry per frame"
+        );
 
         // Resizing to a different target size retries and succeeds when SDL recovers.
         ops.fail = false;
-        let quarter = SDL_FRect { x: 0.0, y: 0.0, w: 480.0, h: 270.0 };
+        let quarter = SDL_FRect {
+            x: 0.0,
+            y: 0.0,
+            w: 480.0,
+            h: 270.0,
+        };
         cursor.set_picture_with(&quarter, (1920, 1080), 1.0, &mut ops);
         assert_eq!(
             ops.log[1..],
             [
-                Op::Create { w: 16, h: 16, x: 1, y: 2, ptr: 0x1000 },
+                Op::Create {
+                    w: 16,
+                    h: 16,
+                    x: 1,
+                    y: 2,
+                    ptr: 0x1000
+                },
                 Op::Set(0x1000),
                 Op::Destroy(0x0800),
             ]
@@ -1283,9 +1526,10 @@ mod tests {
             w: 3456.0,
             h: 2234.0,
         };
-        // macOS cursors are surfaces in points; elsewhere they are physical pixels.
+        // macOS and Wayland cursors are surfaces in logical points; elsewhere they are physical pixels.
+        let in_points = os_cursor_in_points();
         let expected = |width: f32| {
-            if cfg!(target_os = "macos") {
+            if in_points {
                 width / 2.0 / 3456.0
             } else {
                 width / 3456.0
@@ -1300,6 +1544,10 @@ mod tests {
         // No picture: the last scale stays.
         cursor.set_picture(&dst, (0, 0), 2.0);
         assert_eq!(cursor.picture_scale, Some(expected(1728.0)));
+        // Logical-point backends (macOS, Linux Wayland HiDPI) divide by pixel density so fractional
+        // or integer Wayland scales (e.g. 2.65x on 4K) do not double-scale the host cursor.
+        assert!((os_cursor_scale_for(3840.0, 3840, 2.65, true) - (1.0 / 2.65)).abs() < 1e-6);
+        assert_eq!(os_cursor_scale_for(3840.0, 3840, 2.65, false), 1.0);
     }
 
     #[test]
@@ -1506,37 +1754,228 @@ mod tests {
             original_height: 0,
             rgba: [255u8, 255, 255, 255].repeat(16),
         };
-        assert_eq!(cursor.apply_automatic(image(3), &mut ops), Ok(false), "no sprite drawn yet");
-        assert_eq!(ops.log, vec![Op::Create { w: 4, h: 4, x: 1, y: 1, ptr: 0x1000 }, Op::Set(0x1000)]);
-        assert_eq!((cursor.os_current, cursor.overlay_current), (Some(3), Some(3)));
+        assert_eq!(
+            cursor.apply_automatic(image(3), &mut ops),
+            Ok(false),
+            "no sprite drawn yet"
+        );
+        assert_eq!(
+            ops.log,
+            vec![
+                Op::Create {
+                    w: 4,
+                    h: 4,
+                    x: 1,
+                    y: 1,
+                    ptr: 0x1000
+                },
+                Op::Set(0x1000)
+            ]
+        );
+        assert_eq!(
+            (cursor.os_current, cursor.overlay_current),
+            (Some(3), Some(3))
+        );
         assert_eq!((cursor.cache.len(), cursor.overlay_cache.len()), (1, 1));
         // A hide changes nothing and waits for nothing.
-        assert_eq!(cursor.apply_automatic(CursorShape::Hide, &mut ops), Ok(false));
+        assert_eq!(
+            cursor.apply_automatic(CursorShape::Hide, &mut ops),
+            Ok(false)
+        );
         assert_eq!(cursor.hide_in(Instant::now()), None);
         // Absolute input with a visible cursor: the OS cursor shows the PC's shape.
         ops.log.clear();
         assert!(!cursor.show_automatic_with(true, false, &mut ops));
         assert_eq!(ops.log, vec![Op::Set(0x1000), Op::Show(true)]);
         // Relative input with a visible cursor: the sprite draws at the state's position.
-        let state = CursorState { visible: true, composited: false, x_norm: 100, y_norm: 200, clip: None, seq: 1 };
+        let state = CursorState {
+            visible: true,
+            composited: false,
+            x_norm: 100,
+            y_norm: 200,
+            clip: None,
+            seq: 1,
+        };
         assert!(!cursor.apply_state(&state), "the sprite is not on yet");
         ops.log.clear();
-        assert!(cursor.show_automatic_with(false, true, &mut ops), "the sprite appears");
+        assert!(
+            cursor.show_automatic_with(false, true, &mut ops),
+            "the sprite appears"
+        );
         assert_eq!(ops.log, vec![Op::Show(false)]);
         assert!(cursor.draws_overlay());
-        assert!(cursor.apply_state(&CursorState { x_norm: 101, seq: 2, ..state }), "a drawn sprite moved");
+        assert!(
+            cursor.apply_state(&CursorState {
+                x_norm: 101,
+                seq: 2,
+                ..state
+            }),
+            "a drawn sprite moved"
+        );
         // A cursor in the video is not drawn again.
-        assert!(cursor.apply_state(&CursorState { composited: true, seq: 3, ..state }));
+        assert!(cursor.apply_state(&CursorState {
+            composited: true,
+            seq: 3,
+            ..state
+        }));
         assert!(!cursor.draws_overlay());
         // A known image sets both cursors; an unknown one leaves SDL's arrow.
         ops.log.clear();
-        assert_eq!(cursor.apply_automatic(CursorShape::Show { id: 3 }, &mut ops), Ok(true));
+        assert_eq!(
+            cursor.apply_automatic(CursorShape::Show { id: 3 }, &mut ops),
+            Ok(true)
+        );
         assert_eq!(ops.log, vec![Op::Set(0x1000)]);
-        assert!(cursor.apply_automatic(CursorShape::Show { id: 9 }, &mut ops).is_err());
+        assert!(
+            cursor
+                .apply_automatic(CursorShape::Show { id: 9 }, &mut ops)
+                .is_err()
+        );
         assert_eq!((cursor.os_current, cursor.overlay_current), (None, None));
         assert_eq!(ops.log.last(), Some(&Op::Default));
         clear_mock_cursors(&mut cursor);
         cursor.clear();
         assert!(!cursor.automatic && !cursor.draws_overlay());
+    }
+
+    fn overlay_only_cursor() -> Cursor {
+        let mut cursor = Cursor::default();
+        cursor.enabled = true;
+        cursor.want_position = true;
+        cursor.overlay_only = true;
+        cursor
+    }
+
+    fn small_image(id: u32) -> CursorShape {
+        CursorShape::Image {
+            id,
+            width: 4,
+            height: 4,
+            hotspot_x: 1,
+            hotspot_y: 1,
+            scale_percent: 100,
+            original_width: 0,
+            original_height: 0,
+            rgba: [255u8, 255, 255, 255].repeat(16),
+        }
+    }
+
+    /// Apple TV: absolute input used to turn on an OS cursor that UIKit never shows.
+    #[test]
+    fn without_a_system_pointer_automatic_mode_draws_the_sprite_in_absolute_input() {
+        let mut ops = MockOsOps::new();
+        // Making an OS cursor would fail: nothing may depend on one.
+        ops.fail = true;
+        let mut cursor = overlay_only_cursor();
+        cursor.automatic = true;
+        assert_eq!(cursor.apply_automatic(small_image(3), &mut ops), Ok(false));
+        assert_eq!(cursor.overlay_current, Some(3));
+        // Absolute input, before the PC's first position: nothing until a pointer is known.
+        assert!(cursor.show_automatic_with(true, false, &mut ops));
+        assert!(!cursor.draws_overlay());
+        assert!(cursor.follow_local(Some((10, 20))), "the pointer appears");
+        assert!(
+            cursor.follow_local(None),
+            "clear the last sprite before host sync"
+        );
+        assert!(cursor.follow_local(Some((10, 20))));
+        let state = CursorState {
+            visible: true,
+            composited: false,
+            x_norm: 100,
+            y_norm: 200,
+            clip: None,
+            seq: 1,
+        };
+        assert!(cursor.apply_state(&state));
+        assert_eq!(cursor.sprite_position(), Some((10, 20)));
+        // The PC's echo of this device's moves draws nothing anew.
+        assert!(!cursor.apply_state(&CursorState {
+            x_norm: 101,
+            ..state
+        }));
+        assert!(cursor.follow_local(Some((11, 20))), "motion redraws");
+        assert!(!cursor.follow_local(Some((11, 20))));
+        // Without a pointer of its own the PC's position serves.
+        assert!(cursor.follow_local(None));
+        assert_eq!(cursor.sprite_position(), Some((101, 200)));
+        cursor.follow_local(Some((11, 20)));
+        // A hidden cursor, and one in the video, are not drawn, wherever the pointer is.
+        for gone in [
+            CursorState {
+                visible: false,
+                ..state
+            },
+            CursorState {
+                composited: true,
+                ..state
+            },
+        ] {
+            assert!(cursor.apply_state(&gone));
+            assert!(!cursor.draws_overlay());
+            assert!(!cursor.follow_local(Some((12, 20))));
+            assert!(cursor.apply_state(&state));
+            assert!(cursor.draws_overlay());
+            cursor.follow_local(Some((11, 20)));
+        }
+        // Relative input keeps the sprite, now at the PC's position.
+        assert!(!cursor.show_automatic_with(false, true, &mut ops));
+        // A known shape is found without an OS cursor; hide and default behave as elsewhere.
+        for shape in [
+            CursorShape::Show { id: 3 },
+            CursorShape::Hide,
+            CursorShape::Default,
+        ] {
+            assert!(cursor.apply_automatic(shape, &mut ops).is_ok());
+            assert_eq!(cursor.hide_in(Instant::now()), None);
+        }
+        assert_eq!(cursor.overlay_current, None);
+        assert!(
+            cursor
+                .apply_automatic(CursorShape::Show { id: 9 }, &mut ops)
+                .is_err()
+        );
+        assert!(cursor.show_automatic_with(false, false, &mut ops));
+        assert!(!cursor.draws_overlay());
+        assert!(ops.log.is_empty(), "no OS cursor call: {:?}", ops.log);
+        cursor.clear();
+        assert!(cursor.overlay_only && cursor.sprite_position().is_none());
+    }
+
+    #[test]
+    fn without_a_system_pointer_the_desktop_pointer_sprite_keeps_the_hide_delay() {
+        let mut cursor = overlay_only_cursor();
+        cursor.overlay_mode = true;
+        assert_eq!(cursor.apply(small_image(3)), Ok(true));
+        let pos = CursorPosition {
+            visible: true,
+            x_norm: 100,
+            y_norm: 200,
+            seq: 1,
+        };
+        assert!(cursor.apply_position(pos));
+        assert!(!cursor.follow_local(Some((10, 20))));
+        assert!(cursor.apply_position(CursorPosition { x_norm: 9, ..pos }));
+        assert_eq!(cursor.sprite_position(), Some((9, 200)));
+        cursor.apply(CursorShape::Hide).unwrap();
+        assert!(cursor.draws_overlay());
+        assert!(cursor.tick(cursor.hide_at.unwrap()));
+        assert!(!cursor.draws_overlay());
+        cursor.apply(CursorShape::Show { id: 3 }).unwrap();
+        assert!(cursor.draws_overlay());
+        assert!(cursor.apply_position(CursorPosition {
+            visible: false,
+            ..pos
+        }));
+        assert!(!cursor.draws_overlay());
+    }
+
+    #[test]
+    fn a_system_pointer_never_moves_the_sprite() {
+        let mut cursor = overlay_only_cursor();
+        cursor.overlay_only = false;
+        cursor.overlay_mode = true;
+        assert!(!cursor.follow_local(Some((10, 20))));
+        assert!(!cursor.draws_overlay());
     }
 }

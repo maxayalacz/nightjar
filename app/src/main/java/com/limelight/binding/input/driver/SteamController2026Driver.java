@@ -1,6 +1,8 @@
 /**
  * Direct Android {@link android.hardware.usb.UsbManager} HID driver for the physical Steam
- * Controller (2026) over USB ({@code 28de:1302}) and its wireless puck ({@code 28de:1304}).
+ * Controller (2026) over USB ({@code 28de:1302}) and external or built-in receivers
+ * ({@code 28de:1304} and {@code 28de:1305}).
+ * A puck has one HID interface for each controller paired to it, and each gets its own driver.
  *
  * <p>Claims the vendor HID interface, disables lizard mode, reads hardware firmware attributes
  * ({@code 0x5500_0008}) for host {@code vhf_steam} parity on connect and reconnect, decodes
@@ -11,7 +13,14 @@
  * <p>Report layouts, button masks, IMU scaling, and feature commands follow Valve's Steam
  * Controller (2026) HID protocol as captured in {@code Nonary/libvirtualgamepad}
  * ({@code include/libvirtualgamepad/sc26_usb.h}, MIT) and {@code Nonary/Vibepollo}
- * ({@code src/steam_controller_protocol.h}, GPL-3.0).
+ * ({@code src/steam_controller_protocol.h}, GPL-3.0). Keeping the link's own settings from the
+ * host's writes and resets, and the IMU mode in the keep-alive, follow
+ * {@code jlobue10/moonlight-android} ({@code SteamControllerBle.java} and
+ * {@code SteamControllerUsb.java}, GPL-3.0).
+ *
+ * <p>That a controller on a puck which sends no state report for three seconds is released until
+ * its next one follows {@code jlobue10/moonlight-android} ({@code SteamControllerUsb.java},
+ * GPL-3.0).
  */
 package com.limelight.binding.input.driver;
 
@@ -25,10 +34,14 @@ import android.os.SystemClock;
 import com.limelight.LimeLog;
 import com.limelight.nvstream.input.ControllerPacket;
 import com.limelight.nvstream.jni.MoonBridge;
+import com.limelight.nvstream.jni.NightjarInputJni;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class SteamController2026Driver extends AbstractSteamController2026Driver {
@@ -36,6 +49,10 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
     public static final int PRODUCT_ID_USB = 0x1302;
     public static final int PRODUCT_ID_BLE = 0x1303;
     public static final int PRODUCT_ID_PUCK = 0x1304;
+    public static final int PRODUCT_ID_NEREID = 0x1305;
+    // The puck's controller interfaces, as in SDL's SDL_hidapi_steam_triton.c (zlib).
+    private static final int PUCK_FIRST_CONTROLLER_INTERFACE = 2;
+    private static final int PUCK_LAST_CONTROLLER_INTERFACE = 5;
 
     // Arrival capabilities scoped to LI_CTYPE_STEAM (0x04).
     public static final short LI_CCAP_GRIP_SENSE = 0x0200;
@@ -114,7 +131,14 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
     public static final byte WIRELESS_EVENT_CONNECT = 2;
     public static final byte HAPTIC_RUMBLE_ID = (byte) 0x80;
     public static final int HAPTIC_RUMBLE_REPORT_SIZE = 10;
-    static final long RUMBLE_REFRESH_MS = 100L;
+    /** The controller stops a rumble by itself after about 50 ms, over every connection. */
+    static final long RUMBLE_REFRESH_MS = 40L;
+    /**
+     * How long an ordinary rumble lasts at most, as {@code ControllerRumbleRouter} has it for other
+     * controllers. A PC that falls silent never sends the zero that stops it.
+     */
+    static final long RUMBLE_LIMIT_MS = 60_000L;
+    static final long WATCHDOG_REFRESH_MS = 1000L;
 
     public static final byte CMD_CLEAR_DIGITAL_MAPPINGS = (byte) 0x81;
     public static final byte CMD_GET_ATTRIBUTES_VALUES = (byte) 0x83;
@@ -140,15 +164,6 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
     public static final byte SETTING_RIGHT_TRACKPAD_CLICK_PRESSURE = 53;
     public static final byte SETTING_STEAM_WATCHDOG_ENABLE = 71;
     public static final int IMU_MODE_GYRO_ACCEL = 0x0018;
-
-    private static final int[] HOST_SETTINGS_RESERVED = {
-            SETTING_LIZARD_MODE,
-            SETTING_IMU_MODE,
-            SETTING_STEAM_WATCHDOG_ENABLE,
-            SETTING_WIRELESS_PACKET_VERSION,
-            SETTING_LEFT_TRACKPAD_CLICK_PRESSURE,
-            SETTING_RIGHT_TRACKPAD_CLICK_PRESSURE,
-    };
 
     public static final int STEAM_ATTRIBUTES_MAGIC = 0x5500_0008;
     public static final int STEAM_ATTRIBUTES_BYTES = 84;
@@ -220,6 +235,7 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
     static final float GYRO_SCALE = 1000.0f / 16384.0f;
 
     private final UsbDevice device;
+    private final UsbInterface assignedInterface;
     private final UsbDeviceConnection connection;
     private final Object stateLock = new Object();
     private final Object usbWriteLock = new Object();
@@ -237,23 +253,41 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
     private Thread outputThread;
     private volatile boolean stopped;
     private volatile boolean linked;
+    // The puck keeps its USB handle across wireless links. Clearing the queues
+    // on disconnect cannot recall a command already taken by the writer.
+    private volatile long linkGeneration;
     private boolean started;
     private boolean closed;
     private boolean added;
     private boolean readLoopActive;
     private boolean closeOnReadExit;
     private boolean restoreLizardOnClose;
+    /** How long the linked controller on a puck has sent no state report. Read thread only. */
+    private int stateSilentMs;
     private short rumbleLow;
     private short rumbleHigh;
     private boolean rumblePending;
+    private long rumbleSinceNs;
     long rumbleRefreshMs = RUMBLE_REFRESH_MS;
+    long rumbleLimitMs = RUMBLE_LIMIT_MS;
+    long watchdogRefreshMs = WATCHDOG_REFRESH_MS;
     long stopJoinTimeoutMs = STOP_JOIN_TIMEOUT_MS;
 
     public SteamController2026Driver(UsbDevice device, UsbDeviceConnection connection,
                                      int deviceId, UsbDriverListener listener) {
+        this(device, null, connection, deviceId, listener);
+    }
+
+    /**
+     * Drives the controller behind {@code hidInterface}, or the device's first one when null.
+     * {@code connection} belongs to this driver alone.
+     */
+    SteamController2026Driver(UsbDevice device, UsbInterface hidInterface, UsbDeviceConnection connection,
+                              int deviceId, UsbDriverListener listener) {
         super(deviceId, listener, device.getVendorId(), device.getProductId(),
                 device.getDeviceName(), FULL_CAPABILITIES);
         this.device = device;
+        this.assignedInterface = hidInterface;
         this.connection = connection;
         this.linked = !isPuckDevice(device.getVendorId(), device.getProductId());
         for (int i = 0; i < HAPTIC_POOL_SIZE; i++) {
@@ -265,8 +299,16 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
         return device.getDeviceId();
     }
 
+    boolean usesDevice(UsbDevice candidate) {
+        return device.equals(candidate);
+    }
+
     public static boolean isPuckDevice(int vendorId, int productId) {
-        return vendorId == VALVE_VENDOR_ID && productId == PRODUCT_ID_PUCK;
+        return vendorId == VALVE_VENDOR_ID && isPuckProduct(productId);
+    }
+
+    private static boolean isPuckProduct(int productId) {
+        return productId == PRODUCT_ID_PUCK || productId == PRODUCT_ID_NEREID;
     }
 
     public boolean isPuck() {
@@ -282,11 +324,12 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
         return isPuck() && !stopped;
     }
 
+    public static boolean isUsbOrPuck(int vendorId, int productId) {
+        return vendorId == VALVE_VENDOR_ID && (productId == PRODUCT_ID_USB || isPuckProduct(productId));
+    }
+
     public static boolean isSc26Device(int vendorId, int productId) {
-        return vendorId == VALVE_VENDOR_ID
-                && (productId == PRODUCT_ID_USB
-                || productId == PRODUCT_ID_BLE
-                || productId == PRODUCT_ID_PUCK);
+        return isUsbOrPuck(vendorId, productId) || (vendorId == VALVE_VENDOR_ID && productId == PRODUCT_ID_BLE);
     }
 
     /** Returns whether {@code controller} is a direct SC26 driver (USB/Puck or Bluetooth LE). */
@@ -296,22 +339,21 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
 
     public static byte transportForProductId(int productId) {
         if (productId == PRODUCT_ID_BLE) return LI_SCATTR_TRANSPORT_BLE;
-        if (productId == PRODUCT_ID_PUCK) return LI_SCATTR_TRANSPORT_PUCK;
+        if (isPuckProduct(productId)) return LI_SCATTR_TRANSPORT_PUCK;
         return LI_SCATTR_TRANSPORT_USB;
     }
 
-    /** Returns whether {@code settingId} is owned by a BLE link and filtered from host {@code 0x5505} writes. */
+    /**
+     * Returns whether Nightjar's link owns {@code settingId}, so that a host's {@code 0x5505} write of
+     * it is left out over USB, the wireless puck and Bluetooth alike. The list is the one desktop
+     * Nightjar uses ({@code nightjar_policy::sc26_hid::HOST_SETTINGS_RESERVED}).
+     */
     public static boolean isHostSettingReserved(int settingId) {
-        for (int reserved : HOST_SETTINGS_RESERVED) {
-            if (reserved == settingId) {
-                return true;
-            }
-        }
-        return false;
+        return NightjarInputJni.sc26HostSettingReserved(settingId);
     }
 
-    /** Filters {@link #HOST_SETTINGS_RESERVED} triples out of a host {@code 0x5505} payload. */
-    public static byte[] filterBleSettingsTriples(byte[] triples) {
+    /** Filters the triples {@link #isHostSettingReserved} names out of a host {@code 0x5505} payload. */
+    public static byte[] filterHostSettingsTriples(byte[] triples) {
         if (triples == null || triples.length < 3) {
             return new byte[0];
         }
@@ -339,32 +381,62 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
     public static boolean canClaimDevice(UsbDevice device) {
         return device != null
                 && isSc26Device(device.getVendorId(), device.getProductId())
-                && findHidInterface(device) != null;
+                && !findHidInterfaces(device).isEmpty();
+    }
+
+    /** The HID interfaces that carry a controller: one, or one per pairing slot of a wireless puck. */
+    static List<UsbInterface> findHidInterfaces(UsbDevice device) {
+        if (isPuckDevice(device.getVendorId(), device.getProductId())) {
+            List<UsbInterface> slots = new ArrayList<>();
+            int lastId = -1;
+            for (int i = 0; i < device.getInterfaceCount(); i++) {
+                UsbInterface iface = device.getInterface(i);
+                int id = iface.getId();
+                // Alternate settings repeat the interface number.
+                if (id != lastId
+                        && id >= PUCK_FIRST_CONTROLLER_INTERFACE && id <= PUCK_LAST_CONTROLLER_INTERFACE
+                        && isReadableHid(iface) && !isBootHid(iface)) {
+                    slots.add(iface);
+                    lastId = id;
+                }
+            }
+            // A built-in receiver also exposes interfaces unrelated to the gamepad.
+            if (!slots.isEmpty() || device.getProductId() == PRODUCT_ID_NEREID) {
+                return slots;
+            }
+        }
+        UsbInterface only = findHidInterface(device);
+        return only == null ? Collections.emptyList() : Collections.singletonList(only);
+    }
+
+    private static boolean isReadableHid(UsbInterface iface) {
+        if (iface.getInterfaceClass() != UsbConstants.USB_CLASS_HID) {
+            return false;
+        }
+        for (int e = 0; e < iface.getEndpointCount(); e++) {
+            UsbEndpoint ep = iface.getEndpoint(e);
+            if (ep.getType() == UsbConstants.USB_ENDPOINT_XFER_INT
+                    && ep.getDirection() == UsbConstants.USB_DIR_IN) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isBootHid(UsbInterface iface) {
+        return iface.getInterfaceSubclass() == 1
+                && (iface.getInterfaceProtocol() == 1 || iface.getInterfaceProtocol() == 2);
     }
 
     static UsbInterface findHidInterface(UsbDevice device) {
         UsbInterface fallback = null;
         for (int i = 0; i < device.getInterfaceCount(); i++) {
             UsbInterface iface = device.getInterface(i);
-            if (iface.getInterfaceClass() != UsbConstants.USB_CLASS_HID) {
-                continue;
-            }
-            boolean hasIn = false;
-            for (int e = 0; e < iface.getEndpointCount(); e++) {
-                UsbEndpoint ep = iface.getEndpoint(e);
-                if (ep.getType() == UsbConstants.USB_ENDPOINT_XFER_INT
-                        && ep.getDirection() == UsbConstants.USB_DIR_IN) {
-                    hasIn = true;
-                    break;
-                }
-            }
-            if (!hasIn) {
+            if (!isReadableHid(iface)) {
                 continue;
             }
             // Prefer non-boot vendor HID collection over boot mouse/keyboard interfaces.
-            boolean isBootHid = iface.getInterfaceSubclass() == 1
-                    && (iface.getInterfaceProtocol() == 1 || iface.getInterfaceProtocol() == 2);
-            if (!isBootHid) {
+            if (!isBootHid(iface)) {
                 return iface;
             }
             if (fallback == null) {
@@ -527,6 +599,29 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
             System.arraycopy(payload, 0, out, 3, len);
         }
         return out;
+    }
+
+    /**
+     * Builds the 64-byte {@code 0x87} feature report of this link's own settings: lizard mode off
+     * and the IMU on or off. The firmware's Steam watchdog ({@code 71}) is left as it is.
+     */
+    static byte[] buildLinkSettingsReport(boolean imuEnabled) {
+        int mode = imuEnabled ? IMU_MODE_GYRO_ACCEL : 0;
+        return buildFeatureRequest(
+                CMD_SET_SETTINGS_VALUES,
+                SETTING_LIZARD_MODE, (byte) 0, (byte) 0,
+                SETTING_IMU_MODE, (byte) (mode & 0xFF), (byte) ((mode >> 8) & 0xFF));
+    }
+
+    /**
+     * Builds the once-a-second keep-alive, as {@code sc26_hid::build_link_keepalive_request} does on
+     * desktop: lizard mode off, and the IMU mode with it while the stream wants motion, so the gyro
+     * comes back by itself whatever switched it off.
+     */
+    static byte[] buildLinkKeepAliveReport(boolean imuEnabled) {
+        return imuEnabled
+                ? buildLinkSettingsReport(true)
+                : buildFeatureRequest(CMD_SET_SETTINGS_VALUES, SETTING_LIZARD_MODE, (byte) 0, (byte) 0);
     }
 
     /**
@@ -734,7 +829,7 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
             if (stopped || started) {
                 return false;
             }
-            claimed = findHidInterface(device);
+            claimed = assignedInterface != null ? assignedInterface : findHidInterface(device);
             if (claimed == null) {
                 LimeLog.warning("SteamController2026: no usable HID interface on " + device.getDeviceName());
                 return false;
@@ -790,8 +885,8 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
                 added = !puck;
                 restoreLizardOnClose = !puck;
                 readLoopActive = true;
-                outputThread = new Thread(this::outputLoop, "SC26-OUT-" + getControllerId());
-                inputThread = new Thread(this::readLoop, "SC26-HID-" + getControllerId());
+                outputThread = reportThread(this::outputLoop, "SC26-OUT-" + getControllerId());
+                inputThread = reportThread(this::readLoop, "SC26-HID-" + getControllerId());
                 outputThread.start();
                 inputThread.start();
                 if (!puck) {
@@ -903,20 +998,10 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
         }
     }
 
-    private void enqueueOutput(Runnable task, boolean dropOldestIfFull) {
-        if (stopped || !linked) {
-            return;
-        }
+    private void enqueueOutput(long generation, Runnable task) {
         synchronized (outputLock) {
-            if (stopped || !linked) {
+            if (stopped || !linked || generation != linkGeneration || outputQueue.size() >= MAX_OUTPUT_QUEUE) {
                 return;
-            }
-            if (outputQueue.size() >= MAX_OUTPUT_QUEUE) {
-                if (dropOldestIfFull) {
-                    outputQueue.pollFirst();
-                } else {
-                    return;
-                }
             }
             outputQueue.addLast(task);
             outputLock.notify();
@@ -934,39 +1019,63 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
 
     private void outputLoop() {
         long lastRumbleNs = 0L;
+        long lastWatchdogNs = System.nanoTime();
         byte[] hapticScratch = new byte[FEATURE_REPORT_SIZE];
         while (!stopped && !Thread.currentThread().isInterrupted()) {
+            // The firmware's Steam watchdog brings keyboard and mouse input back unless lizard mode
+            // is turned off again and again. While the stream wants motion the IMU mode goes with
+            // it, so a gyro that something switched off comes back within a second.
+            long watchdogNs = Math.max(1L, watchdogRefreshMs) * 1_000_000L;
+            if (linked && System.nanoTime() - lastWatchdogNs >= watchdogNs) {
+                synchronized (usbWriteLock) {
+                    if (linked) {
+                        lastWatchdogNs = System.nanoTime();
+                        sendFeatureReport(buildLinkKeepAliveReport(imuActive));
+                    }
+                }
+            }
+            long generation;
             Runnable next = null;
             int hapticLen = 0;
             byte[] rumbleReport = null;
             synchronized (outputLock) {
                 while (!stopped && outputQueue.isEmpty() && hapticQueue.isEmpty() && !rumblePending) {
+                    // 0 waits until notified: an idle puck has nothing to refresh.
+                    long waitNs = 0L;
+                    if (linked) {
+                        waitNs = watchdogNs - (System.nanoTime() - lastWatchdogNs);
+                        if (waitNs <= 0L) {
+                            break;
+                        }
+                    }
                     boolean keepRumbling = linked && !steamHapticActive && (rumbleLow != 0 || rumbleHigh != 0);
                     if (keepRumbling) {
                         long refreshNs = Math.max(1L, rumbleRefreshMs) * 1_000_000L;
                         long nowNs = System.nanoTime();
+                        if (nowNs - rumbleSinceNs >= rumbleLimitMs * 1_000_000L) {
+                            rumbleLow = 0;
+                            rumbleHigh = 0;
+                            rumbleReport = buildRumbleReport((short) 0, (short) 0);
+                            break;
+                        }
                         long elapsedNs = lastRumbleNs == 0L ? refreshNs : (nowNs - lastRumbleNs);
                         if (elapsedNs >= refreshNs) {
                             rumbleReport = buildRumbleReport(rumbleLow, rumbleHigh);
                             break;
                         }
-                        long waitMs = Math.max(1L, (refreshNs - elapsedNs + 999_999L) / 1_000_000L);
-                        try {
-                            outputLock.wait(waitMs);
-                        } catch (InterruptedException e) {
-                            return;
-                        }
-                    } else {
-                        try {
-                            outputLock.wait();
-                        } catch (InterruptedException e) {
-                            return;
-                        }
+                        long rumbleWaitNs = refreshNs - elapsedNs;
+                        waitNs = waitNs == 0L ? rumbleWaitNs : Math.min(waitNs, rumbleWaitNs);
+                    }
+                    try {
+                        outputLock.wait((waitNs + 999_999L) / 1_000_000L);
+                    } catch (InterruptedException e) {
+                        return;
                     }
                 }
                 if (stopped) {
                     return;
                 }
+                generation = linkGeneration;
                 if (!hapticQueue.isEmpty()) {
                     HapticSlot slot = hapticQueue.pollFirst();
                     hapticLen = slot.len;
@@ -983,34 +1092,22 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
                     }
                 }
             }
-            if (hapticLen > 0) {
-                if (linked) {
+            // The new controller's setup uses this same lock. Check the link
+            // after any wait for USB, without holding outputLock during I/O.
+            synchronized (usbWriteLock) {
+                if (!linked || generation != linkGeneration) {
+                    continue;
+                }
+                if (hapticLen > 0) {
                     sendHapticReport(hapticScratch, hapticLen, false);
-                }
-            } else if (next != null) {
-                if (linked) {
+                } else if (next != null) {
                     next.run();
-                }
-            } else if (rumbleReport != null) {
-                if (linked) {
+                } else if (rumbleReport != null) {
                     lastRumbleNs = System.nanoTime();
                     sendHapticSync(rumbleReport);
                 }
             }
         }
-    }
-
-    /** Re-queries hardware attributes synchronously (USB worker / tests only). */
-    byte[] refreshAttributesBlocking(byte controllerNumber) {
-        if (stopped) {
-            return null;
-        }
-        byte[] fresh = queryAttributes(controllerNumber);
-        if (hasValidAttributes(fresh)) {
-            cachedAttributes = fresh;
-            return fresh.clone();
-        }
-        return readSteamAttributesPacket(controllerNumber);
     }
 
     private byte[] queryAttributes(byte controllerNumber) {
@@ -1119,6 +1216,7 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
 
     @Override
     public void steamHaptic(byte[] report) {
+        long generation = linkGeneration;
         if (stopped || !linked || report == null || report.length == 0) {
             return;
         }
@@ -1127,7 +1225,7 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
             return;
         }
         synchronized (outputLock) {
-            if (stopped || !linked) {
+            if (stopped || !linked || generation != linkGeneration) {
                 return;
             }
             steamHapticActive = true;
@@ -1150,25 +1248,45 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
         }
     }
 
+    /**
+     * A host's Steam settings write. The settings this link owns are left out, as over Bluetooth, so
+     * the host can neither bring the firmware's mouse and keyboard back nor stop the gyro, and a
+     * reset to the defaults ({@code 0x8E}) is followed by this link's own settings.
+     */
     @Override
     public void steamSettings(byte command, byte[] triples) {
+        long generation = linkGeneration;
         if (stopped || !linked) {
             return;
         }
-        byte[] feature = encodeSettingsFeatureReport(command, triples);
-        if (feature != null) {
-            enqueueOutput(() -> sendFeatureReport(feature), false);
+        if (encodeSettingsFeatureReport(command, triples) == null) {
+            return;
         }
+        if (command == CMD_LOAD_DEFAULT_SETTINGS) {
+            enqueueOutput(generation, () -> {
+                if (sendFeatureReport(buildFeatureRequest(CMD_LOAD_DEFAULT_SETTINGS))) {
+                    sendFeatureReport(buildLinkSettingsReport(imuActive));
+                }
+            });
+            return;
+        }
+        byte[] kept = filterHostSettingsTriples(triples);
+        if (kept.length == 0) {
+            return;
+        }
+        byte[] feature = encodeSettingsFeatureReport(command, kept);
+        enqueueOutput(generation, () -> sendFeatureReport(feature));
     }
 
     @Override
     public void setMotionEventState(byte motionType, short reportRateHz) {
+        long generation = linkGeneration;
         if (stopped || !linked) {
             return;
         }
         byte[] imuRequest = null;
         synchronized (outputLock) {
-            if (stopped || !linked) {
+            if (stopped || !linked || generation != linkGeneration) {
                 return;
             }
             Boolean wantImu = updateMotionState(motionType, reportRateHz & 0xFFFF);
@@ -1183,17 +1301,18 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
         }
         if (imuRequest != null) {
             byte[] req = imuRequest;
-            enqueueOutput(() -> sendFeatureReport(req), false);
+            enqueueOutput(generation, () -> sendFeatureReport(req));
         }
     }
 
     @Override
     public void rumble(short lowFreqMotor, short highFreqMotor) {
+        long generation = linkGeneration;
         if (stopped || !linked || steamHapticActive) {
             return;
         }
         synchronized (outputLock) {
-            if (stopped || !linked || steamHapticActive) {
+            if (stopped || !linked || generation != linkGeneration || steamHapticActive) {
                 return;
             }
             if (rumbleLow == lowFreqMotor && rumbleHigh == highFreqMotor
@@ -1202,6 +1321,7 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
             }
             rumbleLow = lowFreqMotor;
             rumbleHigh = highFreqMotor;
+            rumbleSinceNs = System.nanoTime();
             rumblePending = true;
             outputLock.notify();
         }
@@ -1218,14 +1338,14 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
             while (!stopped && !Thread.currentThread().isInterrupted()) {
                 long before = SystemClock.uptimeMillis();
                 int len = connection.bulkTransfer(in, buffer, buffer.length, READ_TIMEOUT_MS);
+                long waitedMs = SystemClock.uptimeMillis() - before;
                 if (len <= 0) {
                     // A fast failure indicates USB disconnect/error; an expired read can be retried.
-                    if (SystemClock.uptimeMillis() - before < FAST_FAIL_THRESHOLD_MS) {
+                    if (waitedMs < FAST_FAIL_THRESHOLD_MS) {
                         break;
                     }
-                    continue;
                 }
-                handleReport(buffer, len);
+                onRead(buffer, len, waitedMs);
             }
         } finally {
             boolean shouldClose;
@@ -1243,6 +1363,35 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
             }
             stop();
         }
+    }
+
+    /**
+     * Takes what one read of {@code waitedMs} brought: a report of {@code len} bytes, or nothing
+     * ({@code len <= 0}) when it expired.
+     *
+     * <p>A controller on a puck sends state reports all the time, so one that stops for three
+     * seconds is gone: switched off, out of reach or out of power, which its puck does not always
+     * say. It is released as when the puck says so, and its next state report announces it again.
+     * Only time in which this device ran counts ({@link SystemClock#uptimeMillis()}), and of one
+     * read half of the three seconds at most, so a sleeping device or a late reader releases
+     * nothing. The rule is shared with the desktop apps
+     * ({@link NightjarInputJni#sc26StateSilenceStep}).
+     */
+    void onRead(byte[] report, int len, long waitedMs) {
+        if ((len > 0 && handleReport(report, len)) || !isPuck() || !linked) {
+            stateSilentMs = 0;
+            return;
+        }
+        int silentMs = NightjarInputJni.sc26StateSilenceStep(
+                stateSilentMs, (int) Math.max(0L, Math.min(waitedMs, Integer.MAX_VALUE)));
+        if (silentMs >= 0) {
+            stateSilentMs = silentMs;
+            return;
+        }
+        stateSilentMs = 0;
+        LimeLog.info("Steam Controller (2026) on its puck sent no state report for too long:"
+                + " released until the next one");
+        onWirelessDisconnect();
     }
 
     private void onWirelessConnect() {
@@ -1272,9 +1421,14 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
             linked = true;
             added = true;
             restoreLizardOnClose = true;
+            stateSilentMs = 0;
             notify = true;
         }
         if (notify) {
+            synchronized (outputLock) {
+                // The output thread waits without a limit while the puck is idle.
+                outputLock.notify();
+            }
             forgetTouches();
             resetBatteryState();
             notifyDeviceAdded();
@@ -1295,8 +1449,10 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
             added = false;
             restoreLizardOnClose = false;
             cachedAttributes = null;
+            stateSilentMs = 0;
         }
         synchronized (outputLock) {
+            linkGeneration++;
             accelIntervalNs = 0L;
             gyroIntervalNs = 0L;
             lastAccelNs = 0L;
@@ -1310,6 +1466,11 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
             clearHapticQueueLocked();
             outputLock.notify();
         }
+        // A puck can announce a new link before its first state report. Retire the
+        // previous controller's buttons and axes along with its contacts.
+        buttonFlags = 0;
+        leftStickX = leftStickY = rightStickX = rightStickY = 0;
+        leftTrigger = rightTrigger = 0;
         forgetTouches();
         resetBatteryState();
         if (wasAdded) {
@@ -1317,14 +1478,18 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
         }
     }
 
-    /** Decodes one raw HID input ({@code 0x42}/{@code 0x45}/{@code 0x47}), battery ({@code 0x43}), or wireless event ({@code 0x46}/{@code 0x79}) report. */
-    void handleReport(byte[] report, int len) {
-        handleReportAt(report, len, SystemClock.elapsedRealtimeNanos());
+    /**
+     * Decodes one raw HID input ({@code 0x42}/{@code 0x45}/{@code 0x47}), battery ({@code 0x43}), or wireless event ({@code 0x46}/{@code 0x79}) report.
+     *
+     * @return whether it was a state report of a linked controller.
+     */
+    boolean handleReport(byte[] report, int len) {
+        return handleReportAt(report, len, SystemClock.elapsedRealtimeNanos());
     }
 
-    void handleReportAt(byte[] report, int len, long nowNs) {
+    boolean handleReportAt(byte[] report, int len, long nowNs) {
         if (len <= 0) {
-            return;
+            return false;
         }
         byte reportId = report[0];
         if ((reportId == WIRELESS_EVENT_REPORT_ID || reportId == WIRELESS_EVENT_ALT_REPORT_ID) && len >= 2) {
@@ -1334,22 +1499,26 @@ public class SteamController2026Driver extends AbstractSteamController2026Driver
             } else if (event == WIRELESS_EVENT_DISCONNECT) {
                 onWirelessDisconnect();
             }
-            return;
+            return false;
         }
-        boolean isWiredInput = reportId == INPUT_REPORT_ID && len >= INPUT_REPORT_SIZE;
+        // A receiver can send 0x42 without the trailing quaternion. Reject a partial full report.
+        boolean compact = len == INPUT_REPORT_WIRELESS_SIZE && isPuck();
+        boolean isInput = reportId == INPUT_REPORT_ID && (len >= INPUT_REPORT_SIZE || compact);
         boolean isWirelessInput = (reportId == INPUT_REPORT_WIRELESS_ID || reportId == INPUT_REPORT_TIMESTAMPED_ID)
                 && len >= INPUT_REPORT_WIRELESS_SIZE;
-        if (isWiredInput || isWirelessInput) {
+        if (isInput || isWirelessInput) {
             if (isPuck() && !linked) {
                 onWirelessConnect();
             }
             if (linked) {
                 handleInputPayload(report, 1, reportId == INPUT_REPORT_TIMESTAMPED_ID, nowNs);
+                return true;
             }
         } else if (len >= BATTERY_REPORT_SIZE && reportId == BATTERY_REPORT_ID) {
             if (linked) {
                 handleBatteryPayload(report, 1);
             }
         }
+        return false;
     }
 }

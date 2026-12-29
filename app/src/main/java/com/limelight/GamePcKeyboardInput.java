@@ -16,8 +16,10 @@ import androidx.core.view.WindowInsetsCompat;
 import com.limelight.binding.input.ControllerButtonMap;
 import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.PhysicalKeyboardCapture;
+import com.limelight.binding.input.keyboard.PcKeyGroups;
 import com.limelight.binding.input.keyboard.PcKeyboardController;
 import com.limelight.nvstream.input.ControllerPacket;
+import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.ui.DesktopControlsPanel;
 import com.limelight.ui.KeyboardOverlay;
 import com.limelight.ui.PcKeyboardOverlay;
@@ -134,9 +136,11 @@ final class GamePcKeyboardInput {
         int liveOpacity = com.limelight.preferences.PreferenceConfiguration.readPcKeyboardOpacity(
                 game, game.prefConfig.pcKeyboardOpacity);
         game.prefConfig.pcKeyboardOpacity = liveOpacity;
+        PcKeyGroups groups = com.limelight.preferences.PreferenceConfiguration.readPcKeyGroups(game);
         if (game.pcKeyboard == null) {
-            game.pcKeyboard = new PcKeyboardOverlay(game, game.prefConfig.pcKeyboardLayout, game.prefConfig.pcKeyboardSize,
-                    liveOpacity, owner::sendPcKeyboardKey, this::hidePcKeyboard);
+            game.pcKeyboard = new PcKeyboardOverlay(game, game.prefConfig.pcKeyboardLayout, groups, game.prefConfig.pcKeyboardSize,
+                    liveOpacity, owner::sendPcKeyboardKey,
+                    chosen -> com.limelight.preferences.PreferenceConfiguration.savePcKeyGroups(game, chosen), this::hidePcKeyboard);
             game.pcKeyboard.setKeysOpacityPercent(game.prefConfig.pcKeyboardKeysOpacity);
             game.pcKeyboard.setHaptics(game.prefConfig.vibrateOsc);
             ViewCompat.setOnApplyWindowInsetsListener(game.pcKeyboard, (view, windowInsets) -> {
@@ -151,12 +155,14 @@ final class GamePcKeyboardInput {
             ViewCompat.requestApplyInsets(game.pcKeyboard);
         } else {
             game.pcKeyboard.setOpacityPercent(liveOpacity);
+            game.pcKeyboard.setGroups(groups);
             game.pcKeyboard.setVisibility(View.VISIBLE);
             game.pcKeyboard.bringToFront();
         }
         // The pads steer the keyboard until it closes. The capture is set before input is enabled, so no
         // report can reach the game in between; setPadCapture lets go of whatever the game held, and each
         // USB pad does the same from its own thread on its first report.
+        if (game.modernController != null) game.modernController.releaseInput();
         game.controllerHandler.setPadCapture(new ControllerHandler.PadCapture() {
             @Override public void button(int flag, boolean down) {
                 PcKeyboardController.Pad pad = padForFlag(flag);
@@ -186,6 +192,7 @@ final class GamePcKeyboardInput {
         owner.pcKeyboardAxisDevice = -1;
         game.pcKeyboard.setVisibility(View.GONE);
         if (game.controllerHandler != null) game.controllerHandler.setPadCapture(null);
+        if (game.modernController != null) game.modernController.refreshGyro();
         if (game.touchInput != null) game.touchInput.syncCursorVisibility();
     }
 
@@ -301,8 +308,10 @@ final class GamePcKeyboardInput {
         int action = event.getActionMasked();
         int device = event.getDeviceId();
         if (action == MotionEvent.ACTION_CANCEL) {
-            if (device == owner.pcKeyboardAxisDevice) game.pcKeyboard.controller().stick(0, 0, event.getEventTime());
-            owner.pcKeyboardAxisDevice = -1;
+            if (device == owner.pcKeyboardAxisDevice) {
+                game.pcKeyboard.controller().stick(0, 0, event.getEventTime());
+                owner.pcKeyboardAxisDevice = -1;
+            }
             return;
         }
         if (action != MotionEvent.ACTION_MOVE) return;
@@ -340,6 +349,10 @@ final class GamePcKeyboardInput {
                 @Override public void move(float dx, float dy) { game.touchInput.sendDesktopMotion(dx, dy); }
                 @Override public void scroll(float vertical, float horizontal) { game.touchInput.sendDesktopScroll(vertical, horizontal); }
                 @Override public void mouseButton(int button, boolean down) { game.touchInput.sendDesktopButton(button, down); }
+                @Override public String hostPlatform() {
+                    ComputerDetails host = game.conn == null ? null : game.conn.getHostDetails();
+                    return host == null ? "unknown" : host.hostPlatform;
+                }
             }, () -> {
                 hideKeyboardOverlay();
                 game.toggleKeyboard();

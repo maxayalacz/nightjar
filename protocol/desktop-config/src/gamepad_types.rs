@@ -3,6 +3,7 @@
 
 use crate::config::{GamepadMenuCombo, GamepadQuitCombo};
 use crate::strings::en;
+use nightjar_policy::controller::slots::{ContextInput, fuse_contexts};
 use nightjar_policy::controllers::Controllers;
 use nightjar_policy::gamepad_constants::{button, capability};
 use serde::{Deserialize, Serialize};
@@ -148,6 +149,12 @@ pub fn arrival_capabilities_for(caps: u16, connect_as: u8) -> u16 {
     caps & !(capability::ACCEL | capability::GYRO | capability::TOUCHPAD | capability::DUAL_TOUCHPAD)
 }
 
+/// Whether the output axis `index` can have `source` ([`Mapping::axes`]): a stick's axis any stick
+/// axis, also inverted, a trigger either trigger.
+pub fn valid_axis_source(index: usize, source: i8) -> bool {
+    source == 0 || if index < 4 { (1..=4).contains(&source.unsigned_abs()) } else { (5..=6).contains(&source) }
+}
+
 impl Default for Mapping {
     fn default() -> Self {
         Self {
@@ -172,6 +179,30 @@ pub struct Report {
     pub rt: u8,
     pub ls: (i16, i16),
     pub rs: (i16, i16),
+}
+
+impl Report {
+    /// What the PC gets from this controller and `other` playing as one player: the buttons held on
+    /// either and, for each trigger and stick axis, the one further along, as on Android.
+    pub fn with(self, other: Self) -> Self {
+        let [a, b] = [self, other].map(|report| ContextInput {
+            buttons: report.buttons,
+            left_trigger: report.lt,
+            right_trigger: report.rt,
+            left_stick_x: report.ls.0,
+            left_stick_y: report.ls.1,
+            right_stick_x: report.rs.0,
+            right_stick_y: report.rs.1,
+        });
+        let both = fuse_contexts(&[a, b], false, 0, 0.0, false);
+        Self {
+            buttons: both.buttons,
+            lt: both.left_trigger,
+            rt: both.right_trigger,
+            ls: (both.left_stick_x, both.left_stick_y),
+            rs: (both.right_stick_x, both.right_stick_y),
+        }
+    }
 }
 
 /// Stick and trigger dead zones, in percent of their travel.
@@ -269,9 +300,7 @@ impl Mapping {
             && self.stick_outer_deadzone <= MAX_STICK_OUTER_DEADZONE
             && self.trigger_deadzone <= MAX_TRIGGER_DEADZONE
             && self.buttons.iter().flatten().all(|b| *b == 0 || BUTTON_MAP.contains(b))
-            && self.axes.iter().enumerate().all(|(i, source)| {
-                *source == 0 || if i < 4 { (1..=4).contains(&source.unsigned_abs()) } else { (5..=6).contains(source) }
-            })
+            && self.axes.iter().enumerate().all(|(i, source)| valid_axis_source(i, *source))
             && self.gyro_axes.iter().all(|s| (1..=3).contains(&s.unsigned_abs()))
             && (1..=3).all(|axis| self.gyro_axes.iter().any(|s| s.unsigned_abs() == axis))
             && (MIN_GYRO_SPEED..=MAX_GYRO_SPEED).contains(&self.gyro_yaw)
@@ -419,13 +448,17 @@ pub fn deadzone_range(value: (i16, i16), inner_percent: u8, outer_percent: u8) -
 
 /// The physical buttons of a quit combo, as bits of `1 << SDL_GamepadButton`. Face buttons are
 /// positions (A is south) like the rest of the local chords, so the Nintendo layout swap leaves
-/// them where they are.
+/// them where they are. 0 for Off, which no held button matches.
 pub fn quit_mask(combo: GamepadQuitCombo) -> u32 {
     use GamepadQuitCombo as Combo;
+    if combo == Combo::Off {
+        return 0;
+    }
     let bits = |buttons: &[u8]| buttons.iter().fold(0u32, |mask, b| mask | 1 << b);
     let shoulders = [sdl_button_index::LEFT_SHOULDER, sdl_button_index::RIGHT_SHOULDER];
     bits(&shoulders)
         | match combo {
+            Combo::Off => 0,
             Combo::StartSelectLbRb => bits(&[sdl_button_index::START, sdl_button_index::BACK]),
             Combo::SelectLbRbY => bits(&[sdl_button_index::BACK, sdl_button_index::NORTH]),
             Combo::StartLbRbA => bits(&[sdl_button_index::START, sdl_button_index::SOUTH]),
@@ -443,6 +476,18 @@ pub fn menu_combo_mask(menu: GamepadMenuCombo, quit: GamepadQuitCombo) -> u32 {
         GamepadMenuCombo::Unset => 0,
         GamepadMenuCombo::StartSelect => crate::shortcuts::stream_controls_mask(),
         combo => combo.quit().filter(|&combo| combo != quit).map_or(0, quit_mask),
+    }
+}
+
+/// The buttons that open the Control Center beside [`menu_combo_mask`]'s: with its default,
+/// Start+Back, all of Start+Back+LB+RB too, whichever goes down first, as on Android, unless they
+/// are chosen to leave the stream. Otherwise the chosen combo's own.
+pub fn menu_also_mask(menu: GamepadMenuCombo, quit: GamepadQuitCombo) -> u32 {
+    let four = GamepadQuitCombo::StartSelectLbRb;
+    if menu == GamepadMenuCombo::StartSelect && quit != four {
+        quit_mask(four)
+    } else {
+        menu_combo_mask(menu, quit)
     }
 }
 
@@ -469,14 +514,26 @@ mod menu_combo_tests {
         let default_menu = GamepadMenuCombo::default();
         let default_quit = GamepadQuitCombo::default();
         assert_eq!(default_menu, GamepadMenuCombo::StartSelect);
-        assert_eq!(default_quit, GamepadQuitCombo::StartSelectLbRb);
+        assert_eq!(default_quit, GamepadQuitCombo::Off);
 
         let default_menu_mask = menu_combo_mask(default_menu, default_quit);
         let default_quit_mask = quit_mask(default_quit);
         assert_eq!(default_menu_mask, crate::shortcuts::stream_controls_mask());
         assert_ne!(default_menu_mask, 0);
-        assert_ne!(default_quit_mask, 0);
-        assert_ne!(default_menu_mask, default_quit_mask);
+        assert_eq!(default_quit_mask, 0, "no button leaves the stream");
+        // All four open the menu too, until they are chosen to leave or another combo opens it.
+        let four = GamepadQuitCombo::StartSelectLbRb;
+        assert_eq!(menu_also_mask(default_menu, default_quit), quit_mask(four));
+        assert_eq!(
+            menu_also_mask(default_menu, GamepadQuitCombo::LbRbAB),
+            quit_mask(four)
+        );
+        assert_eq!(menu_also_mask(default_menu, four), default_menu_mask);
+        assert_eq!(menu_also_mask(GamepadMenuCombo::Unset, default_quit), 0);
+        assert_eq!(
+            menu_also_mask(GamepadMenuCombo::LbRbAB, default_quit),
+            quit_mask(GamepadQuitCombo::LbRbAB)
+        );
 
         for quit in GamepadQuitCombo::ALL {
             let qmask = quit_mask(quit);

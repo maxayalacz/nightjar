@@ -17,8 +17,10 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowLooper;
 import static org.junit.Assert.*;
 
 @RunWith(RobolectricTestRunner.class)
@@ -114,6 +116,54 @@ public class ControllerHapticsRoutingTest {
         }
     }
 
+    /** Waveforms played on ordinary motors: each pad stops at its own time, whatever another one gets. */
+    @Test
+    public void onePadsWaveformNeverKeepsAnotherPadsMotorsRunning() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            NvConnection connection = new NvConnection(null,
+                    new ComputerDetails.AddressTuple("127.0.0.1", 47989), 47984, "test",
+                    new StreamConfiguration.Builder().build(), null, null) {
+                @Override public boolean canSendControllerInput() { return true; }
+            };
+            PreferenceConfiguration prefs = new PreferenceConfiguration();
+            prefs.waveformRumbleFallback = true;
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
+            Pad first = new Pad(false), second = new Pad(false);
+            ControllerHandler.UsbDeviceContext a = register(handler, first, (short) 0);
+            ControllerHandler.UsbDeviceContext b = register(handler, second, (short) 1);
+            handler.usbDeviceContexts.put(1, a);
+            handler.usbDeviceContexts.put(2, b);
+            ShadowLooper background = Shadows.shadowOf(handler.backgroundThreadHandler.getLooper());
+            byte[] loud = new byte[192], silent = new byte[192];
+            for (int i = 1; i < loud.length; i += 2) loud[i] = 0x60;
+            try {
+                // Silence for the second pad, 5 ms after the first one's effect.
+                handler.handleControllerHaptics((short) 0, 1, loud);
+                assertTrue(first.motors != 0);
+                background.idleFor(5, TimeUnit.MILLISECONDS);
+                handler.handleControllerHaptics((short) 1, 1, silent);
+                background.idleFor(60, TimeUnit.MILLISECONDS);
+                assertEquals(0, first.motors);
+
+                // An effect for the second pad that goes on and on.
+                handler.handleControllerHaptics((short) 0, 2, loud);
+                assertTrue(first.motors != 0);
+                for (int sequence = 2; sequence < 15; sequence++) {
+                    handler.handleControllerHaptics((short) 1, sequence, loud);
+                    background.idleFor(5, TimeUnit.MILLISECONDS);
+                }
+                assertEquals(0, first.motors);
+                assertTrue("the first pad's end leaves the second one running", second.motors != 0);
+                background.idleFor(60, TimeUnit.MILLISECONDS);
+                assertEquals(0, second.motors);
+            } finally {
+                a.destroy();
+                b.destroy();
+                handler.destroy();
+            }
+        }
+    }
+
     @Test
     public void rapidUsbStartDoubleTapClearsUsbStartTappingWhileHoldIsArmed() {
         try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
@@ -139,6 +189,7 @@ public class ControllerHapticsRoutingTest {
                 @Override public void onHatInput(float x, float y) { }
                 @Override public boolean onButtonWhileOverlayVisible(int keyCode, boolean pressed) { return false; }
                 @Override public void dismiss(boolean keepSwallowingIfHeld) { }
+                @Override public void onOwnerGone(Object key) { }
             });
             try {
                 // Tap 1: press then release Start -> enters usbStartTapping window.
@@ -161,6 +212,165 @@ public class ControllerHapticsRoutingTest {
         }
     }
 
+    private static ControllerHandler.RadialWheelHost wheelHost(StartRadialWheelState wheelState, int[] startDownCalls,
+                                                               Runnable beforeDismiss) {
+        return new ControllerHandler.RadialWheelHost() {
+            @Override public boolean continuingDismissedStart(Object key, boolean repeat) {
+                return wheelState.continuingDismissedStart(key, repeat);
+            }
+            @Override public StartRadialWheelState.StartDownAction onStartDown(Object key, boolean repeat) {
+                startDownCalls[0]++;
+                return wheelState.onStartDown(true, key, repeat);
+            }
+            @Override public StartRadialWheelState.StartUpAction onStartUp(Object key) {
+                return wheelState.onStartUp(key);
+            }
+            @Override public boolean onChord(Object key) {
+                return wheelState.onChord(key);
+            }
+            @Override public boolean isOverlayVisible() { return wheelState.isOverlayVisible(); }
+            @Override public boolean isWheelOpen() { return wheelState.isWheelOpen(); }
+            @Override public void onStickInput(float x, float y) { }
+            @Override public void onHatInput(float x, float y) { }
+            @Override public boolean onButtonWhileOverlayVisible(int keyCode, boolean pressed) { return false; }
+            @Override public void dismiss(boolean keepSwallowingIfHeld) {
+                if (beforeDismiss != null) beforeDismiss.run();
+                wheelState.dismiss(keepSwallowingIfHeld);
+            }
+            @Override public void onOwnerGone(Object key) { }
+        };
+    }
+
+    @Test public void usbStartReleasedWhileDisabledCanBeTappedAgain() throws Exception { recaptureUsbStart(true, false); }
+    @Test public void usbStartStillHeldAcrossRecaptureStaysSwallowed() throws Exception { recaptureUsbStart(false, false); }
+    @Test public void usbReleaseBeforeDismissDoesNotSwallowTheNextTap() throws Exception { recaptureUsbStart(true, true); }
+
+    private void recaptureUsbStart(boolean releaseWhileDisabled, boolean race) throws Exception {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            NvConnection connection = new NvConnection(null,
+                    new ComputerDetails.AddressTuple("127.0.0.1", 47989), 47984, "test",
+                    new StreamConfiguration.Builder().build(), null, null);
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, new PreferenceConfiguration());
+            Pad pad = new Pad(true);
+            ControllerHandler.UsbDeviceContext ctx = register(handler, pad, (short) 0);
+            int id = pad.getControllerId();
+            handler.usbDeviceContexts.put(id, ctx);
+            StartRadialWheelState state = new StartRadialWheelState();
+            CountDownLatch dismissing = new CountDownLatch(1), resume = new CountDownLatch(1);
+            handler.setRadialWheelHost(wheelHost(state, new int[1], !race ? null : () -> {
+                dismissing.countDown();
+                try {
+                    assertTrue(resume.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException interrupted) {
+                    throw new AssertionError(interrupted);
+                }
+            }));
+            try {
+                handler.reportControllerState(id, ControllerPacket.PLAY_FLAG, 0, 0, 0, 0, 0, 0);
+                assertEquals(StartRadialWheelState.Phase.HOLD_PENDING, state.phase());
+                if (race) {
+                    AtomicReference<Throwable> error = new AtomicReference<>();
+                    Thread disable = new Thread(() -> handler.setInputEnabled(false));
+                    disable.setUncaughtExceptionHandler((thread, thrown) -> error.set(thrown));
+                    disable.start();
+                    try {
+                        assertTrue(dismissing.await(5, TimeUnit.SECONDS));
+                        assertFalse(handler.inputEnabled);
+                        handler.reportControllerState(id, 0, 0, 0, 0, 0, 0, 0);
+                    } finally {
+                        resume.countDown();
+                        disable.join(5000);
+                    }
+                    assertFalse(disable.isAlive());
+                    assertNull(error.get());
+                } else {
+                    handler.setInputEnabled(false);
+                    if (releaseWhileDisabled) handler.reportControllerState(id, 0, 0, 0, 0, 0, 0, 0);
+                }
+                handler.setInputEnabled(true);
+                handler.reportControllerState(id, ControllerPacket.PLAY_FLAG, 0, 0, 0, 0, 0, 0);
+                assertEquals(0, ctx.inputMap & ControllerPacket.PLAY_FLAG);
+                handler.reportControllerState(id, 0, 0, 0, 0, 0, 0, 0);
+                assertEquals(releaseWhileDisabled, ctx.usbStartTapping);
+                assertEquals(StartRadialWheelState.Phase.IDLE, state.phase());
+            } finally {
+                handler.destroy();
+            }
+        }
+    }
+
+    @Test
+    public void startAfterHeldSelectPassesThroughImmediatelyAndHatCancelsStartHoldPending() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            NvConnection connection = new NvConnection(null,
+                    new ComputerDetails.AddressTuple("127.0.0.1", 47989), 47984, "test",
+                    new StreamConfiguration.Builder().build(), null, null);
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, new PreferenceConfiguration());
+            StartRadialWheelState wheelState = new StartRadialWheelState();
+            int[] startDownCalls = {0};
+            handler.setRadialWheelHost(wheelHost(wheelState, startDownCalls, null));
+            try {
+                // Controller has its own Guide button so Select+Start forwards directly without Guide emulation.
+                handler.defaultContext.hasMode = true;
+
+                // 1. Holding Select then pressing Start must pass Start straight through (no HoldPending).
+                android.view.KeyEvent selectDown = new android.view.KeyEvent(
+                        10, 10, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BUTTON_SELECT,
+                        0, 0, 0, 0, 0, android.view.InputDevice.SOURCE_GAMEPAD);
+                android.view.KeyEvent startDown = new android.view.KeyEvent(
+                        10, 10, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BUTTON_START,
+                        0, 0, 0, 0, 0, android.view.InputDevice.SOURCE_GAMEPAD);
+                assertTrue(handler.handleButtonDown(selectDown));
+                assertTrue((handler.defaultContext.inputMap & ControllerPacket.BACK_FLAG) != 0);
+                assertTrue(handler.handleButtonDown(startDown));
+                assertEquals("Start after held Select must bypass radial hold timer", 0, startDownCalls[0]);
+                assertEquals(StartRadialWheelState.Phase.IDLE, wheelState.phase());
+                assertTrue("Start must be immediately active in inputMap",
+                        (handler.defaultContext.inputMap & ControllerPacket.PLAY_FLAG) != 0);
+
+                handler.handleButtonUp(new android.view.KeyEvent(
+                        10, 200, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BUTTON_START,
+                        0, 0, 0, 0, 0, android.view.InputDevice.SOURCE_GAMEPAD));
+                handler.handleButtonUp(new android.view.KeyEvent(
+                        10, 200, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BUTTON_SELECT,
+                        0, 0, 0, 0, 0, android.view.InputDevice.SOURCE_GAMEPAD));
+                assertEquals(0, ControllerHandler.heldButtons(handler.defaultContext));
+
+                // 2. Pressing Start alone enters HOLD_PENDING; pressing hat D-pad must cancel HOLD_PENDING and replay Start.
+                android.view.KeyEvent startAlone = new android.view.KeyEvent(
+                        300, 300, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_BUTTON_START,
+                        0, 0, 0, 0, 0, android.view.InputDevice.SOURCE_GAMEPAD);
+                assertTrue(handler.handleButtonDown(startAlone));
+                assertEquals(StartRadialWheelState.Phase.HOLD_PENDING, wheelState.phase());
+                assertEquals(0, handler.defaultContext.inputMap & ControllerPacket.PLAY_FLAG);
+
+                handler.defaultContext.hatXAxis = android.view.MotionEvent.AXIS_HAT_X;
+                handler.defaultContext.hatYAxis = android.view.MotionEvent.AXIS_HAT_Y;
+                android.view.MotionEvent.PointerProperties[] props = {new android.view.MotionEvent.PointerProperties()};
+                props[0].id = 0;
+                android.view.MotionEvent.PointerCoords[] coords = {new android.view.MotionEvent.PointerCoords()};
+                coords[0].setAxisValue(android.view.MotionEvent.AXIS_HAT_X, 1f);
+                coords[0].setAxisValue(android.view.MotionEvent.AXIS_HAT_Y, 0f);
+                android.view.MotionEvent hatEvent = android.view.MotionEvent.obtain(
+                        10, 10, android.view.MotionEvent.ACTION_MOVE, 1, props, coords,
+                        0, 0, 1f, 1f, 0, 0, android.view.InputDevice.SOURCE_JOYSTICK, 0);
+                try {
+                    assertTrue(handler.handleMotionEvent(hatEvent));
+                } finally {
+                    hatEvent.recycle();
+                }
+                assertEquals("Hat press must cancel Start HOLD_PENDING",
+                        StartRadialWheelState.Phase.IDLE, wheelState.phase());
+                assertTrue("Held Start must be replayed on hat chord",
+                        (handler.defaultContext.inputMap & ControllerPacket.PLAY_FLAG) != 0);
+                assertTrue("Hat direction must also be applied",
+                        (handler.defaultContext.inputMap & ControllerPacket.RIGHT_FLAG) != 0);
+            } finally {
+                handler.destroy();
+            }
+        }
+    }
+
     private static ControllerHandler.UsbDeviceContext register(ControllerHandler handler, Pad pad, short slot) {
         ControllerHandler.UsbDeviceContext context = handler.new UsbDeviceContext();
         context.device = pad;
@@ -173,6 +383,7 @@ public class ControllerHapticsRoutingTest {
     private static class Pad extends AbstractController {
         int received;
         int rumbleCount;
+        volatile int motors;
         Pad(boolean ready) {
             super(0, null, 0x054c, 0x0ce6);
             capabilities = ready ? MoonBridge.LI_CCAP_HAPTICS_PCM : MoonBridge.LI_CCAP_RUMBLE;
@@ -180,7 +391,7 @@ public class ControllerHapticsRoutingTest {
         @Override public void controllerHaptics(int sequence, byte[] pcm) { received++; }
         @Override public boolean start() { return true; }
         @Override public void stop() { }
-        @Override public void rumble(short low, short high) { rumbleCount++; }
+        @Override public void rumble(short low, short high) { rumbleCount++; motors = low | high; }
         @Override public void rumbleTriggers(short left, short right) { }
     }
 }

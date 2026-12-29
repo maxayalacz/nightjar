@@ -13,6 +13,8 @@ public final class NativeCapabilities {
     public static final String LIBRARY_UNADDED = "library.unadded";
     /** POST /library/add adds one of those games. */
     public static final String LIBRARY_ADD = "library.add";
+    /** GET /library says which games have an update to finish, and POST /library/update asks a game's store for it. */
+    public static final String LIBRARY_UPDATES = "library.updates";
     /** POST /session/couch-menu opens the menu the host draws into this device's stream. */
     public static final String COUCH_MENU = "session.couch_menu";
     /** POST /session/continue-here moves the running game's stream here; GET /session carries playing_on and moved_to. */
@@ -39,6 +41,15 @@ public final class NativeCapabilities {
     public static final String AUDIO_PARTY = "audio.party";
     /** GET /session/suspend reads Quick Suspend's state; POST /session/suspend and /session/resume pause and resume the game. */
     public static final String QUICK_SUSPEND = "session.quick_suspend";
+    public static final String PAUSE_AND_PLAY = "session.pause_and_play";
+    public static final String TARGETED_QUIT = "session.targeted_quit";
+    public static final String TARGETED_END = "session.targeted_end";
+    /** POST /workstation/workspaces syncs paired Work controller workspaces while this exact current listing is present. */
+    public static final String WORKSTATION_WORKSPACES = "workstation.workspaces.v1";
+    /** GET /workstation/status and the /workstation/* POST routes answer for this device while this exact current listing is present. */
+    public static final String WORKSTATION_CONTROL = "workstation.control.v1";
+    /** GET and POST /workstation/agent surface host AI agent HUD status and remote human-supervision controls. */
+    public static final String WORKSTATION_AGENT = "workstation_agent";
 
     public final int apiVersion;
     public final String hostName;
@@ -104,6 +115,16 @@ public final class NativeCapabilities {
         return usb && has(USB);
     }
 
+    /** The device may restore the PC for the foreground game it launched. */
+    public boolean offersRestorePc() {
+        return launch && has(TARGETED_END);
+    }
+
+    /** Whether this device may request a guarded launch. A current game offer is needed too. */
+    public boolean offersPauseAndPlay() {
+        return launch && has(QUICK_SUSPEND) && has(PAUSE_AND_PLAY);
+    }
+
     /** Whether the host pauses the running game on request and this device may ask: Launch or Host control. */
     public boolean offersQuickSuspend() {
         return (launch || hostControl) && has(QUICK_SUSPEND);
@@ -112,6 +133,20 @@ public final class NativeCapabilities {
     /** Whether the host offers the audio setting {@code id} and lets this device change it: View or Launch. */
     public boolean offersAudio(String id) {
         return (view || launch) && has(id);
+    }
+
+    /**
+     * Whether paired Work controller workspace sync is offered: the current native
+     * {@code workstation.workspaces.v1} listing and live View streams permission. Launch and Host
+     * control alone never enable it.
+     */
+    public boolean offersWorkstationWorkspaces() {
+        return apiVersion == 1 && view && has(WORKSTATION_WORKSPACES);
+    }
+
+    /** Whether host AI agent HUD status and supervision controls are offered for this device. */
+    public boolean offersWorkstationAgent() {
+        return apiVersion == 1 && has(WORKSTATION_AGENT) && (view || launch || hostControl);
     }
 
     /** Whether {@code knownJson} ({@link KnownCapabilities#of}) offers moving the game's stream to this device, which takes View and Launch. */
@@ -137,6 +172,15 @@ public final class NativeCapabilities {
         } catch (Json.SyntaxException e) {
             return false;
         }
+    }
+
+    /**
+     * Whether a device without Launch can join a game someone plays there: as a guest ({@code session.guests}), or as a
+     * friend with an invite, whom the host lets ask even while other devices may not ({@code session.guest-invites}).
+     */
+    public static boolean offersJoining(String knownJson) {
+        NativeCapabilities capabilities = parseOptional(knownJson);
+        return capabilities != null && (capabilities.has(SESSION_GUESTS) || capabilities.has(GUEST_INVITES));
     }
 
     /** Whether the host advertises {@code feature} (one of the constants here, or any other name). */

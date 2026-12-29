@@ -36,6 +36,8 @@ public class NvApp {
     private boolean apolloApps = true;
     private boolean smallStreamInputOnly;
     private boolean micOnly;
+    private boolean speakersOnly;
+    private boolean automaticPicture;
     
     public NvApp() {}
     
@@ -147,7 +149,7 @@ public class NvApp {
 
     public Role getRole() {
         Control control = getControl();
-        if (micOnly || (smallStreamInputOnly && control == Control.NONE)) {
+        if (micOnly || speakersOnly || (smallStreamInputOnly && control == Control.NONE)) {
             return Role.INPUT_ONLY;
         }
         switch (control) {
@@ -173,7 +175,7 @@ public class NvApp {
     }
 
     public boolean isSmallStreamInputOnly() {
-        return smallStreamInputOnly && !micOnly && getControl() == Control.NONE;
+        return smallStreamInputOnly && !micOnly && !speakersOnly && getControl() == Control.NONE;
     }
 
     /**
@@ -184,6 +186,17 @@ public class NvApp {
         NvApp app = new NvApp(name, 0, false);
         app.micOnly = true;
         return app;
+    }
+
+    /** Play the PC's audio without starting a game, microphone or input stream. */
+    public static NvApp speakersOnly(String name) {
+        NvApp app = new NvApp(name, 0, false);
+        app.speakersOnly = true;
+        return app;
+    }
+
+    public boolean isSpeakersOnly() {
+        return speakersOnly;
     }
 
     public boolean isMicOnly() {
@@ -221,6 +234,19 @@ public class NvApp {
         return artVersion;
     }
 
+    /** Shows what this app has without a choice, for the preview beside the choices. */
+    public void setAutomaticPicture() {
+        automaticPicture = true;
+    }
+
+    public boolean showsAutomaticPicture() {
+        return automaticPicture;
+    }
+
+    /**
+     * The key of the PC's own cover of this app. What a screen shows is
+     * {@link com.limelight.grid.assets.ChosenPictures#artKey}, which also knows what the person chose.
+     */
     public String getAssetCacheKey() {
         if (appUuid.isEmpty() && artVersion.isEmpty()) {
             return Integer.toString(appId);

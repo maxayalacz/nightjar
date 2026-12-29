@@ -30,7 +30,7 @@ pub struct WakeHost<'a> {
 
 // POSIX/Unix (Linux, Android, macOS, iOS): resolve IPv6 interface-name scope via if_nametoindex.
 #[cfg(unix)]
-fn scope_id_from_name(name: &str) -> u32 {
+pub(crate) fn scope_id_from_name(name: &str) -> u32 {
     let Ok(c_name) = std::ffi::CString::new(name) else {
         return 0;
     };
@@ -40,7 +40,7 @@ fn scope_id_from_name(name: &str) -> u32 {
 
 // Non-Unix platforms (Windows): fall back to scope_id = 0 for non-numeric IPv6 zone names.
 #[cfg(not(unix))]
-fn scope_id_from_name(_name: &str) -> u32 {
+pub(crate) fn scope_id_from_name(_name: &str) -> u32 {
     0
 }
 
@@ -206,18 +206,25 @@ fn send_with_gap(
     if sent { Ok(()) } else { Err(error) }
 }
 
-/// Binds IPv4 (broadcast enabled) and optional IPv6 UDP sockets and transmits `plan`.
+/// A disabled address family must not prevent a wake on the other one.
 pub fn send_udp(plan: &Plan) -> Result<(), String> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|e| e.to_string())?;
-    socket.set_broadcast(true).map_err(|e| e.to_string())?;
-    let ipv6 = UdpSocket::bind("[::]:0").ok();
-    send_with_gap(plan, std::time::Duration::from_millis(10), |payload, destination| {
-        let sock = if destination.is_ipv4() {
-            &socket
-        } else {
-            ipv6.as_ref()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, "no IPv6 socket"))?
-        };
-        sock.send_to(payload, destination).map(|_| ())
+    let ipv4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|socket| {
+        socket.set_broadcast(true)?;
+        Ok(socket)
+    });
+    send_bound(plan, ipv4, UdpSocket::bind("[::]:0"))
+}
+
+fn send_bound(
+    plan: &Plan,
+    ipv4: io::Result<UdpSocket>,
+    ipv6: io::Result<UdpSocket>,
+) -> Result<(), String> {
+    send_with_gap(plan, Duration::from_millis(10), |payload, destination| {
+        let socket = if destination.is_ipv4() { &ipv4 } else { &ipv6 };
+        match socket {
+            Ok(socket) => socket.send_to(payload, destination).map(|_| ()),
+            Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
+        }
     })
 }

@@ -5,34 +5,204 @@
 use std::sync::Arc;
 
 use super::super::*;
-use super::{EARLY_NO_RECORDS, EarlyState, early_decode, early_state, video_capabilities};
+use super::failure_text;
 use super::{
     ConnectError, JumboPreflight, JumboSkip, Location, asks_replace, audio_configuration,
     check_resume, frame_warp_for, hint_env, http_cause, input_only_small_refused_text,
     jumbo_fallback_text, jumbo_preflight, keep_roam_watch, link_hints, location_for_route,
-    location_override, not_paired_text, plays_714, preflight_then_launch,
+    location_override, not_paired_text, placed_audio, plays_714, preflight_then_launch,
     pyrowave_link_text, pyrowave_start_line, reset_packet_size, resume_packet_size, resume_refused,
-    roam_watch, route_line, session_config, start_cause, start_failure_text, tells_host_wireless,
+    roam_watch, route_line, session_config, start_cause, tells_host_wireless,
 };
-use nightjar_core::connect::preflight as core_preflight;
+use super::{EARLY_NO_RECORDS, EarlyState, early_decode, early_state, video_capabilities};
+use nightjar_core::connect::{
+    jumbo_memory::JumboPath,
+    launch as core_launch,
+    path_speed::{self, PATH_SPEED},
+    preflight as core_preflight,
+};
+
+use nightjar_policy::bitrate::wired_start_kbps;
+use nightjar_policy::quick_suspend::PauseOffer;
+
+/// Only ask when this host explicitly offers a guarded start to this client. An old cached
+/// feature cannot turn a failed read into consent to close a running game.
+pub(super) fn pause_offer(
+    plan: &LaunchPlan,
+    read: impl FnOnce() -> Option<nightjar_core::http::native_api::quick_suspend::QuickSuspendStatus>,
+) -> Option<PauseOffer> {
+    let offered = plan.info.capabilities.has(Feature::PauseAndPlay);
+    if !offered
+        || plan.resume
+        || plan.reconnecting
+        || plan.recovery.is_some()
+        || plan.join
+        || plan.confirm_replace
+        || plan.role() != AppRole::Stream
+        || plan.app.id <= 0
+        || plan.app.control != nightjar_core::http::AppControl::None
+    {
+        return None;
+    }
+    PauseOffer::from_status(offered, read()?)
+}
+
+/// The worker sends a guarded launch only if a fresh read still names the offered game.
+/// On any mismatch there is no request, especially no ordinary launch or resume.
+pub(super) fn check_pause(
+    plan: &LaunchPlan,
+    request: &mut LaunchRequest,
+    read: impl FnOnce() -> Option<PauseOffer>,
+) -> Result<(), String> {
+    if let Some(expected) = &plan.pause_and_play {
+        if plan.start_or_resume
+            || plan.resume
+            || request.confirm_replace
+            || read().as_ref() != Some(expected)
+        {
+            return Err(super::pause_unavailable_text());
+        }
+        request.pause_and_play = Some(expected.generation.clone());
+    }
+    Ok(())
+}
+
+/// What the automatic PyroWave bitrate has to know to count on the path behind this port; None for a
+/// chosen bitrate and without a picture.
+pub(super) fn path_start(
+    plan: &LaunchPlan,
+    role: AppRole,
+    port_mbps: u32,
+    pace_mbps: u32,
+) -> Option<path_speed::Start> {
+    let settings = &plan.settings;
+    if settings.bitrate_kbps != 0 || role == AppRole::InputOnly {
+        return None;
+    }
+    let (width, height, fps, _) = stream_mode(settings, plan.display);
+    let automatic = |link_mbps| {
+        let kbps = start_bitrate(settings, width, height, fps, true, link_mbps);
+        capped_bitrate(kbps, plan.bitrate_limit_kbps)
+    };
+    Some(path_speed::Start {
+        port_mbps,
+        automatic_kbps: automatic(port_mbps),
+        least_kbps: automatic(1),
+        pace_mbps,
+        reconnects: plan.reconnecting,
+        may_test: plan.bitrate_limit_kbps == 0,
+    })
+}
+
+/// A split, a rejoin and a recovery already have their own budget, as does PyroWave.
+pub(super) fn fresh_auto_start(plan: &LaunchPlan, role: AppRole, pyrowave: bool) -> bool {
+    !pyrowave
+        && role == AppRole::Stream
+        && plan.app.control == nightjar_core::http::AppControl::None
+        && plan.settings.bitrate_kbps == 0
+        && !plan.settings.lower_bitrate.keeps()
+        && !plan.resume
+        && !plan.reconnecting
+        && plan.recovery.is_none()
+        && !plan.start_or_resume
+        && !plan.join
+        && !plan.joined
+        && !crate::second_screen::this_process()
+        && plan.bitrate_before_manual.is_none()
+        && plan.resume_bitrate_kbps.is_none()
+}
+
+/// Only the port toward this PC counts. The default route and PyroWave overrides can differ.
+pub(super) fn wired_port_mbps(route: &crate::network::Route, punched: bool) -> u32 {
+    match route.toward {
+        Ok(path) if !path.wireless && !route.vpn && !punched => path.link_mbps,
+        _ => 0,
+    }
+}
+
+/// Reads the PC's own list of what it can before a stream that may ask for its headphone
+/// surround, where nobody has yet. Without an answer the stream starts as if the PC had none.
+pub(super) fn read_the_list(
+    plan: &mut LaunchPlan,
+    role: AppRole,
+    read: impl FnOnce() -> Result<NativeCapabilities, nightjar_core::http::Error>,
+) -> Result<(), String> {
+    let known = plan.native.is_some();
+    let capabilities = &plan.info.capabilities;
+    if !spatial_sound::Start::needs_the_list(&plan.settings, role, capabilities, known) {
+        return Ok(());
+    }
+    match read() {
+        Ok(native) => {
+            plan.record
+                .check_server_id(&native.capabilities.host.unique_id)?;
+            plan.native = Some(native);
+            crate::hosts_types::merge_native(&mut plan.info, plan.native.as_ref());
+        }
+        Err(error) => eprintln!(
+            "nightjar: spatial sound: the PC's list of features couldn't be read: {error}"
+        ),
+    }
+    Ok(())
+}
+
+/// Tells the PC about the controllers as they will play, once it is known which game that is.
+pub(super) fn describe_controllers(request: &mut LaunchRequest, plan: &LaunchPlan, role: AppRole) {
+    let capabilities = &plan.info.capabilities;
+    request.playstation_mask = plan.launch_controllers.playstation_mask;
+    if !plan.launch_controllers.is_empty()
+        && role != AppRole::RemoteMonitor
+        && capabilities.has(Feature::ControllerPreparation)
+        && capabilities.has_permission(nightjar_core::http::PERMISSION_CONTROLLER)
+    {
+        request.prepared_controllers = plan
+            .launch_controllers
+            .list(&plan.settings, &plan.controller_layers());
+    }
+}
 
 pub(crate) fn connect(
     plan: &mut LaunchPlan,
     shared: Arc<Shared>,
     interrupt: &Interrupt,
 ) -> Result<(Session, Facts), ConnectError> {
+    let timeline = Arc::new(nightjar_core::session::Timeline::default());
+    #[cfg(windows)]
+    crate::stream::direct::compile_ahead();
+    plan.record.check_server_id(&plan.info.unique_id)?;
+    if let Some(native) = &plan.native {
+        plan.record
+            .check_server_id(&native.capabilities.host.unique_id)?;
+    }
     let settings = &plan.settings;
-    let role = if plan.mic_only {
-        AppRole::InputOnly
-    } else {
-        plan.app.role(plan.small_stream_input_only)
-    };
+    let role = plan.role();
     let (width, height, fps, _) = stream_mode(settings, plan.display);
-    let audio = audio_configuration(
-        settings.audio,
-        plan.info.capabilities.has(Feature::Surround714),
-        settings.audio == AudioChannels::Surround714 && plays_714(),
-    );
+    if plan.record.server_certificate.is_none() {
+        return Err(not_paired_text().into());
+    }
+    let client = super::host_client_for(&plan.identity, &plan.record, &plan.record.address)?
+        .with_https_port(plan.info.https_port);
+    let client = Arc::new(client);
+    *lock(&shared.host_client) = Some(client.clone());
+    if interrupt.is_interrupted() {
+        client.cancel_pending_requests();
+        return Err("Cancelled.".into());
+    }
+    read_the_list(plan, role, || client.native_capabilities_with_files())?;
+    crate::hosts_types::merge_native(&mut plan.info, plan.native.as_ref());
+    let settings = &plan.settings;
+    // Asked again on a reconnect: the output may be another one by then.
+    let spatial_sound = spatial_sound::Start::of(settings, role, &plan.info.capabilities);
+    let audio = match spatial_sound.plan.channels {
+        Some(channels) => placed_audio(channels),
+        None => audio_configuration(
+            settings.audio,
+            plan.info.capabilities.has(Feature::Surround714),
+            settings.audio == AudioChannels::Surround714
+                && plays_714(&settings.audio_output_device),
+        ),
+    };
+    let spatial_sound = spatial_sound.plays(audio.channel_count);
     let ri_key: [u8; 16] = random_bytes();
     let key_id_bytes: [u8; 4] = random_bytes();
     let ri_key_id = i32::from_be_bytes(key_id_bytes) & 0x7FFF_FFFF;
@@ -57,23 +227,16 @@ pub(crate) fn connect(
         play_local_audio: settings.play_audio_on_host,
         sops: false,
         gamepad_mask: plan.gamepad_mask,
-        playstation_mask: plan.playstation_mask,
         persist_gamepads: crate::gamepad::one_player(settings),
         confirm_replace: plan.confirm_replace,
-        prepared_controllers: if role != AppRole::RemoteMonitor
-            && plan.info.capabilities.has(Feature::ControllerPreparation)
-        {
-            plan.prepared_controllers.clone()
-        } else {
-            String::new()
-        },
         virtual_display: settings.virtual_display,
         virtual_display_scale: settings.virtual_display_scale,
         virtual_display_dpi: settings.virtual_display_dpi,
         host_display: settings.host_display.into(),
         fec: Some(settings.error_correction.into()),
         small_stream_input_only: plan.small_stream_input_only,
-        mic_only: plan.mic_only,
+        mic_only: plan.mic_only(),
+        speakers_only: plan.speakers_only(),
         rate_change: rate_change::asked_at_launch(role),
         clipboard_sync: settings.clipboard_sync && role != AppRole::RemoteMonitor,
         display_luminance: plan.display_luminance,
@@ -81,38 +244,51 @@ pub(crate) fn connect(
         rtx_hdr: settings.rtx_hdr,
         rtx_video: settings.rtx_video,
         hdr_static_only: settings.hdr_format.static_metadata_only(),
-        gamepad: (settings.controllers && !plan.mic_only && role != AppRole::RemoteMonitor)
+        gamepad: (settings.controllers
+            && plan.audio_only.is_none()
+            && role != AppRole::RemoteMonitor)
             .then_some(rl_gamepad)
             .flatten()
             .map(str::to_owned),
         // Asked only of a host that follows a game's start, for a stream with a picture; its own
         // setting decides whether the stream's DESCRIBE offers the curtain. Dual screen's second
         // screen shows the same start without one: the curtain is the main screen's.
-        launch_curtain: !crate::second_screen::this_process(),
+        launch_curtain: plan.audio_only.is_none() && !crate::second_screen::this_process(),
         party_audio: role == AppRole::Stream && plan.info.capabilities.party_audio_control(),
+        motion_cover: settings.motion_cover,
+        headphone_surround: spatial_sound.plan.headphone_surround,
         ..Default::default()
     };
-    if plan.record.server_certificate.is_none() {
-        return Err(not_paired_text().into());
+    let http_port = plan.http_port();
+    // Input-only and monitor recovery can reconnect without resuming an app.
+    if plan.resume || plan.reconnecting || plan.start_or_resume {
+        let info = timeline
+            .step("serverinfo", || client.server_info_https())
+            .map_err(|e| ConnectError {
+                retryable: recovery::transient_http(&e),
+                cause: http_cause(&e),
+                message: {
+                    eprintln!("nightjar: the request to the PC failed: {e}");
+                    failure_text::request_text(&e)
+                },
+                ..ConnectError::default()
+            })?;
+        plan.record.check_server_id(&info.unique_id)?;
+        let automatic = plan.recovery.is_some();
+        if let Some(text) = failure_text::guest_stays_out(automatic, info.last_failure.as_deref()) {
+            return Err(text.into());
+        }
+        plan.info = info;
+        crate::hosts_types::merge_native(&mut plan.info, plan.native.as_ref());
     }
-    let client = super::host_client_for(&plan.identity, &plan.record, &plan.record.address)?
-        .with_https_port(plan.info.https_port);
-    let client = Arc::new(client);
-    *lock(&shared.host_client) = Some(client.clone());
-    if interrupt.is_interrupted() {
-        client.cancel_pending_requests();
-        return Err("Cancelled.".into());
+    describe_controllers(&mut request, plan, role);
+    if plan.start_or_resume {
+        plan.resume = plan.app.matches_running_app(
+            plan.info.current_game,
+            plan.info.current_game_uuid.as_deref(),
+        );
     }
     if plan.resume {
-        plan.info = client.server_info_https().map_err(|e| ConnectError {
-            retryable: recovery::transient_http(&e),
-            cause: http_cause(&e),
-            message: format!("Checking the running app failed: {e}"),
-            asks_replace: false,
-            moved_to: None,
-            packed_refused: false,
-        })?;
-        crate::hosts_types::merge_native(&mut plan.info, plan.native.as_ref());
         let running = plan.app.matches_running_app(
             plan.info.current_game,
             plan.info.current_game_uuid.as_deref(),
@@ -120,16 +296,21 @@ pub(crate) fn connect(
         let offered =
             plan.info.capabilities.availability(Feature::ContinueHere) == Availability::Supported;
         check_resume(plan.join, plan.info.paired, running, offered, || {
-            client.stream_move()
+            client.stream_move().map(|read| {
+                core_launch::name_new_player(read, |id, uuid| {
+                    plan.app.matches_running_app(id, uuid)
+                })
+            })
         })?;
         let (rl_gamepad, _) = nightjar_policy::controller::resolve_emulated_controller(
             &settings.emulated_controller,
             plan.info.capabilities.has(Feature::GamepadOverride),
         );
-        request.gamepad = (settings.controllers && !plan.mic_only && role != AppRole::RemoteMonitor)
-            .then_some(rl_gamepad)
-            .flatten()
-            .map(str::to_owned);
+        request.gamepad =
+            (settings.controllers && plan.audio_only.is_none() && role != AppRole::RemoteMonitor)
+                .then_some(rl_gamepad)
+                .flatten()
+                .map(str::to_owned);
     }
     let scm = plan
         .info
@@ -151,7 +332,9 @@ pub(crate) fn connect(
     let client_wireless = tells_host_wireless(true, supports_wireless_hint, network.wireless());
     let routed_link_mbps = network.wired_link_mbps();
     if network.wireless() && !client_wireless {
-        eprintln!("nightjar: not telling the PC the route is wireless: the PC does not support the wireless-route hint");
+        eprintln!(
+            "nightjar: not telling the PC the route is wireless: the PC does not support the wireless-route hint"
+        );
     }
     eprintln!(
         "nightjar: route to the PC: {}",
@@ -166,6 +349,7 @@ pub(crate) fn connect(
         .pace
         .as_ref()
         .map_or(0, |pace| pace.for_network(&network, plan.host_link_mbps));
+    let link_override = hint_env("NIGHTJAR_PYROWAVE_LINK_MBPS");
     let LinkHints {
         link_mbps,
         sent_link_mbps,
@@ -173,17 +357,25 @@ pub(crate) fn connect(
     } = link_hints(
         true,
         routed_link_mbps,
-        hint_env("NIGHTJAR_PYROWAVE_LINK_MBPS"),
+        link_override,
         measured_pace,
         hint_env("NIGHTJAR_PYROWAVE_PACE_MBPS"),
     );
     let pyrowave = offers_pyrowave(offer.formats, scm);
-    let bitrate = super::super::mobile_runtime::cap_mobile_bitrate(
-        capped_bitrate(
-            start_bitrate(settings, width, height, fps, pyrowave, link_mbps),
-            plan.bitrate_limit_kbps,
-        ),
-        settings.mobile_bitrate_kbps,
+    let counts_on_path = pyrowave && link_override.is_none();
+    let link_mbps = path_start(plan, role, link_mbps, pace_mbps)
+        .filter(|_| counts_on_path)
+        .map_or(link_mbps, |start| {
+            PATH_SPEED.toward(&plan.record.address, start, Instant::now(), || {
+                timeline.step("path test", || client.probe_path(&plan.info))
+            })
+        });
+    let (mut bitrate, bitrate_lowered) = launch_bitrate(
+        settings,
+        (width, height, fps),
+        pyrowave,
+        link_mbps,
+        plan.bitrate_limit_kbps,
         network.cellular || network.metered,
     );
     if pyrowave && settings.bitrate_kbps == 0 {
@@ -192,17 +384,28 @@ pub(crate) fn connect(
             pyrowave_start_line(bitrate, width, height, fps, link_mbps)
         );
     }
-    let bitrate =
-        core_preflight::first_bitrate_kbps(bitrate, false, || client.probe_link(&plan.info));
-    if interrupt.is_interrupted() {
-        client.cancel_pending_requests();
-        return Err("Cancelled.".into());
-    }
     let punched = plan
         .record
         .address
         .parse()
         .is_ok_and(nightjar_core::internet::is_tunnel);
+    if fresh_auto_start(plan, role, pyrowave) {
+        bitrate = wired_start_kbps(bitrate, wired_port_mbps(&route, punched));
+        if settings.stream_tips
+            && let Ok(dir) = crate::config::config_dir()
+        {
+            bitrate = crate::config::Store::tips_in(&dir).start(
+                &plan.record,
+                &network,
+                bitrate,
+                nightjar_desktop_config::tips::now(),
+            );
+        }
+    }
+    if interrupt.is_interrupted() {
+        client.cancel_pending_requests();
+        return Err("Cancelled.".into());
+    }
     let (location, route_packet_size) =
         location_for_route(location_override(), route.vpn || punched);
     let mut packet_size = route_packet_size;
@@ -222,16 +425,35 @@ pub(crate) fn connect(
         settings.jumbo_frames,
         auto_reconnect,
     );
+    let mut jumbo_path = crate::config::config_dir().ok().and_then(|dir| {
+        let wired_mbps = if network.wireless() {
+            0
+        } else {
+            network.link_mbps
+        };
+        JumboPath::new(
+            &dir,
+            plan.record.server_id(),
+            &plan.record.address,
+            wired_mbps,
+        )
+    });
+    check_pause(plan, &mut request, || {
+        pause_offer(plan, || client.quick_suspend().ok())
+    })?;
     let launched = preflight_then_launch(
         || match preflight {
             JumboPreflight::Probe { candidate } => {
-                let outcome = core_preflight::run_jumbo_probe_with_client(
-                    &client,
-                    candidate,
-                    route_packet_size,
-                    settings.packet_size,
-                    settings.jumbo_frames,
-                );
+                let outcome = timeline.step("jumbo test", || {
+                    core_preflight::run_jumbo_probe_with_client(
+                        &client,
+                        jumbo_path.as_mut(),
+                        candidate,
+                        route_packet_size,
+                        settings.packet_size,
+                        settings.jumbo_frames,
+                    )
+                });
                 packet_size = outcome.packet_size;
                 jumbo_passed = outcome.passed;
                 if outcome.fallback_notice {
@@ -259,11 +481,40 @@ pub(crate) fn connect(
             if interrupt.is_interrupted() {
                 return Err(HttpError::Cancelled);
             }
-            if plan.resume {
-                client.resume(&request, &plan.info)
-            } else {
-                client.launch(&request, &plan.info)
+            if !plan.reconnecting {
+                plan.client_commands.start_before_launch(&shared, interrupt);
             }
+            if interrupt.is_interrupted() {
+                return Err(HttpError::Cancelled);
+            }
+            let told = shared.clone();
+            timeline.step("launch request", || {
+                nightjar_core::connect::join_wait::saying_a_wait(
+                    &client,
+                    &plan.info.capabilities,
+                    move |wait| told.notify(Notice::StartWaits(wait)),
+                    || {
+                        if plan.resume {
+                            match client.resume(&request, &plan.info) {
+                                Err(HttpError::Status { code, message })
+                                    if plan.start_or_resume
+                                        && nightjar_policy::continue_here::nothing_to_resume(
+                                            code, &message,
+                                        ) =>
+                                {
+                                    eprintln!(
+                                        "nightjar: the game closed before it could be resumed ({code}): starting it"
+                                    );
+                                    client.launch(&request, &plan.info)
+                                }
+                                answer => answer,
+                            }
+                        } else {
+                            client.launch(&request, &plan.info)
+                        }
+                    },
+                )
+            })
         },
     );
     if interrupt.is_interrupted() {
@@ -278,23 +529,46 @@ pub(crate) fn connect(
     };
     let launched = match launched {
         Err(e) if asks_replace(plan, role, &e) => {
+            if plan.info.capabilities.availability(Feature::ContinueHere) == Availability::Supported
+            {
+                // The question goes without the name when the PC cannot say who plays.
+                *lock(&shared.replaces) =
+                    client.stream_move().ok().and_then(|read| read.playing_on);
+            }
+            if !interrupt.is_interrupted() {
+                let offer = pause_offer(plan, || client.quick_suspend().ok());
+                let offer = offer.filter(|offer| {
+                    lock(&shared.replaces)
+                        .as_ref()
+                        .is_none_or(|p| p.app.title == offer.title)
+                });
+                *lock(&shared.pause_offer) = offer;
+            }
             return Err(ConnectError {
                 message: e.to_string(),
-                retryable: false,
                 asks_replace: true,
-                moved_to: None,
-                packed_refused: false,
-                cause: None,
+                ..ConnectError::default()
             });
         }
+        Err(HttpError::Status { code, message }) if plan.pause_and_play.is_some() => {
+            return Err(ConnectError::host_refused(code, &message, true));
+        }
+        Err(HttpError::Status { code, message })
+            if nightjar_policy::recovery::host_still_closing(code, &message) =>
+        {
+            eprintln!("nightjar: the PC still has a stream open ({code}): {message}");
+            let refusal = refused(failure_text::refused_text(code, &message));
+            return Err(super::retried_refusal(refusal, code, &message));
+        }
         Ok(Some(mut launched)) => {
+            *lock(&shared.game_target) = (launched.targeted_quit, launched.game_target.take());
             // Shown once the stream runs; an automatic reconnect does not show it again.
             if let Some(warning) = launched.warning.take().filter(|_| !auto_reconnect) {
                 shared.notify(crate::stream::pipeline::Notice::LaunchWarning(warning));
             }
             launched
         }
-        Ok(None) => return Err(refused("The PC declined to start the app.".into())),
+        Ok(None) => return Err(refused(failure_text::declined_text())),
         Err(nightjar_core::http::Error::Status { code, message }) => {
             if let Some(why) = plan
                 .resume
@@ -303,24 +577,30 @@ pub(crate) fn connect(
             {
                 return Err(why.into());
             }
-            return Err(refused(format!(
-                "The PC could not start the app ({code}: {message})."
-            )));
+            eprintln!("nightjar: the PC refused the start ({code}): {message}");
+            let mut error = ConnectError::host_refused(code, &message, false);
+            if plan.small_stream_input_only {
+                error.message = input_only_small_refused_text(&error.message);
+            }
+            return Err(error);
         }
         Err(e) => {
             return Err(ConnectError {
                 retryable: recovery::transient_http(&e),
                 cause: http_cause(&e),
-                message: format!("Starting the app failed: {e}"),
-                asks_replace: false,
-                moved_to: None,
-                packed_refused: false,
+                message: {
+                    eprintln!("nightjar: the request to the PC failed: {e}");
+                    failure_text::request_text(&e)
+                },
+                ..ConnectError::default()
             });
         }
     };
     if interrupt.is_interrupted() {
         return Err("Cancelled.".into());
     }
+    // Never carry an accepted offer into the session or a reconnect.
+    plan.pause_and_play = None;
     let early = early_decode(false);
     if punched && location == Location::Remote {
         eprintln!(
@@ -352,6 +632,7 @@ pub(crate) fn connect(
         experimental_packed_444: packed444,
         packed444_modes: plan.packed_modes,
         client_refresh_rate_x100: refresh_x100 as i32,
+        screen_rate_x100: screen_rate_x100(settings, plan.display, plan.kms_planes),
         color_space: if settings.hdr {
             COLORSPACE_REC_2020
         } else {
@@ -362,22 +643,25 @@ pub(crate) fn connect(
         } else {
             COLOR_RANGE_LIMITED
         },
-        microphone: settings.microphone && role != AppRole::RemoteMonitor,
+        microphone: !plan.speakers_only() && settings.microphone && role != AppRole::RemoteMonitor,
         audio_passthrough: pipeline::passthrough_codecs(
-            settings.audio_passthrough,
+            settings.audio_passthrough && !spatial_sound.placed(),
             settings.mute_audio,
         ),
-        haptics_pcm: !cfg!(target_os = "ios")
+        haptics_pcm: !cfg!(any(target_os = "ios", target_os = "tvos"))
+            && plan.audio_only.is_none()
             && settings.controllers
             && settings.controller_audio
             && role != AppRole::RemoteMonitor,
-        ps_speaker_pcm: !cfg!(target_os = "ios")
+        ps_speaker_pcm: !cfg!(any(target_os = "ios", target_os = "tvos"))
+            && plan.audio_only.is_none()
             && settings.controllers
             && settings.controller_audio
             && role != AppRole::RemoteMonitor,
         pyrowave_link_mbps: sent_link_mbps as i32,
         pyrowave_pace_mbps: pace_mbps as i32,
         client_wireless,
+        wifi_keepawake: settings.wifi_keepawake && network.wifi && role != AppRole::InputOnly,
         pyrowave_records_supported: plan.info.capabilities.has(Feature::PyroWaveRecords),
         pyrowave_row_order: false,
         encryption_flags: ENCFLG_ALL,
@@ -399,10 +683,14 @@ pub(crate) fn connect(
         // The draw pass takes only peaks from the RPUs, so it takes 8.1 full range where the host
         // offers it; the ANNOUNCE asks only then (sdp).
         dolby_vision_full_range: settings.full_range,
+        // The unpacking shader tone maps by the picture's own peak (`packed444::tone`).
+        packed_hdr10_plus: settings.hdr && !settings.hdr_format.static_metadata_only(),
         ..Default::default()
     };
     let host = HostInfo {
-        address: plan.record.address.clone(),
+        address: launched
+            .stream_address
+            .unwrap_or_else(|| plan.record.address.clone()),
         app_version: plan
             .info
             .app_version
@@ -411,7 +699,7 @@ pub(crate) fn connect(
         rtsp_session_url: launched.rtsp_session_url,
         server_codec_mode_support: if scm != 0 { scm } else { SCM_H264 },
     };
-    let watch = roam_watch(settings, &plan.record.address, &shared);
+    let watch = roam_watch(settings, &host.address, &shared);
     let roam_shared = shared.clone();
     let usb_ask_started = settings.usb_forwarding && plan.info.capabilities.has(Feature::NativeApi);
     if usb_ask_started {
@@ -440,16 +728,20 @@ pub(crate) fn connect(
         location,
         watch.is_some() && settings.client_roaming,
     );
+    config.speakers_only = plan.speakers_only();
     config.frame_warp = frame_warp.clone();
     config.cursor_shape_large = plan.info.capabilities.cursor_shape_large();
     config.cursor_state = plan.info.capabilities.cursor_state();
+    let jumbo_untested = jumbo_path.as_ref().is_some_and(JumboPath::untested);
+    config.jumbo_path = jumbo_path;
+    config.timeline = timeline;
     let session = Session::start(
         &host,
         config,
         Box::new(
             pipeline::Decoder::new(shared.clone(), plan.hardware)
                 .with_early_decode(early)
-                .with_native_decoders(plan.settings.native_decoders)
+                .with_native_decoding(plan.settings.native_decoding)
                 .with_gpu_decoder(plan.gpu_decoder)
                 .with_dmabuf(plan.dmabuf)
                 .with_kms_planes(plan.kms_planes)
@@ -457,36 +749,42 @@ pub(crate) fn connect(
                 .with_gpu_renderer(plan.gpu_renderer)
                 .with_device(plan.device.clone()),
         ),
-        pipeline::audio_renderer(shared.clone(), passthrough, settings.mute_audio, settings.audio_output_device.clone()),
+        pipeline::audio_renderer(
+            shared.clone(),
+            passthrough,
+            settings.mute_audio,
+            settings.audio_output_device.clone(),
+            spatial_sound.on_device(),
+            settings.sound_buffer.floor_us(),
+        ),
         Arc::new(pipeline::Events::new(shared.clone())),
         interrupt,
     )
     .map_err(|e| {
+        if e.video_abandoned {
+            lock(&shared.teardowns).push(crate::stream::Teardown::abandoned());
+        }
         let host_failure = ((plan.recovery.is_none() || (packed444 && e.code == 400))
             && nightjar_policy::launch::refused_in_handshake(Some(e.stage.name())))
         .then(|| {
             client
                 .server_info(false)
                 .ok()
+                .filter(|info| info.unique_id == plan.record.server_id())
                 .and_then(|info| info.last_failure)
         })
         .flatten();
+        eprintln!("nightjar: could not start the stream: {e}");
         let packed_refused = nightjar_core::full_chroma::restarts_without(packed444, e.code)
-            || packed_refused_by_host_failure(
-                packed444,
-                e.stage,
-                e.code,
-                host_failure.as_deref(),
-            );
+            || packed_refused_by_host_failure(packed444, e.stage, e.code, host_failure.as_deref());
         ConnectError {
-            retryable: recovery::transient_start(e.stage, e.code),
+            retryable: !e.video_abandoned && recovery::transient_start(e.stage, e.code),
             cause: start_cause(e.stage),
-            message: start_failure_text(format!("Could not start the stream: {e}"), e.stage, || {
+            message: failure_text::stage_failed_text(e.stage, e.code, http_port, || {
                 plan.recovery.is_none().then_some(host_failure).flatten()
             }),
-            asks_replace: false,
-            moved_to: None,
             packed_refused,
+            ..ConnectError::default()
         }
     })?;
     let outcome = session.outcome();
@@ -500,7 +798,7 @@ pub(crate) fn connect(
         stream_height,
         stream_fps,
         link_mbps,
-        settings.bitrate_kbps,
+        capped_bitrate(settings.bitrate_kbps, plan.bitrate_limit_kbps),
     )
     .map(|notice| pyrowave_link_text(&notice, stream_width, stream_height, stream_fps));
     let minimum = pyrowave_minimum_notice(
@@ -521,25 +819,28 @@ pub(crate) fn connect(
     }
     keep_roam_watch(&roam_shared, watch);
     session.watch_host(plan.info.https_port, gateway::toward);
-    let frame_warp = frame_warp.filter(|_| {
-        outcome
-            .host_control_messages
-            .contains(&nightjar_core::frame_warp::FRAME_WARP_REQUEST_MESSAGE_TYPE)
-    });
-    let frame_warp_refused = if settings.frame_warp && role == AppRole::Stream && frame_warp.is_none() {
-        super::super::frame_warp_v2::Refusal::of(plan.info.capabilities.availability(Feature::FrameWarp))
+    let frame_warp = frame_warp.filter(|warp| warp.keep_offered(&outcome.host_control_messages));
+    let warps = frame_warp.as_ref().is_some_and(|warp| warp.warps());
+    let frame_warp_refused = if settings.frame_warp && role == AppRole::Stream && !warps {
+        super::super::frame_warp_v2::Refusal::of(
+            plan.info.capabilities.availability(Feature::FrameWarp),
+        )
     } else {
         super::super::frame_warp_v2::Refusal::None
     };
     let mut facts = Facts {
+        spatial_sound,
         frame_warp,
         frame_warp_refused,
+        wireless: network.wifi,
+        wifi_keepawake_active: outcome.wifi_keepawake_ms > 0,
         wlan_streaming: wlan::should_enable(network.wireless(), network.error.is_some()),
         role,
         width: outcome.config.width,
         height: outcome.config.height,
         fps: outcome.config.fps,
         bitrate_kbps: outcome.config.bitrate_kbps,
+        bitrate_lowered,
         packet_size: super::facts_packet_size(packet_size, outcome.config.packet_size),
         format: outcome.negotiated_video_format,
         host_timing: outcome
@@ -611,10 +912,14 @@ pub(crate) fn connect(
             && role == AppRole::Stream,
         rate_change: rate_change::offered(&outcome.host_control_messages, role),
         stream_dvr: plan.info.capabilities.has(Feature::StreamDvr)
-            && outcome.host_control_messages.contains(&rubylight_protocol::stream_dvr::DVR_STATE_MESSAGE_TYPE)
+            && outcome
+                .host_control_messages
+                .contains(&rubylight_protocol::stream_dvr::DVR_STATE_MESSAGE_TYPE)
             && role == AppRole::Stream,
         party_audio: plan.info.capabilities.has(Feature::PartyAudio) && role == AppRole::Stream,
-        party_audio_control: outcome.host_control_messages.contains(&rubylight_protocol::party_audio::PARTY_AUDIO_CONTROL_MESSAGE_TYPE),
+        party_audio_control: outcome
+            .host_control_messages
+            .contains(&rubylight_protocol::party_audio::PARTY_AUDIO_CONTROL_MESSAGE_TYPE),
         usb: if !settings.usb_forwarding {
             Availability::Unknown
         } else if !usb_ask_started {
@@ -623,16 +928,19 @@ pub(crate) fn connect(
             crate::usb::availability(&plan.info.capabilities, Some(native))
         } else {
             // Defer waiting on slow/stalled hosts to Streaming::pump so connect readiness never blocks on USB metadata.
-            shared.usb_pending.store(true, std::sync::atomic::Ordering::Release);
+            shared
+                .usb_pending
+                .store(true, std::sync::atomic::Ordering::Release);
             Availability::Unknown
         },
         touch: outcome.sunshine_feature_flags
             & nightjar_core::control::negotiation::feature::PEN_TOUCH_EVENTS
             != 0
             && role != AppRole::RemoteMonitor,
-        phase_lock: outcome
-            .host_control_messages
-            .contains(&rubylight_protocol::phase_lock::REPORT_MESSAGE_TYPE),
+        phase_lock: settings.phase_lock
+            && outcome
+                .host_control_messages
+                .contains(&rubylight_protocol::phase_lock::REPORT_MESSAGE_TYPE),
         early_decode: early_state(
             early,
             outcome.negotiated_video_format & VIDEO_FORMAT_MASK_PYROWAVE != 0,
@@ -643,11 +951,20 @@ pub(crate) fn connect(
             outcome.negotiated_video_format & VIDEO_FORMAT_MASK_PYROWAVE != 0,
             outcome.pyrowave_records_enabled,
         ) == EarlyState::NoRecords,
+        hdr_lost: hdr_notice(settings, outcome.negotiated_video_format),
+        packed_hdr10_plus: super::super::packed444::tone::Hdr10Plus::of(
+            settings.hdr
+                && outcome.config.experimental_packed_444
+                && outcome.negotiated_video_format & VIDEO_FORMAT_MASK_10BIT != 0,
+            settings.hdr_format.static_metadata_only(),
+            outcome.packed_hdr10_plus,
+        ),
         color_notice: color_notice(&offer, outcome.negotiated_video_format),
         pyrowave_fallback: None,
         pyrowave_link,
         pyrowave_minimum,
         jumbo_fallback,
+        jumbo_untested,
         codec_fallback: None,
         app_name: plan.app.name.clone(),
         host_name: plan.host_name.clone(),
@@ -659,10 +976,22 @@ pub(crate) fn connect(
                 .map(|n| n.capabilities.host.version.clone())
                 .filter(|s| !s.is_empty())
                 .or_else(|| plan.info.app_version.clone().filter(|s| !s.is_empty())),
-            os: plan.native.as_ref().and_then(|n| n.capabilities.host.os.clone()),
-            gpu: plan.native.as_ref().and_then(|n| n.capabilities.host.gpu.clone()),
-            gpu_driver: plan.native.as_ref().and_then(|n| n.capabilities.host.gpu_driver.clone()),
-            git_commit: plan.native.as_ref().and_then(|n| n.capabilities.host.git_commit.clone()),
+            os: plan
+                .native
+                .as_ref()
+                .and_then(|n| n.capabilities.host.os.clone()),
+            gpu: plan
+                .native
+                .as_ref()
+                .and_then(|n| n.capabilities.host.gpu.clone()),
+            gpu_driver: plan
+                .native
+                .as_ref()
+                .and_then(|n| n.capabilities.host.gpu_driver.clone()),
+            git_commit: plan
+                .native
+                .as_ref()
+                .and_then(|n| n.capabilities.host.git_commit.clone()),
         },
     };
     let reported = plan.info.server_codec_mode_support;
@@ -693,14 +1022,17 @@ pub(crate) fn connect(
         && session.outcome().host_pen_barrel_roll;
     session.input(|q| q.set_pen_barrel_roll(pen_barrel_roll));
     let controller_identity = plan.info.capabilities.has(Feature::ControllerIdentity);
-    session.input(|q| q.set_controller_identity(controller_identity));
+    session.input(|q| {
+        q.set_controller_identity(controller_identity);
+        q.set_gyro_button(settings.gyro_button);
+    });
     Ok((session, facts))
 }
 
 pub(crate) fn recent_game(plan: &LaunchPlan) -> Option<config::Recent> {
     let record = &plan.record;
     if record.unique_id.is_empty()
-        || plan.mic_only
+        || plan.audio_only.is_some()
         || !plan.listed
         || plan.app.id < 0
         || plan.app.control != nightjar_core::http::AppControl::None

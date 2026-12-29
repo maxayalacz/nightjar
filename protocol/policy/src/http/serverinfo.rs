@@ -94,6 +94,8 @@ pub struct ServerInfo {
     /// Why this device's latest stream on the host failed, in the host's words (Rubylight's
     /// `RustHostLastFailure`); `None` when it does not say.
     pub last_failure: Option<String>,
+    /// The host's private-network online counter; a change asks the device to read its addresses again.
+    pub private_networks_epoch: u64,
 }
 
 /// Long.parseLong without trimming, 0 when out of [0, max].
@@ -215,6 +217,10 @@ impl ServerInfo {
             last_failure: text("RustHostLastFailure")
                 .map(|reason| reason.trim().to_owned())
                 .filter(|reason| !reason.is_empty()),
+            private_networks_epoch: unsigned(
+                text("PrivateNetworksEpoch").as_deref(),
+                i64::MAX as u64,
+            ),
             raw: raw.to_owned(),
         })
     }
@@ -268,6 +274,7 @@ impl ServerInfo {
             cursor_shape_version: -1,
             frame_warp_version: -1,
             frame_warp_protocol: -1,
+            motion_cover_version: -1,
             native_api_version: -1,
             power_action_version: -1,
             hdr_formats: -1,
@@ -284,6 +291,7 @@ impl ServerInfo {
             second_screen_version: -1,
             internet_play_version: -1,
             current_game_uuid: true,
+            pairing_guide_version: -1,
             ..Default::default()
         };
         Self {
@@ -324,6 +332,7 @@ impl ServerInfo {
             packed444_modes: None,
             capabilities: HostCapabilities::from_evidence(evidence),
             last_failure: None,
+            private_networks_epoch: 0,
         }
     }
 }
@@ -351,8 +360,12 @@ fn depth_two_fields(root: &Element) -> (Option<u32>, Vec<String>, Option<u32>, O
     let mut commands = Vec::new();
     let mut encoder = None;
     let mut initial = None;
-    let bitrate =
-        |text: String| unsigned(Some(text.trim()), u64::from(crate::pyrowave::MAX_RUNTIME_KBPS)) as u32;
+    let bitrate = |text: String| {
+        unsigned(
+            Some(text.trim()),
+            u64::from(crate::pyrowave::MAX_RUNTIME_KBPS),
+        ) as u32
+    };
     for field in root.elements() {
         match field.name.as_str() {
             "Permission" => {

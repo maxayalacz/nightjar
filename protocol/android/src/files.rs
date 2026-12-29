@@ -20,10 +20,10 @@ use std::io::{Read, Write};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
-use serde_json::{json, Value};
+use jni::objects::{JByteArray, JClass, JObject, JString, JValue};
+use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jint, jlong, jstring};
+use serde_json::{Value, json};
 
 use nightjar_core::http::transfers::{Direction, Problem, Start, State, Transfer, Transfers};
 use nightjar_core::http::{Error, FileError, FileList, HostClient, TransferCancel, Uploaded};
@@ -256,16 +256,21 @@ fn invalid(message: &str) -> String {
     json!({ "error": { "problem": Problem::Local.id(), "message": message } }).to_string()
 }
 
+enum Event {
+    Progress(u64, u64),
+    Publish(u64),
+}
+
 /// Runs the started transfer `id` on `file`: reads it for an upload, writes it for a download.
 /// `host` is the client and `file` the opened file, or why there is none: the transfer then
 /// fails with it instead of staying started. Answers with
 /// `{"ok": <row>}`, or an error when the handle is gone or `id` was not started.
-pub fn run<H: FileHost>(
+fn run_with<H: FileHost>(
     handle: i64,
     id: u64,
     host: Result<H, Error>,
     file: std::io::Result<File>,
-    progress: &mut dyn FnMut(u64, u64),
+    notify: &mut dyn FnMut(Event) -> bool,
 ) -> String {
     let Some(entry) = entry(handle) else {
         return invalid("the transfer list is closed");
@@ -277,7 +282,7 @@ pub fn run<H: FileHost>(
         let host = host.map_err(FileError::Host)?;
         let mut report = |done: u64, total: u64| {
             if lock(&entry).transfers.progress(id, done, total) {
-                progress(done, total);
+                notify(Event::Progress(done, total));
             }
         };
         match start.direction {
@@ -291,10 +296,24 @@ pub fn run<H: FileHost>(
                 )
                 .map(FinishedAs::Uploaded),
             Direction::Download => host
-                .download(&start.name, start.size, &mut file, &mut report, &start.cancel)
+                .download(
+                    &start.name,
+                    start.size,
+                    &mut file,
+                    &mut report,
+                    &start.cancel,
+                )
                 .and_then(|size| {
                     // What arrived is on disk before the row says done.
                     file.sync_all().map_err(FileError::Local)?;
+                    if start.cancel.is_cancelled() {
+                        return Err(FileError::Host(Error::Cancelled));
+                    }
+                    if !notify(Event::Publish(size)) {
+                        return Err(FileError::Local(std::io::Error::other(
+                            "could not save download",
+                        )));
+                    }
                     Ok(FinishedAs::Downloaded(size))
                 }),
         }
@@ -354,11 +373,7 @@ fn reply(env: &mut JNIEnv, reply: String) -> jstring {
 }
 
 fn flag(value: bool) -> jboolean {
-    if value {
-        JNI_TRUE
-    } else {
-        JNI_FALSE
-    }
+    if value { JNI_TRUE } else { JNI_FALSE }
 }
 
 fn id(value: jlong) -> u64 {
@@ -549,26 +564,32 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_fileTransferR
     let file = file.ok_or_else(|| std::io::Error::other("the file could not be opened"));
     let transfer = id(transfer);
     let answer = {
-        let mut progress = |done: u64, total: u64| {
+        let mut notify = |event| {
             if listener.is_null() {
-                return;
+                return true;
             }
-            let args = [
-                JValue::Long(transfer as i64),
-                JValue::Long(i64::try_from(done).unwrap_or(i64::MAX)),
-                JValue::Long(i64::try_from(total).unwrap_or(i64::MAX)),
-            ];
+            let length = |n: u64| JValue::Long(i64::try_from(n).unwrap_or(i64::MAX));
             // No local references are left behind: the frame frees the class lookup.
-            let called = env.with_local_frame(4, |env| {
-                env.call_method(&listener, "onProgress", "(JJJ)V", &args)
-                    .map(|_| ())
+            let called = env.with_local_frame(4, |env| match event {
+                Event::Progress(done, total) => env
+                    .call_method(
+                        &listener,
+                        "onProgress",
+                        "(JJJ)V",
+                        &[JValue::Long(transfer as i64), length(done), length(total)],
+                    )
+                    .map(|_| true),
+                Event::Publish(size) => env
+                    .call_method(&listener, "publish", "(J)Z", &[length(size)])
+                    .and_then(|value| value.z()),
             });
             if called.is_err() && env.exception_check().unwrap_or(false) {
                 let _ = env.exception_describe();
                 let _ = env.exception_clear();
             }
+            called.unwrap_or(false)
         };
-        run(handle, transfer, client(endpoint), file, &mut progress)
+        run_with(handle, transfer, client(endpoint), file, &mut notify)
     };
     reply(&mut env, answer)
 }

@@ -25,6 +25,15 @@ public class VulkanRendererBridge {
     /** The output window refused HDR10+, for the rest of the stream; HDR10's static metadata stays. */
     public static final int HDR10_PLUS_REFUSED = 2;
 
+    /** {@link #getColorLutStatusState()}: no 3D LUT resident. */
+    public static final int LUT_STATUS_NONE = 0;
+    /** 3D LUT texture uploaded and bound; pipeline pending first frame. */
+    public static final int LUT_STATUS_UPLOADED = 1;
+    /** 3D LUT texture and graphics pipeline are active on the GPU. */
+    public static final int LUT_STATUS_ACTIVE = 2;
+    /** 3D LUT upload or pipeline creation failed on the GPU. */
+    public static final int LUT_STATUS_FAILED = 3;
+
     interface NativeOps {
         void loadLibrary();
         boolean probe(String customHooksDir, String customDriverDir, String customDriverName);
@@ -34,7 +43,7 @@ public class VulkanRendererBridge {
                     int framePacing, int jitterBuffer, int ditherMode, int colorspace,
                     boolean fullRange, boolean tenBit, boolean hlg, float displayRefreshHz,
                     String codec, String decoderName, String traceDirectory,
-                    boolean frontBuffer, long frameWarpApi,
+                    boolean frontBuffer, long frameWarpApi, long frameGenApi,
                     String customHooksDir, String customDriverDir, String customDriverName);
         Surface getDecoderSurface(long handle);
         void destroy(long handle);
@@ -68,11 +77,12 @@ public class VulkanRendererBridge {
                            int framePacing, int jitterBuffer, int ditherMode, int colorspace,
                            boolean fullRange, boolean tenBit, boolean hlg, float displayRefreshHz,
                            String codec, String decoderName, String traceDirectory,
-                           boolean frontBuffer, long frameWarpApi,
+                           boolean frontBuffer, long frameWarpApi, long frameGenApi,
                            String customHooksDir, String customDriverDir, String customDriverName) {
             return nativeCreate(output, streamWidth, streamHeight, streamFps, framePacing, jitterBuffer, ditherMode,
                     colorspace, fullRange, tenBit, hlg, displayRefreshHz, codec, decoderName, traceDirectory,
-                    frontBuffer, frameWarpApi, customHooksDir, customDriverDir, customDriverName);
+                    frontBuffer, linearMark(appContext), com.limelight.BuildConfig.VERSION_CODE, frameWarpApi,
+                    frameGenApi, customHooksDir, customDriverDir, customDriverName);
         }
 
         @Override
@@ -87,6 +97,11 @@ public class VulkanRendererBridge {
     };
 
     static volatile NativeOps nativeOps = DEFAULT_NATIVE_OPS;
+
+    /** Where the native side notes that it began setting the linear front buffer up; it stands there after a crash. */
+    static String linearMark(Context context) {
+        return context == null ? null : new File(context.getNoBackupFilesDir(), "linear-front-buffer").getPath();
+    }
 
     private static final class ProbeResult {
         final boolean supported;
@@ -274,15 +289,15 @@ public class VulkanRendererBridge {
      * @param traceDirectory where frame pacing traces are written when switched on with
      *                       {@code adb shell setprop debug.moonlight.pacer_trace 1}, or null
      * @param hlg the stream's HDR is HLG rather than PQ
-     * @param frontBuffer draw into a front buffer the display reads directly, timed to each scan,
-     *                    where the device has one
+     * @param frontBuffer draw directly into a shared image on arrival where supported (may tear)
      * @param frameWarpApi MoonBridge.frameWarpApi(): draw Frame Warp with the table at this address, or 0 not to
+     * @param frameGenApi MoonBridge.frameGenApi(): fill the screen's spare refreshes with predicted pictures, or 0 not to
      */
     public static VulkanRendererBridge create(Surface output, int streamWidth, int streamHeight, int streamFps,
                                               int framePacing, int jitterBuffer, int ditherMode, int colorspace,
                                               boolean fullRange, boolean tenBit, boolean hlg, float displayRefreshHz,
                                               String codec, String decoderName, String traceDirectory,
-                                              boolean frontBuffer, long frameWarpApi) {
+                                              boolean frontBuffer, long frameWarpApi, long frameGenApi) {
         if (!isSupported()) {
             return null;
         }
@@ -304,7 +319,8 @@ public class VulkanRendererBridge {
                 try {
                     long customHandle = nativeOps.create(output, streamWidth, streamHeight, streamFps, framePacing,
                             jitterBuffer, ditherMode, colorspace, fullRange, tenBit, hlg, displayRefreshHz, codec,
-                            decoderName, traceDirectory, frontBuffer, frameWarpApi, hooks, dir, custom.libraryName);
+                            decoderName, traceDirectory, frontBuffer, frameWarpApi, frameGenApi, hooks, dir,
+                            custom.libraryName);
                     if (customHandle != 0) {
                         VulkanRendererBridge bridge = new VulkanRendererBridge(customHandle);
                         bridge.activeCustomDriver = custom;
@@ -341,7 +357,7 @@ public class VulkanRendererBridge {
 
         long handle = nativeOps.create(output, streamWidth, streamHeight, streamFps, framePacing, jitterBuffer,
                 ditherMode, colorspace, fullRange, tenBit, hlg, displayRefreshHz, codec, decoderName, traceDirectory,
-                frontBuffer, frameWarpApi, null, null, null);
+                frontBuffer, frameWarpApi, frameGenApi, null, null, null);
         if (handle == 0) {
             LimeLog.warning("Vulkan renderer could not start: " + nativeOps.lastError());
             return null;
@@ -375,15 +391,17 @@ public class VulkanRendererBridge {
      * the host's, in tenths of a millisecond (0 if the host doesn't report it).
      */
     public void noteFrameReceived(long hostPtsUs, long receiveTimeUs, long enqueueTimeUs, char hostProcessingLatency) {
-        noteFrameReceived(hostPtsUs, receiveTimeUs, enqueueTimeUs, 0, hostProcessingLatency);
+        noteFrameReceived(hostPtsUs, receiveTimeUs, enqueueTimeUs, 0, hostProcessingLatency, 0);
     }
 
     /**
      * Same as {@link #noteFrameReceived(long, long, long, char)} using the caller's monotonic
      * {@code receiveTimeNs} to derive {@code sessionNowUs} without an extra MoonBridge JNI call.
+     * {@code bytes} is the frame's encoded size, 0 when not known: frame generation tells by it which
+     * frames the host sent again for a game slower than the stream.
      */
     public void noteFrameReceived(long hostPtsUs, long receiveTimeUs, long enqueueTimeUs,
-                                  long receiveTimeNs, char hostProcessingLatency) {
+                                  long receiveTimeNs, char hostProcessingLatency, int bytes) {
         if (!gate.enter()) return;
         try {
             if (handle != 0) {
@@ -391,7 +409,7 @@ public class VulkanRendererBridge {
                         ? receiveTimeUs + (System.nanoTime() - receiveTimeNs) / 1000L
                         : com.limelight.nvstream.jni.MoonBridge.sessionNowUs();
                 nativeNoteReceived(handle, hostPtsUs, receiveTimeUs, enqueueTimeUs, hostProcessingLatency,
-                        sessionNowUs);
+                        sessionNowUs, bytes);
             }
         } finally {
             gate.exit();
@@ -448,6 +466,21 @@ public class VulkanRendererBridge {
         try {
             if (handle != 0) {
                 nativeSetAdaptiveRefresh(handle, adaptive);
+            }
+        } finally {
+            gate.exit();
+        }
+    }
+
+    /**
+     * Updates the stream's target frame rate mid-stream (e.g. host 0x553C rate change) so the
+     * native Vulkan pacer recalculates Balanced turn cadence, held multiples, and phase slots.
+     */
+    public void setStreamFrameRateMilliHz(int fpsMilliHz) {
+        if (!gate.enter()) return;
+        try {
+            if (handle != 0) {
+                nativeSetStreamFrameRateMilliHz(handle, fpsMilliHz);
             }
         } finally {
             gate.exit();
@@ -514,6 +547,34 @@ public class VulkanRendererBridge {
     }
 
     /**
+     * Call before reading the output window itself (PixelCopy): with the linear front buffer the picture is on a layer
+     * above it, and this draws it into the window. Takes a few milliseconds, and gives up after 300. False means the
+     * window doesn't hold the picture. Once {@link #stop} has begun it is that which draws it there.
+     */
+    boolean pictureInWindow() {
+        if (!gate.enter()) return true;
+        try {
+            return handle == 0 || nativePictureInWindow(handle);
+        } finally {
+            gate.exit();
+        }
+    }
+
+    /**
+     * Whether frames are drawn into a front buffer whose GPU driver did not confirm disabling
+     * framebuffer compression after it was requested (e.g. Adreno UBWC stayed active). Known once
+     * the first frame is drawn.
+     */
+    public boolean isFrontBufferCompressionUnconfirmed() {
+        if (!gate.enter()) return false;
+        try {
+            return handle != 0 && nativeIsFrontBufferCompressionUnconfirmed(handle);
+        } finally {
+            gate.exit();
+        }
+    }
+
+    /**
      * Whether the PC sends HDR but the surface took neither an HDR format nor the HDR window
      * dataspace, so the picture is tone mapped to SDR. Known once the HDR swapchain is made.
      */
@@ -531,6 +592,140 @@ public class VulkanRendererBridge {
         if (!gate.enter()) return false;
         try {
             return handle != 0 && nativeDrawsFrameWarp(handle);
+        } finally {
+            gate.exit();
+        }
+    }
+
+    /** Fills {@code out} with what {@link DeviceFrameGeneration} reads; false without a renderer. */
+    boolean takeFrameGen(long[] out) {
+        if (!gate.enter()) return false;
+        try {
+            return handle != 0 && nativeTakeFrameGen(handle, out);
+        } finally {
+            gate.exit();
+        }
+    }
+
+    /** No predicted pictures until told otherwise: the device is too hot. */
+    void setFrameGenPaused(boolean paused) {
+        if (!gate.enter()) return;
+        try {
+            if (handle != 0) nativeSetFrameGenPaused(handle, paused);
+        } finally {
+            gate.exit();
+        }
+    }
+
+    /** How the motion is found (FRAME_GEN_METHOD_* in frame_gen_api.h), also during the stream. */
+    void setFrameGenMethod(int method) {
+        if (!gate.enter()) return;
+        try {
+            if (handle != 0) nativeSetFrameGenMethod(handle, method);
+        } finally {
+            gate.exit();
+        }
+    }
+
+    /** The magnifier to draw over each picture, {@link MagnifierLens#CLOSED} for none. */
+    void setLens(MagnifierLens lens) {
+        if (!gate.enter()) return;
+        try {
+            if (handle != 0) {
+                nativeSetLens(handle, lens.x, lens.y, lens.width, lens.height, lens.spotX, lens.spotY, lens.zoom);
+            }
+        } finally {
+            gate.exit();
+        }
+    }
+
+    public boolean setColorLut(int size, float[] domainMin, float[] domainMax, byte[] rgba16f,
+                               boolean forHdr, boolean enabled, long revision) {
+        if (!gate.enter()) return false;
+        try {
+            if (handle == 0) return false;
+            nativeSetColorLut(handle, size, domainMin, domainMax, rgba16f, forHdr, enabled, revision);
+            return true;
+        } finally {
+            gate.exit();
+        }
+    }
+
+    public void setColorLutEnabled(boolean enabled) {
+        if (!gate.enter()) return;
+        try {
+            if (handle != 0) nativeSetColorLutEnabled(handle, enabled);
+        } finally {
+            gate.exit();
+        }
+    }
+
+    public boolean clearColorLut(long revision) {
+        if (!gate.enter()) return false;
+        try {
+            if (handle == 0) return false;
+            nativeClearColorLut(handle, revision);
+            return true;
+        } finally {
+            gate.exit();
+        }
+    }
+
+    /**
+     * Instant atomic packed {@code (revision << 2) | (state & 3)} status read (never blocks),
+     * or {@code -1L} if the native presenter handle is closed.
+     */
+    public long getColorLutStatusPacked() {
+        if (!gate.enter()) return -1L;
+        try {
+            return handle != 0 ? nativeColorLutStatusPacked(handle) : -1L;
+        } finally {
+            gate.exit();
+        }
+    }
+
+    public long getColorLutStatusRevision() {
+        if (!gate.enter()) return 0;
+        try {
+            return handle != 0 ? nativeColorLutStatusRevision(handle) : 0;
+        } finally {
+            gate.exit();
+        }
+    }
+
+    public int getColorLutStatusState() {
+        if (!gate.enter()) return LUT_STATUS_NONE;
+        try {
+            return handle != 0 ? nativeColorLutStatusState(handle) : LUT_STATUS_NONE;
+        } finally {
+            gate.exit();
+        }
+    }
+
+    public boolean isColorLutActive() {
+        if (!gate.enter()) return false;
+        try {
+            return handle != 0 && nativeIsColorLutActive(handle);
+        } finally {
+            gate.exit();
+        }
+    }
+
+    /** Confirmed swapchain output domain (true = native HDR passthrough, false = SDR or tone-mapped). */
+    public boolean isOutputHdr() {
+        if (!gate.enter()) return false;
+        try {
+            return handle != 0 && nativeIsOutputHdr(handle);
+        } finally {
+            gate.exit();
+        }
+    }
+
+    /** Incremented whenever swapchain creation settles or changes {@link #isOutputHdr()}. */
+    public long getOutputDomainEpoch() {
+        if (!gate.enter()) return 0;
+        try {
+            return handle != 0 ? nativeOutputDomainEpoch(handle) : 0;
         } finally {
             gate.exit();
         }
@@ -568,10 +763,11 @@ public class VulkanRendererBridge {
 
     /**
      * How frames ended up since the last call. out gets triples of the timestamp a frame was queued
-     * to the decoder with (microseconds), the time vkQueuePresentKHR was called for it and the time
+     * to the decoder with (microseconds), the queue time (GPU submit for in-place draws) and the time
      * it reached the screen (both on the System.nanoTime() clock); the result is the number of
      * triples. A screen time of 0 means the frame never reached the screen (the queue time is 0
-     * too), and {@link #NO_SCANOUT} that the screen could not tell.
+     * too), and {@link #NO_SCANOUT} that the screen could not tell. An all-zero triple
+     * precedes the retained reports when the native queue overflowed.
      */
     public int takePresentReports(long[] out) {
         if (!gate.enter()) return 0;
@@ -707,22 +903,41 @@ public class VulkanRendererBridge {
                                             int framePacing, int jitterBuffer, int ditherMode, int colorspace,
                                             boolean fullRange, boolean tenBit, boolean hlg, float displayRefreshHz,
                                             String codec, String decoderName, String traceDirectory,
-                                            boolean frontBuffer, long frameWarpApi,
+                                            boolean frontBuffer, String linearMark, int appVersion, long frameWarpApi,
+                                            long frameGenApi,
                                             String customHooksDir, String customDriverDir, String customDriverName);
     private static native Surface nativeGetDecoderSurface(long handle);
     private static native void nativeNoteReceived(long handle, long hostPtsUs, long receiveTimeUs, long enqueueTimeUs,
-                                                  char hostProcessingLatency, long sessionNowUs);
+                                                  char hostProcessingLatency, long sessionNowUs, int bytes);
     private static native void nativeSetHdrMode(long handle, boolean enabled, byte[] hdrMetadata);
     private static native void nativeNoteHdr10Plus(long handle, long hostPtsUs, byte[] t35);
     private static native int nativeHdr10PlusState(long handle);
     private static native void nativeSetJitterBuffer(long handle, int jitterBuffer);
     private static native void nativeSetAdaptiveRefresh(long handle, boolean adaptive);
+    private static native void nativeSetStreamFrameRateMilliHz(long handle, int fpsMilliHz);
     private static native void nativeSetVsyncOffset(long handle, long offsetNs);
     private static native int nativeTakePresentedFrames(long handle);
     private static native boolean nativeIsFrontBufferUnavailable(long handle);
     private static native boolean nativeIsFrontBufferActive(long handle);
+    private static native boolean nativePictureInWindow(long handle);
+    private static native boolean nativeIsFrontBufferCompressionUnconfirmed(long handle);
     private static native boolean nativeIsHdrToneMapped(long handle);
     private static native boolean nativeDrawsFrameWarp(long handle);
+    private static native boolean nativeTakeFrameGen(long handle, long[] out);
+    private static native void nativeSetFrameGenPaused(long handle, boolean paused);
+    private static native void nativeSetFrameGenMethod(long handle, int method);
+    private static native void nativeSetLens(long handle, float x, float y, float width, float height,
+                                             float spotX, float spotY, float zoom);
+    private static native void nativeSetColorLut(long handle, int size, float[] domainMin, float[] domainMax,
+                                                 byte[] rgba16f, boolean forHdr, boolean enabled, long revision);
+    private static native void nativeSetColorLutEnabled(long handle, boolean enabled);
+    private static native void nativeClearColorLut(long handle, long revision);
+    private static native long nativeColorLutStatusPacked(long handle);
+    private static native long nativeColorLutStatusRevision(long handle);
+    private static native int nativeColorLutStatusState(long handle);
+    private static native boolean nativeIsColorLutActive(long handle);
+    private static native boolean nativeIsOutputHdr(long handle);
+    private static native long nativeOutputDomainEpoch(long handle);
     private static native void nativeTakeCaptureLatency(long handle, long[] out);
     private static native boolean nativeReportsPresentTimes(long handle);
     private static native int nativeTakePresentReports(long handle, long[] out);

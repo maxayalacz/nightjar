@@ -92,6 +92,60 @@ fn a_row_fills_the_columns_the_report_reads() {
 }
 
 #[test]
+fn a_reused_line_has_no_stale_fields_and_consumes_each_report_once() {
+    let mut record = Record::default();
+    let mut line = String::with_capacity(640);
+    let initial = line.as_ptr();
+    let timing = HostTiming {
+        frame: 7,
+        host_us: 900,
+        queue_us: 300,
+        encode_us: 200,
+        send_us: 100,
+    };
+    let extra = HostTimingExtra {
+        presented_at_us: 2_000_000,
+        capture_us: 100,
+        convert_us: 150,
+    };
+    record.add_reports(vec![(timing, Some(extra))]);
+    for (row, report) in [
+        (row(), Some((timing, Some(extra)))),
+        (
+            Row {
+                number: 7,
+                ..Row::default()
+            },
+            None,
+        ),
+    ] {
+        let queued = QueuedRow {
+            row,
+            lost: 3,
+            previous_output: 999_100,
+            fps: Some(60.0),
+            due_us: 0,
+        };
+        queued.write_line(&mut line, &mut record);
+        assert_eq!(line.as_ptr(), initial);
+        assert_eq!(
+            line,
+            format!(
+                "{},{},{},{}",
+                own_fields(&row, 3, 999_100, Some(60.0)),
+                record::columns(row.rtp, report.as_ref(), row.clock),
+                scheduler_fields(&row),
+                extra_fields(&row)
+            )
+        );
+        assert_eq!(
+            line.split(',').count(),
+            header().trim_end().split(',').count()
+        );
+    }
+}
+
+#[test]
 fn the_file_has_the_host_columns_from_the_report_and_the_offset() {
     let dir = std::env::temp_dir().join(format!("nightjar-timing-{}", std::process::id()));
     let path = resolve(&dir);
@@ -170,6 +224,16 @@ fn the_scan_columns_say_where_the_beam_was_and_the_display_check_verdict() {
     assert_eq!(tail(&scan(Some(412), Some(false), "on", 2_000_000)), "412,0,on,2000000000");
     assert_eq!(tail(&scan(Some(7), Some(true), "no VRR scan restart", 0)), "7,1,no VRR scan restart,");
     assert_eq!(tail(&scan(None, None, "no scanline", 0)), ",,no scanline,", "no reading, but the reason stays");
+    let mut vrr = scan(None, None, "no scanline, VRR on", 42);
+    vrr.glass = Glass {
+        frame: Some(37),
+        to_glass_us: Some(3135),
+        flags: Some(crate::stream::wl_presentation::VSYNC | crate::stream::wl_presentation::HW_CLOCK),
+        at_us: Some(1601174),
+    };
+    let fields = extra_fields(&vrr);
+    assert_eq!(fields.split(',').count(), EXTRA_COLUMNS.len());
+    assert!(fields.ends_with(",no scanline VRR on,42000,37,3.135000,vsync|hw_clock,1601174000"));
     assert_eq!(tail(&scan(Some(90), Some(true), "", 0)), "90,1,,", "no verdict yet");
     assert_eq!(tail(&row()), ",,,", "no probe leaves the columns empty");
     let names = &EXTRA_COLUMNS[EXTRA_COLUMNS.len() - GLASS - 4..EXTRA_COLUMNS.len() - GLASS];
@@ -188,6 +252,7 @@ fn the_glass_columns_carry_the_newest_presentation_answer() {
     // belongs to a later present, so neither issue time can date this picture.
     let answer = |to_glass_ns| Shown {
         frame: 5,
+        rtp: 0,
         ready_us: 950_000,
         requested_us: 960_000,
         refresh_ns: 8_333_333,

@@ -1,7 +1,9 @@
 package com.limelight.nvstream;
 
+import com.limelight.binding.audio.SpatialSound;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.FecChoice;
+import com.limelight.nvstream.http.GameQuitTarget;
 import com.limelight.nvstream.http.HostCapabilities;
 import com.limelight.preferences.HostDisplayChoice;
 import com.limelight.utils.WiredLink;
@@ -33,11 +35,16 @@ public class ConnectionContext {
     public HostDisplayChoice hostDisplay = HostDisplayChoice.HOST_DEFAULT;
 
     // This is the sessionUrl0 tag from /resume and /launch
+    public String streamAddress;
     public String rtspSessionUrl;
+    // From this launch or resume only. A later PC poll may already describe a different game.
+    public volatile GameQuitTarget gameQuitTarget = GameQuitTarget.LEGACY;
     // The host's launch warning (<clientWarning>, <clientWarningMessage>), already cleaned; null for none.
     public String launchWarningCode;
     public String launchWarningMessage;
     public boolean launchActionCompleted;
+    // Who places the sound around the player; null with Spatial sound off
+    public SpatialSound spatialSound;
     public String preparedControllers = "";
     // The video FEC to ask for; null leaves it to the host and sends nothing
     public FecChoice fecChoice;
@@ -67,6 +74,8 @@ public class ConnectionContext {
     public long packetNetwork;
     // Jumbo packets were asked for but did not pass the pre-flight or the PC's offer.
     public boolean jumboFallback;
+    // Jumbo packets were not tested, because they passed on this network before.
+    public boolean jumboUntested;
 
     public int videoCapabilities;
 }

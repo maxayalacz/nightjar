@@ -100,6 +100,12 @@ public enum InputSource {
         return this == REMOTE ? null : key(context, "back", padVendor);
     }
 
+    /** What a controller of this vendor calls the button that goes Back in Nightjar's own pages. */
+    public static String padBack(int vendor) {
+        String glyph = glyph(PAD.policyKey(), vendor, "back", false);
+        return glyph.substring(glyph.indexOf(':') + 1);
+    }
+
     private String key(Context context, String hint, int padVendor) {
         boolean swap = android.preference.PreferenceManager.getDefaultSharedPreferences(context)
                 .getBoolean(FLIP_FACE_BUTTONS, false);
@@ -154,6 +160,11 @@ public enum InputSource {
             }
             default: return null;
         }
+    }
+
+    /** Whether controllers of this USB vendor carry labels of their own, a PlayStation's symbols or a Switch's letters. */
+    public static boolean hasOwnLabels(int vendor) {
+        return vendor == SONY || vendor == NINTENDO;
     }
 
     /** The vendor of the device behind a key, or 0: a pad's face buttons have that vendor's labels. */

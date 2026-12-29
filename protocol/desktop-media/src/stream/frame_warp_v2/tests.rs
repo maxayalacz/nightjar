@@ -101,15 +101,18 @@ fn every_shader_fills_and_probes_as_the_cpu_references() {
         "if (k > warpV2.y) break;".to_owned(),
         "float2 step = direction / reach / warp.zw * size;".to_owned(),
         "float2 probe = frameWarpEdgeV2(unfilled - k * step, size, probeFade);".to_owned(),
-        "if (reach <= 0 || any(warp.zw <= 0)) return source;".to_owned(),
+        "if (reach <= 0 || any(warp.zw <= 0)) return false;".to_owned(),
         // The source is always filled, and probed while the row reaches a cell.
         "float2 source = frameWarpEdgeV2(unfilled, size, edgeFade);".to_owned(),
-        "if (warpV2.y > 0) source = frameWarpProbe(unfilled, source, size, shift, edgeFade);".to_owned(),
+        "if (frameWarpHud(source, size)) {".to_owned(),
+        "if (warpV2.y <= 0) return q;".to_owned(),
+        "if (!frameWarpProbe(unfilled, source, size, shift, edgeFade)) return q;".to_owned(),
         // An all-zero `warp` row with zero cross terms draws the picture untouched.
         "if (all(warp == 0) && all(warpV2.zw == 0)) return q;".to_owned(),
     ] {
         assert!(HLSL.contains(&line), "frame_warp.hlsl lacks `{line}`");
     }
+    assert_eq!(HLSL.matches("frameWarpHud(source, size)").count(), 1);
     for gone in ["float2 frameWarpEdge(", "abs(q)", "0.35"] {
         assert!(!HLSL.contains(gone), "frame_warp.hlsl still has `{gone}`");
     }
@@ -206,7 +209,7 @@ fn the_overlay_line_says_how_sure_the_host_is_and_whether_the_gyro_turns_it() {
         ..Status::default()
     };
     assert_eq!(
-        status_line(Some(&status)),
+        status_line(Wording::English, Some(&status)),
         "locked 0.50 px/count, gyro 812 px/rad, 96% sure, lag 38 ms, shift 5 px (peak 9)"
     );
     let no_pad = Status {
@@ -217,7 +220,7 @@ fn the_overlay_line_says_how_sure_the_host_is_and_whether_the_gyro_turns_it() {
         ..status
     };
     assert_eq!(
-        status_line(Some(&no_pad)),
+        status_line(Wording::English, Some(&no_pad)),
         "locked 0.50 px/count, 96% sure, lag 38 ms, shift 5 px (peak 9)",
         "no gyro packets went out"
     );
@@ -229,7 +232,7 @@ fn the_overlay_line_says_how_sure_the_host_is_and_whether_the_gyro_turns_it() {
         ..status
     };
     assert_eq!(
-        status_line(Some(&unlocked)),
+        status_line(Wording::English, Some(&unlocked)),
         "locked 0.50 px/count, 96% sure, lag 38 ms, shift 5 px (peak 9)",
         "the host has not locked the gyro"
     );
@@ -242,7 +245,7 @@ fn the_overlay_line_says_how_sure_the_host_is_and_whether_the_gyro_turns_it() {
         ..status
     };
     assert_eq!(
-        status_line(Some(&paused)),
+        status_line(Wording::English, Some(&paused)),
         "locked 0.50 px/count, 0% sure, lag 38 ms, shift 5 px (peak 9)",
         "a menu fades the shift out"
     );
@@ -255,7 +258,7 @@ fn the_overlay_line_says_how_sure_the_host_is_and_whether_the_gyro_turns_it() {
         ..Status::default()
     };
     assert_eq!(
-        status_line(Some(&gyro_only)),
+        status_line(Wording::English, Some(&gyro_only)),
         "locked gyro 812 px/rad, 96% sure, lag 0 ms, shift 0 px (peak 0)",
         "gyro-only play reports locked gyro instead of staying stuck on learning"
     );
@@ -266,11 +269,14 @@ fn the_overlay_line_says_how_sure_the_host_is_and_whether_the_gyro_turns_it() {
         }),
         ..Status::default()
     };
-    assert_eq!(status_line(Some(&learning)), "learning (42% fit)");
+    assert_eq!(
+        status_line(Wording::English, Some(&learning)),
+        "learning (42% fit)"
+    );
     for line in [
-        status_line(Some(&status)),
-        status_line(Some(&learning)),
-        status_line(None),
+        status_line(Wording::English, Some(&status)),
+        status_line(Wording::English, Some(&learning)),
+        status_line(Wording::English, None),
     ] {
         assert!(
             !line.contains("Frame Warp 1") && !line.contains("Experimental"),
@@ -315,7 +321,7 @@ fn a_pc_with_an_older_frame_warp_gets_none_and_the_player_is_told_to_update() {
         (None, false)
     );
     assert_eq!(
-        refused.line().as_deref(),
+        refused.line(Wording::English).as_deref(),
         Some("needs the current version of Nightjar and of the PC’s streaming app")
     );
     // A PC that offers none is told so, and a current one runs it.
@@ -326,7 +332,7 @@ fn a_pc_with_an_older_frame_warp_gets_none_and_the_player_is_told_to_update() {
         Refusal::NotOffered
     );
     assert_eq!(
-        Refusal::NotOffered.line().as_deref(),
+        Refusal::NotOffered.line(Wording::English).as_deref(),
         Some("not offered by the PC")
     );
     assert!(
@@ -337,11 +343,46 @@ fn a_pc_with_an_older_frame_warp_gets_none_and_the_player_is_told_to_update() {
         )
         .is_some()
     );
-    assert_eq!(Refusal::None.line(), None);
-    for line in [update.to_owned(), refused.line().unwrap()] {
+    assert_eq!(Refusal::None.line(Wording::English), None);
+    for line in [update.to_owned(), refused.line(Wording::English).unwrap()] {
         assert!(
             !line.contains("Rubylight") && !line.contains("Sunshine") && !line.contains("Apollo"),
             "{line}"
         );
     }
+}
+
+/// Motion cover asks for itself: with Frame Warp or alone, and only of a PC that offers it.
+#[test]
+fn motion_cover_runs_with_frame_warp_or_without_it() {
+    let pc = |fields: &str| {
+        nightjar_core::http::ServerInfo::parse(
+            &format!(
+                "<root status_code=\"200\"><appversion>7.1.431.-1</appversion>\
+                 <uniqueid>u</uniqueid><state>SUNSHINE_SERVER_FREE</state>\
+                 <currentgame>0</currentgame><PairStatus>1</PairStatus>\
+                 <RustHostVersion>8.0.2</RustHostVersion>{fields}</root>"
+            ),
+            47989,
+        )
+        .unwrap()
+        .capabilities
+    };
+    let both =
+        pc("<FrameWarpProtocol>2</FrameWarpProtocol><MotionCoverVersion>1</MotionCoverVersion>");
+    for (frame_warp, motion_cover) in [(true, true), (true, false), (false, true)] {
+        let settings = Settings {
+            frame_warp,
+            motion_cover,
+            ..Settings::default()
+        };
+        let runs = frame_warp_for(&settings, AppRole::Stream, &both).unwrap();
+        assert_eq!((runs.warps(), runs.covers()), (frame_warp, motion_cover));
+        assert!(frame_warp_for(&settings, AppRole::InputOnly, &both).is_none());
+        let older = pc("<FrameWarpProtocol>2</FrameWarpProtocol>");
+        let runs = frame_warp_for(&settings, AppRole::Stream, &older);
+        assert_eq!(runs.is_some(), frame_warp);
+        assert!(runs.is_none_or(|runs| !runs.covers()));
+    }
+    assert!(frame_warp_for(&Settings::default(), AppRole::Stream, &both).is_none());
 }

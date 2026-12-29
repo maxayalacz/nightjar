@@ -242,6 +242,11 @@ impl Bitrate {
                         self.ceiling_until_ms = Some(now_ms.saturating_add(self.probe_backoff_ms));
                     }
                     self.probed_from_kbps = None;
+                    // Only clean seconds at the highest rate end the backoff: the PC takes that
+                    // rate also when the network then loses pictures at it.
+                    if self.current_kbps >= self.max_kbps {
+                        self.probe_backoff_ms = 0;
+                    }
                 }
                 self.stable_samples = 0;
             }
@@ -281,9 +286,6 @@ impl Bitrate {
         }
         if kbps > self.current_kbps {
             self.probed_from_kbps = Some(self.current_kbps);
-            if kbps >= self.max_kbps {
-                self.probe_backoff_ms = 0;
-            }
         } else if kbps < self.current_kbps {
             self.probed_from_kbps = None;
         }
@@ -346,7 +348,9 @@ impl Bitrate {
             ((u64::from(self.max_kbps) * u64::from(host_current_kbps))
                 / u64::from(host_ceiling_kbps)) as u32
         };
-        self.current_kbps = scaled.clamp(500, self.max_kbps);
+        // The player's limit may lie below 500 kbps: `clamp` panics when its lower bound is above
+        // the upper one, and the whole app ends with it.
+        self.current_kbps = scaled.max(500).min(self.max_kbps);
     }
 
     pub fn current_kbps(&self) -> u32 {
@@ -481,11 +485,28 @@ mod tests {
         }
     }
 
+    /// The desktop profile takes any limit from 1 kbps up, such as "5" typed for 5 Mbps.
+    #[test]
+    fn a_host_link_notice_keeps_a_limit_below_500_kbps() {
+        for limit in [1, 5, 400, 499] {
+            let mut c = Bitrate::new(20_000, limit, 0);
+            c.sync_host_link(10_000, 20_000);
+            assert_eq!(c.current_kbps(), limit);
+            c.sync_host_link(20_000, 20_000);
+            assert_eq!(c.current_kbps(), limit);
+        }
+        let mut c = Bitrate::new(20_000, 5000, 0);
+        c.sync_host_link(1, 20_000);
+        assert_eq!(c.current_kbps(), 500);
+    }
+
     #[test]
     fn healthy_high_bitrate_pyrowave_stream_never_clamps_and_recovers_to_full_rate() {
         // High-bitrate PyroWave streams (>800 Mbps: 4K60 900 Mbps, 4K120 1.49 Gbps, 2.5G 1.59 Gbps)
         // must never emit an unprovoked clamp down to 800 Mbps at t = 3 s on a 0%-loss link.
-        for initial_kbps in [900_000, 1_490_000, 1_592_525, 2_000_000, 2_831_156, 5_000_000, 8_000_000] {
+        for initial_kbps in [
+            900_000, 1_490_000, 1_592_525, 2_000_000, 2_831_156, 5_000_000, 8_000_000,
+        ] {
             let mut healthy = Bitrate::new(initial_kbps, 0, 0);
             assert_eq!(healthy.max_kbps(), initial_kbps);
             for second in 0..60 {
@@ -523,7 +544,10 @@ mod tests {
                 }
             }
         }
-        assert!(reached_full, "stream should recover back to 1,490,000 kbps, stopped at {prev}");
+        assert!(
+            reached_full,
+            "stream should recover back to 1,490,000 kbps, stopped at {prev}"
+        );
         assert_eq!(c.current_kbps(), 1_490_000);
     }
 
@@ -537,7 +561,11 @@ mod tests {
         assert_eq!(c.sample(&tick(3, 0.0)), None);
         assert_eq!(c.sample(&tick(4, 10.0)), Some(floor_4k60));
         c.applied(floor_4k60, 4000);
-        assert_eq!(c.sample(&tick(7, 10.0)), None, "already at PyroWave detail floor");
+        assert_eq!(
+            c.sample(&tick(7, 10.0)),
+            None,
+            "already at PyroWave detail floor"
+        );
 
         // Manual override to 1.59 Gbps preserves the PyroWave detail floor.
         c.overridden(1_592_525, 8000);
@@ -550,7 +578,11 @@ mod tests {
         at_floor.set_floor_kbps(floor_4k120);
         assert_eq!(at_floor.min_kbps(), floor_4k120 / 2);
         assert_eq!(at_floor.sample(&tick(3, 0.0)), None);
-        assert!(at_floor.sample(&tick(4, 10.0)).is_some_and(|kbps| kbps < floor_4k120));
+        assert!(
+            at_floor
+                .sample(&tick(4, 10.0))
+                .is_some_and(|kbps| kbps < floor_4k120)
+        );
     }
 
     /// An automatic reconnect starts again from the cut, below the same ceiling.
@@ -603,6 +635,49 @@ mod tests {
         assert_eq!(c.sample(&tick(reached_s + 29, 0.0)), None);
         let reprobe = ((reached_s + 30)..(reached_s + 40)).find_map(|s| c.sample(&tick(s, 0.0)));
         assert_eq!(reprobe, Some(28_560));
+    }
+
+    /// A link that carries just under the highest rate: it is tried less and less often, until it
+    /// has stayed clean there.
+    #[test]
+    fn the_backoff_grows_while_the_highest_rate_keeps_failing() {
+        const MAX: u32 = 40_000;
+        // Seconds from the last clean rate reached until a higher one is tried, for `failures`.
+        fn holds(c: &mut Bitrate, second: &mut u64, failures: usize) -> Vec<u64> {
+            let mut holds = Vec::new();
+            let (mut safe, mut safe_since) = (0, None);
+            while holds.len() < failures {
+                *second += 1;
+                let before = c.current_kbps();
+                let loss = if before == MAX { 10.0 } else { 0.0 };
+                let Some(kbps) = c.sample(&tick(*second, loss)) else {
+                    continue;
+                };
+                c.applied(kbps, *second * 1000);
+                if let Some(since) = safe_since.filter(|_| kbps > safe) {
+                    holds.push(*second - since);
+                    safe_since = None;
+                }
+                if kbps == MAX {
+                    safe = before;
+                } else if kbps == safe {
+                    safe_since = Some(*second);
+                }
+            }
+            holds
+        }
+        let mut c = Bitrate::new(MAX, 0, 0);
+        let mut second = 2;
+        // A second more each: the clean seconds are counted in fives.
+        assert_eq!(holds(&mut c, &mut second, 6), [31, 61, 121, 241, 301, 301]);
+        // The network got better: the highest rate stays clean, and a later failure starts over.
+        while c.current_kbps() < MAX || c.probe_backoff_ms > 0 {
+            second += 1;
+            if let Some(kbps) = c.sample(&tick(second, 0.0)) {
+                c.applied(kbps, second * 1000);
+            }
+        }
+        assert_eq!(holds(&mut c, &mut second, 2), [31, 61]);
     }
 
     #[test]

@@ -10,6 +10,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 
+import com.limelight.grid.assets.DiskAssetLoader;
 import com.limelight.nativeapi.ConsoleSnapshot;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
@@ -24,10 +25,12 @@ import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -134,6 +137,56 @@ public class HeroArtLoaderTest {
         assertNotNull(received.get(0));
     }
 
+    /** Every version of a game's artwork is a file of its own, and nothing but Android's cache limit removed them. */
+    @Test
+    public void artworkNobodySawForTwoMonthsIsDeletedWhenANewOneIsSaved() {
+        HeroArtLoader loader = new HeroArtLoader(context, "test-uid");
+        AtomicInteger fetches = new AtomicInteger();
+        byte[] png = pngBytes(64, 36);
+        loader.setTestHooks(Runnable::run, (h, a) -> {
+            fetches.incrementAndGet();
+            return png;
+        });
+        ComputerDetails h = host();
+        h.uuid = "prune-host";
+        File dir = new File(new File(context.getCacheDir(), "heroart"), h.uuid);
+        NvApp app = new NvApp("Cyberpunk 2077", 42, false);
+        loader.load(h, app, source("/hero/first"), bmp -> { });
+        File first = dir.listFiles()[0];
+        loader.load(h, app, source("/hero/second"), bmp -> { });
+        assertEquals(2, dir.list().length);
+
+        long longAgo = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(61);
+        for (File file : dir.listFiles()) assertTrue(file.setLastModified(longAgo));
+        // The second one is shown again, from disk, and so counts as used.
+        HeroArtLoader.clearMemoryCache();
+        loader.load(h, app, source("/hero/second"), bmp -> { });
+        assertEquals("shown from disk", 2, fetches.get());
+
+        loader.load(h, app, source("/hero/third"), bmp -> { });
+        assertFalse("the version nobody saw is gone", first.exists());
+        assertEquals("the one in use and the new one stay", 2, dir.list().length);
+    }
+
+    @Test
+    public void removingAPcDeletesItsWideArtwork() {
+        HeroArtLoader loader = new HeroArtLoader(context, "test-uid");
+        byte[] png = pngBytes(64, 36);
+        loader.setTestHooks(Runnable::run, (h, a) -> png);
+        List<Bitmap> received = new ArrayList<>();
+        // Each new version of a game's artwork is a file of its own.
+        for (int version = 0; version < 3; version++) {
+            loader.load(host(), new NvApp("Cyberpunk 2077", 42, false),
+                    source("/api/native/v1/hero/removed-" + version), received::add);
+        }
+        assertEquals(3, received.size());
+        File dir = new File(new File(context.getCacheDir(), "heroart"), host().uuid);
+        assertTrue("one file for each version", dir.list().length >= 3);
+
+        new DiskAssetLoader(context).deleteAssetsForComputer(host().uuid);
+        assertFalse("nothing of a removed PC stays in the cache", dir.exists());
+    }
+
     @Test
     public void fileNotFoundMarksKeyDefinitivelyMissing() {
         HeroArtLoader loader = new HeroArtLoader(context, "test-uid");
@@ -158,6 +211,22 @@ public class HeroArtLoaderTest {
         loader.setTestHooks(queued::add, null);
         loader.load(h, app, src, bmp -> { });
         assertEquals("a host 404 must still allow a later SteamGridDB lookup", 1, queued.size());
+    }
+
+    /** The stage holds the cover back while wide art may come. For the PC's desktop none is ever looked up, so its tile shows at once. */
+    @Test
+    public void withASteamGridDbKeyOnlyGamesAreWaitedFor() {
+        GameInfo.keyPrefs(context).edit().putString(GameInfo.KEY_STEAMGRIDDB, "test").commit();
+        HeroArtLoader loader = new HeroArtLoader(context, "test-uid");
+        List<Runnable> queued = new ArrayList<>();
+        loader.setTestHooks(queued::add, null);
+        assertTrue(loader.mayHave(host(), new NvApp("Hades II", 77, false), null));
+        for (String entry : new String[] {"Desktop", "Steam Big Picture", "Virtual Display"}) {
+            NvApp app = new NvApp(entry, 1, false);
+            assertFalse(entry, loader.mayHave(host(), app, null));
+            loader.load(host(), app, null, bmp -> { });
+        }
+        assertTrue(queued.isEmpty());
     }
 
     @Test

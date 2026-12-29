@@ -11,14 +11,18 @@ import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioProfile;
 import android.media.AudioTrack;
 import android.media.audiofx.AudioEffect;
 import android.os.Build;
 
 import com.limelight.LimeLog;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -56,6 +60,18 @@ final class AudioOutputSupport {
     private AudioOutputSupport() {
     }
 
+    /** Has a playing track use {@code device}, or Android's own choice with null. */
+    static boolean moveTrack(AudioTrack track, AudioDeviceInfo device) {
+        if (track == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false;
+        try {
+            if (track.setPreferredDevice(device)) return true;
+            LimeLog.warning("Audio output: Android refused to move the track");
+        } catch (RuntimeException released) {
+            LimeLog.warning("Audio output: the track could not move");
+        }
+        return false;
+    }
+
     /** Normalizes a stored {@code audio_output_device} preference value to one of the supported modes. */
     static String normalizeOutputPreference(String value) {
         if (value == null) return OUTPUT_AUTO;
@@ -70,6 +86,34 @@ final class AudioOutputSupport {
         }
     }
 
+    private static OutputDevice[] describeOutputs(AudioDeviceInfo[] devices) {
+        OutputDevice[] snapshots = new OutputDevice[devices.length];
+        for (int i = 0; i < devices.length; i++) {
+            CharSequence product = devices[i].getProductName();
+            snapshots[i] = new OutputDevice(devices[i].getId(), devices[i].getType(),
+                    product != null ? product.toString() : null);
+        }
+        return snapshots;
+    }
+
+    /** Apply Automatic's controller exception to the device Android actually picked during HDMI re-lock. */
+    static boolean routedToController(Context context, AudioDeviceInfo routed) {
+        if (!isUsbOutputType(routed.getType()) || context == null) return false;
+        try {
+            AudioManager manager = context.getSystemService(AudioManager.class);
+            if (manager == null) return false;
+            OutputDevice[] outputs = describeOutputs(manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS));
+            SonyControllerUsbInfo usb = sonyControllerUsbInfo(context);
+            boolean generic = shouldUseGenericControllerHeuristic(outputs, usb.attached, usb.productNames);
+            for (OutputDevice output : outputs) {
+                if (output.id == routed.getId()) return isControllerUsbAudio(output, generic, usb.productNames);
+            }
+        } catch (RuntimeException unavailable) {
+            // An unrecognized USB device might be headphones. Leave it alone.
+        }
+        return false;
+    }
+
     /** Resolves the preferred Android {@link AudioDeviceInfo} for playback, or {@code null} for system default. */
     static AudioDeviceInfo findPreferredOutputDevice(Context context, String preference) {
         if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
@@ -80,12 +124,7 @@ final class AudioOutputSupport {
             if (manager == null) return null;
             AudioDeviceInfo[] devices = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
             if (devices == null || devices.length == 0) return null;
-            OutputDevice[] snapshots = new OutputDevice[devices.length];
-            for (int i = 0; i < devices.length; i++) {
-                CharSequence product = devices[i].getProductName();
-                snapshots[i] = new OutputDevice(devices[i].getId(), devices[i].getType(),
-                        product != null ? product.toString() : null);
-            }
+            OutputDevice[] snapshots = describeOutputs(devices);
             PackageManager pm = context.getPackageManager();
             boolean isTv = pm != null && (pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
                     || pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK));
@@ -357,7 +396,17 @@ final class AudioOutputSupport {
         }
     }
 
-    static AudioAttributes pcmAttributes(boolean passthroughPcm, boolean legacyLowLatency) {
+    /**
+     * What Android is told the stream's sound is. {@code asMedia}: for Bluetooth LE Audio earbuds ("Play sound as
+     * media", nightjar#441). Android may open their microphone channel for game sound, on some versions only once the
+     * app has recorded since the phone started, and lowers all sound to 32 kHz for it. The microphone permission plays no
+     * part. Media sound doesn't ask for that channel, but a recording from the earbuds does, and newer versions may still
+     * see a game in an app of that category in front.
+     *
+     * <p>The content type keeps Android from moving a media track with 100 ms or more of buffer to its power-saving
+     * output, which plays later ({@code AudioTrack.shouldEnablePowerSaving}). For media nothing else reads it.
+     */
+    static AudioAttributes pcmAttributes(boolean passthroughPcm, boolean legacyLowLatency, boolean asMedia) {
         if (passthroughPcm && !legacyLowLatency) {
             return AudioPassthrough.attributes();
         }
@@ -365,6 +414,9 @@ final class AudioOutputSupport {
         if (passthroughPcm) {
             builder.setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE);
+        } else if (asMedia) {
+            builder.setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION);
         } else {
             builder.setUsage(AudioAttributes.USAGE_GAME);
         }
@@ -375,11 +427,11 @@ final class AudioOutputSupport {
     }
 
     static AudioTrack createPcmTrack(int channelConfig, int sampleRate, int bufferSize, boolean lowLatency) {
-        return createPcmTrack(channelConfig, sampleRate, bufferSize, lowLatency, false);
+        return createPcmTrack(channelConfig, sampleRate, bufferSize, lowLatency, false, false, false);
     }
 
     static AudioTrack createPcmTrack(int channelConfig, int sampleRate, int bufferSize,
-                                     boolean lowLatency, boolean passthroughPcm) {
+                                     boolean lowLatency, boolean passthroughPcm, boolean placed, boolean asMedia) {
         // Android's fast mixer is stereo-only; never request low latency on multichannel tracks.
         boolean useLowLatency = lowLatency && channelConfig == AudioFormat.CHANNEL_OUT_STEREO;
         AudioFormat format = new AudioFormat.Builder()
@@ -389,12 +441,17 @@ final class AudioOutputSupport {
                 .build();
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            return new AudioTrack(pcmAttributes(passthroughPcm, useLowLatency), format, bufferSize,
+            return new AudioTrack(pcmAttributes(passthroughPcm, useLowLatency, asMedia), format, bufferSize,
                     AudioTrack.MODE_STREAM, AudioManager.AUDIO_SESSION_ID_GENERATE);
+        }
+        AudioAttributes attributes = pcmAttributes(passthroughPcm, false, asMedia);
+        if (placed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S_V2) {
+            attributes = new AudioAttributes.Builder(attributes).setIsContentSpatialized(true)
+                    .setSpatializationBehavior(AudioAttributes.SPATIALIZATION_BEHAVIOR_NEVER).build();
         }
         AudioTrack.Builder trackBuilder = new AudioTrack.Builder()
                 .setAudioFormat(format)
-                .setAudioAttributes(pcmAttributes(passthroughPcm, false))
+                .setAudioAttributes(attributes)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .setBufferSizeInBytes(bufferSize);
         if (useLowLatency) trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
@@ -424,6 +481,8 @@ final class AudioOutputSupport {
                     firstSurround = 2 + side;
                 } else {
                     if (channels >= 3) mix += 0.7071f * input[base + 2];
+                    // The subwoofer's channel, 9 dB down on each side.
+                    if (channels >= 6) mix += 0.3536f * input[base + 3];
                     firstSurround = 4 + side;
                 }
                 for (int c = firstSurround; c < channels; c += 2) mix += 0.7071f * input[base + c];
@@ -463,15 +522,8 @@ final class AudioOutputSupport {
         }
     }
 
-    /** Device type the AudioTrack is routed to, or -1 while it is not routed yet. */
-    static int routedTrackType(AudioTrack current) {
-        if (current == null) return -1;
-        try {
-            AudioDeviceInfo device = current.getRoutedDevice();
-            return device == null ? -1 : device.getType();
-        } catch (RuntimeException e) {
-            return -1;
-        }
+    static boolean isHdmi(int type) {
+        return type == AudioDeviceInfo.TYPE_HDMI || type == AudioDeviceInfo.TYPE_HDMI_ARC || type == TYPE_HDMI_EARC;
     }
 
     /** {id, type} of every attached output, the fallback when the routed device is unknown. */
@@ -486,6 +538,72 @@ final class AudioOutputSupport {
         } catch (RuntimeException e) {
             return new int[0][];
         }
+    }
+
+    /**
+     * Every output the stream's sound can go to has two channels at most, and Android places no surround there.
+     * directPcm: the route takes the stream's channels as PCM without Android's mixer.
+     */
+    static boolean playsStereoOnly(Context context, String preference, boolean asMedia, boolean directPcm) {
+        if (context == null) return false;
+        try {
+            AudioManager manager = (AudioManager)context.getSystemService(Context.AUDIO_SERVICE);
+            if (manager == null) return false;
+            AudioAttributes sound = pcmAttributes(false, false, asMedia);
+            AudioDeviceInfo chosen = findPreferredOutputDevice(context, preference);
+            boolean knowsRoute = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+            List<AudioDeviceInfo> route = knowsRoute ? manager.getAudioDevicesForAttributes(sound)
+                    : Arrays.asList(manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS));
+            // directPcm is about Android's own route, which a chosen output needn't be.
+            boolean direct = directPcm && (chosen == null
+                    || knowsRoute && route.stream().allMatch(output -> output.getId() == chosen.getId()));
+            List<AudioDeviceInfo> outputs = new ArrayList<>(chosen != null ? Collections.singletonList(chosen) : route);
+            outputs.removeIf(output -> isForCalls(output.getType()));
+            PackageManager pm = context.getPackageManager();
+            boolean tv = pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+                    || pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK);
+            if (direct && !outputs.stream().allMatch(output -> hasTwoSpeakers(output.getType(), tv))) return false;
+            return stereoOnly(outputs.stream().mapToInt(AudioOutputSupport::pcmChannels).toArray())
+                    && (SpatialSound.read(context, preference, sound) & SpatialSound.RENDERS) == 0;
+        } catch (RuntimeException e) {
+            LimeLog.warning("Could not read the audio output's channels: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** Before Android 13 a phone lists these among its outputs, though a stream never plays there. */
+    static boolean isForCalls(int type) {
+        return type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE || type == AudioDeviceInfo.TYPE_TELEPHONY;
+    }
+
+    /**
+     * An output that can't have more than two speakers. Phones take 5.1 PCM directly for these too (Qualcomm's
+     * direct_pcm) and mix it down in the sound chip; anywhere else a direct 5.1 path means surround.
+     */
+    static boolean hasTwoSpeakers(int type, boolean tv) {
+        return SpatialSound.kind(type) == SpatialSound.HEADPHONES
+                || !tv && (type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER || type == 24); // 24: the speaker at a safe volume
+    }
+
+    /** {@code most}: each output's channels, 0 where it doesn't say, which leaves the answer open. */
+    static boolean stereoOnly(int[] most) {
+        for (int channels : most) if (channels < 1 || channels > 2) return false;
+        return most.length > 0;
+    }
+
+    /** The most PCM channels an output lists, 0 when it lists none. Before Android 12 Dolby's count is among them. */
+    private static int pcmChannels(AudioDeviceInfo output) {
+        int most = 0;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            for (AudioProfile profile : output.getAudioProfiles()) {
+                if (profile.getFormat() != AudioFormat.ENCODING_PCM_16BIT) continue;
+                for (int mask : profile.getChannelMasks()) most = Math.max(most, Integer.bitCount(mask));
+                for (int mask : profile.getChannelIndexMasks()) most = Math.max(most, Integer.bitCount(mask));
+            }
+            return most;
+        }
+        for (int count : output.getChannelCounts()) most = Math.max(most, count);
+        return most;
     }
 
     static void sendAudioFxSession(Context context, AudioTrack track, boolean open) {

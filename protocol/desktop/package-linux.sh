@@ -15,6 +15,8 @@
 # package after a release version instead of the crate's (the release workflow passes the
 # app version); the archive is nightjar-desktop-<version>-linux-<arch>.tar.gz. The unpacked
 # archive is checked: every FFmpeg library nightjar loads must come from the archive.
+# Release jobs set RUBYLIGHT_NETWORK_SDKS=1 before Cargo builds the client. This
+# also builds tsnet and libzt and stages their notices beside the executable.
 #
 # With -s the package carries libpyrowave-shared.so next to the executable (nothing links it, the
 # client loads it by path at run time), its build-info.txt as pyrowave-sdk-build-info.txt and
@@ -87,6 +89,11 @@ rm -rf "$stage"
 mkdir -p "$stage"
 cp "$exe" "$stage/nightjar"
 strip "$stage/nightjar"
+runtime=("$stage/nightjar")
+if [[ ${RUBYLIGHT_NETWORK_SDKS:-} == 1 ]]; then
+	python3 "$workspace/traverse/build_networks.py" "$stage"
+	runtime+=("$stage/librltsnet.so" "$stage/libzt.so")
+fi
 if [[ -n $sdk ]]; then
 	cp "$sdk/libpyrowave-shared.so" "$stage/"
 	cp "$sdk/build-info.txt" "$stage/pyrowave-sdk-build-info.txt"
@@ -120,6 +127,8 @@ for file in nightjar-usb-helper $app_id.usb.policy 90-nightjar-usb.rules; do
 	install -Dm644 "$here/packaging/linux/usb/$file" "$stage/usb/$file"
 done
 chmod 755 "$stage/usb/nightjar-usb-helper"
+# Steam Controller (2026) hidraw access rule; installed by .deb/.rpm/AUR and shipped in tarballs.
+install -Dm644 "$here/packaging/linux/udev/70-nightjar-steam-controller.rules" "$stage/udev/70-nightjar-steam-controller.rules"
 # Flatpak Gamescope WSI launcher and load probe, consumed by the standalone Flatpak recipe
 # (`io.github.ramazankara.nightjar.yml.in`) and stripped from .deb/.rpm/AppImage by build-packages.sh.
 for file in VkLayer_FROG_gamescope_wsi.x86_64.json probe-gamescope-wsi.c nightjar-gamescope-launcher.sh; do
@@ -144,7 +153,8 @@ for licence in licenses-ffmpeg/COPYING.LGPLv2.1 licenses-ffmpeg/LICENSE.md licen
 done
 cp -r "$ffmpeg/licenses-ffmpeg" "$ffmpeg/licenses-dav1d" "$ffmpeg/licenses-libde265" "$stage/"
 # What the machine running it needs besides the C library and what the archive carries.
-ldd "$stage/nightjar" | grep -v " => $stage/" | sed -n 's/^[[:space:]]*\(lib[^ ]*\) => .*/\1/p' | sort >"$stage/system-libraries.txt"
+dependencies=$(ldd "${runtime[@]}")
+grep -v " => $stage/" <<<"$dependencies" | sed -n 's/^[[:space:]]*\(lib[^ ]*\) => .*/\1/p' | sort -u >"$stage/system-libraries.txt"
 {
 	echo "Nightjar for Linux links these shared libraries directly (SDL3 is built in); the"
 	echo "packages that provide them bring the rest. system-libraries.txt has the full ldd list."
@@ -153,17 +163,17 @@ ldd "$stage/nightjar" | grep -v " => $stage/" | sed -n 's/^[[:space:]]*\(lib[^ ]
 	echo "The libraries in lib/ need some more of the system's (libva and what it needs); they are listed too."
 	echo
 	# The executable's direct libraries and those of the shipped ones, minus what lib/ has.
-	needed=$({ readelf -d "$stage/nightjar"; for lib in "$stage"/lib/lib*.so.*; do [[ -L $lib ]] || readelf -d "$lib"; done; } |
+	needed=$({ readelf -d "${runtime[@]}"; for lib in "$stage"/lib/lib*.so.*; do [[ -L $lib ]] || readelf -d "$lib"; done; } |
 		sed -n 's/.*(NEEDED).*Shared library: \[\(lib[^]]*\)\].*/\1/p' | sort -u)
 	while read -r lib; do
 		[[ ! -e $stage/lib/$lib ]] || continue
 		owner=
 		if command -v dpkg >/dev/null; then
-			path=$(ldd "$stage/nightjar" | sed -n "s/^[[:space:]]*$lib => \([^ ]*\) .*/\1/p")
+			path=$(awk -v lib="$lib" '$1 == lib && $2 == "=>" { print $3; exit }' <<<"$dependencies")
 			owner=$(dpkg -S "$(readlink -f "$path")" 2>/dev/null | head -n1 | cut -d: -f1) || true
 		fi
 		echo "  $lib${owner:+  (Debian/Ubuntu package $owner)}"
-	done < <(grep -vE '^lib(c|m|dl|pthread|rt|gcc_s|stdc\+\+)\.so' <<<"$needed")
+	done < <(grep -vE '^lib(c|m|dl|pthread|rt|resolv|gcc_s|stdc\+\+)\.so' <<<"$needed")
 	echo
 	echo "SDL3 loads the X11 or Wayland, PulseAudio/PipeWire/ALSA and udev libraries of the desktop"
 	echo "at run time; a desktop installation has them."
@@ -184,6 +194,10 @@ tar -C "$out" -czf "$out/$name.tar.gz" "$name"
 unpacked=$(mktemp -d)
 tar -C "$unpacked" -xzf "$out/$name.tar.gz"
 cmp "$here/assets/NOTICE-DECODERS.txt" "$unpacked/$name/licenses-nightjar/NOTICE-DECODERS.txt"
+if [[ ${RUBYLIGHT_NETWORK_SDKS:-} == 1 ]]; then
+	(cd "$stage" && sha256sum lib{rltsnet,zt}.so{,.notices.txt}) |
+		bash "$here/packaging/linux/check-networks.sh" "$unpacked/$name"
+fi
 resolved=$(ldd "$unpacked/$name/nightjar")
 if grep -q 'not found' <<<"$resolved"; then
 	echo "error: nightjar from the archive has libraries that are not found:" >&2

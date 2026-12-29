@@ -6,38 +6,71 @@ use std::time::{Duration, Instant};
 
 use nightjar_core::control::ClientMessage;
 use nightjar_core::http::NativeLibrary;
+use nightjar_core::http::bitrate_trial::TrialError;
 use nightjar_desktop_config::config::ClassicApps;
+use nightjar_desktop_config::strings::{notice_shown, tr, trf};
+use nightjar_desktop_ui::console::{Source, opens_on_home};
 use nightjar_desktop_ui::hosts_model::{Apps, Art, merge_native};
-use nightjar_desktop_ui::ui::Dialog;
+use nightjar_desktop_ui::ui::doctor_card::copy;
+use nightjar_desktop_ui::ui::{Command, Dialog, Failure, Screen};
+use nightjar_policy::health::TrialRefused;
+use nightjar_policy::http::AppRole;
 
+use crate::decoder_limit::{LARGE_PICTURE_KBPS, Mode, Refused, beyond_documented, refuse};
 use crate::logf;
 use crate::stream;
+use crate::text_follow;
 
 use super::overlay::{MenuPage, Overlay};
 use super::session::stream_controls_hint;
-use super::{ART_RETRY_INTERVAL, App, Event, LAUNCHER_AWAKE};
+use super::{
+    ART_RETRY_INTERVAL, AddedPc, App, Event, LAUNCHER_AWAKE, LaunchSpec, Launcher, UiHosts,
+};
 
 impl<'a> App<'a> {
     pub fn pump(&mut self) {
         while let Ok(event) = self.rx.try_recv() {
             self.on_event(event);
         }
+        self.finish_media_failure();
         if self
             .overlay
             .toast
             .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(4))
+            .is_some_and(|(text, at)| at.elapsed() > notice_shown(text))
         {
             self.overlay.toast = None;
             self.dirty = true;
         }
-        if self.guide_check_until.is_some_and(|until| Instant::now() >= until) {
+        if self
+            .guide_check_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
             self.guide_check_until = None;
         }
-        if self.running.is_some() {
-            self.update_stats();
+        if let Some(running) = &self.running
+            && running.media.stalled() != self.overlay.stalled
+        {
+            self.overlay.stalled = !self.overlay.stalled;
+            self.dirty = true;
         }
+        self.repeat_navigation();
+        if self.running.is_some() {
+            self.pads.keep_rumbling(self.sdl, Instant::now());
+            let previous = self.overlay.sample;
+            self.update_stats();
+            if previous != self.overlay.sample {
+                self.smooth_network_loss();
+            }
+        }
+        if self.overlay.rates.unanswered(Instant::now()) {
+            self.overlay.bitrate_busy = false;
+            self.bitrate_answered(Err(tr("the PC did not answer").to_owned()), false);
+        }
+        self.tip_step();
         self.follow_curtain();
+        self.hold_ok_tick(Instant::now());
+        self.wake_step(Instant::now());
         // A held Guide opens the Control Center once held long enough; a short press goes to the PC.
         if self.streaming_input()
             && let Some(running) = &self.running
@@ -52,6 +85,8 @@ impl<'a> App<'a> {
         }
         if self.running.is_some() && self.overlay.curtain.is_none() {
             self.poll_guests();
+            self.poll_doctor();
+            self.poll_frame_generation();
         }
         if self.streaming_input()
             && self.pads.mouse_active()
@@ -71,6 +106,28 @@ impl<'a> App<'a> {
         }
         self.sync_stream_input_mode();
         self.sync_screensaver();
+        self.sync_host_polling();
+        self.sync_search(Instant::now());
+    }
+
+    /// Keeps looking for a first PC, and tells the pages whether a search runs.
+    fn sync_search(&mut self, now: Instant) {
+        self.hosts.keep_searching(self.model.list.is_empty(), now);
+        let searching = self.hosts.searching();
+        if self.model.discovering != searching {
+            self.model.discovering = searching;
+            self.dirty = true;
+        }
+    }
+
+    /// Reconcile here so disconnect, a failed connection and reconnect all
+    /// restore polling without separate bookkeeping at every exit.
+    fn sync_host_polling(&mut self) {
+        let paused = self.connecting.is_some() || self.running.is_some();
+        if paused != self.polling_paused {
+            self.polling_paused = paused;
+            self.hosts.set_polling_paused(paused);
+        }
     }
 
     fn sync_screensaver(&mut self) {
@@ -90,6 +147,20 @@ impl<'a> App<'a> {
         }
     }
 
+    /// A PC added by hand is there to be paired: start that at once, unless the player has moved on.
+    fn added(&mut self, pc: &AddedPc) {
+        let unpaired = self
+            .id_of(&pc.uuid)
+            .filter(|id| self.model.get(*id).is_some_and(|host| !host.paired()));
+        let idle = matches!(self.launcher.dialog, Dialog::None)
+            && self.connecting.is_none()
+            && self.running.is_none();
+        match unpaired {
+            Some(host) if idle => self.command(Command::Pair(host)),
+            _ => self.launcher.toast(trf("{} was added.", &[&pc.name])),
+        }
+    }
+
     fn on_event(&mut self, event: Event) {
         if let Some(session_id) = event.stream_session_id()
             && self.is_connecting_session(session_id)
@@ -103,20 +174,36 @@ impl<'a> App<'a> {
         match event {
             Event::HostsChanged => self.sync_model(),
             Event::Panel(display) => self.launcher.display = display,
-            Event::Added { result } => {
+            Event::SystemLanguage(language) => {
+                self.launcher.system_languages = vec![language];
+                self.dirty = true;
+            }
+            Event::Added { address, result } => {
                 self.sync_model();
                 match result {
-                    Ok(name) => self.launcher.toast(format!("Added {name}.")),
-                    Err(e) => self.launcher.message("PC not found", e),
+                    Ok(pc) => self.added(&pc),
+                    // Never behind a stream, where the form would wait unseen.
+                    Err(e) if self.connecting.is_some() || self.running.is_some() => {
+                        logf!("the PC at {address} was not added: {e}");
+                    }
+                    // The typed address stays: one wrong digit is not the whole address again.
+                    Err(e) => self.launcher.ask_after(Dialog::AddHost {
+                        text: address,
+                        error: Some(e),
+                    }),
                 }
                 self.dirty = true;
             }
-            Event::Paired { uuid, result } => {
+            Event::Paired {
+                uuid,
+                attempt,
+                result,
+            } => {
                 self.sync_model();
                 if let Some(id) = self.id_of(&uuid)
-                    && self.launcher.pairing_finished(id, result)
+                    && pairing_ended(&mut self.launcher, &self.hosts.pairing, id, attempt, result)
                 {
-                    self.load_apps(id);
+                    self.ensure_apps(id, true);
                 }
                 self.dirty = true;
             }
@@ -143,6 +230,16 @@ impl<'a> App<'a> {
                             }
                             host.apps = Apps::Loaded(Arc::new(apps));
                         }
+                        // A loaded list stays: the PC may be away only for a moment, and Reconnect
+                        // finds its game there.
+                        Err(e) if matches!(host.apps, Apps::Loaded(_)) => {
+                            logf!("reading the games of {uuid} again failed: {e}");
+                            if matches!(self.launcher.dialog, Dialog::None)
+                                && self.connecting.is_none()
+                            {
+                                self.launcher.toast(e);
+                            }
+                        }
                         Err(e) => host.apps = Apps::Failed(e),
                     }
                     self.dirty = true;
@@ -153,7 +250,6 @@ impl<'a> App<'a> {
                 app_id,
                 version,
                 image,
-                ambient,
                 prepared,
             } => {
                 let Some(id) = self.id_of(&uuid) else {
@@ -163,26 +259,12 @@ impl<'a> App<'a> {
                 if let Some(host) = self.model.get_mut(id)
                     && host.art_versions.get(&app_id) == Some(&version)
                 {
-                    let glow = nightjar_desktop_ui::ambient::glow_of(&ambient);
-                    Arc::make_mut(&mut host.ambient_glow).insert(app_id, glow);
-                    let ambient = egui.load_texture(
-                        format!("ambient-{id}-{app_id}"),
-                        ambient,
-                        egui::TextureOptions::LINEAR,
-                    );
-                    let ambient_id = ambient.id();
-                    Arc::make_mut(&mut host.ambient).insert(app_id, ambient);
                     let art = egui.load_texture(
                         format!("art-{id}-{app_id}"),
                         image,
                         egui::TextureOptions::LINEAR,
                     );
-                    nightjar_desktop_ui::ambient::register_prepared(
-                        &egui,
-                        Some(art.id()),
-                        Some(ambient_id),
-                        prepared,
-                    );
+                    nightjar_desktop_ui::ambient::register_prepared(&egui, art.id(), prepared);
                     Arc::make_mut(&mut host.art).insert(app_id, Art::Ready(art));
                     self.art_landed = true;
                     self.dirty = true;
@@ -194,6 +276,7 @@ impl<'a> App<'a> {
                 };
                 if let Some(host) = self.model.get_mut(id) {
                     host.native.loading = false;
+                    let mut library_read = false;
                     match result {
                         Ok(read) => {
                             let read = *read;
@@ -218,6 +301,7 @@ impl<'a> App<'a> {
                                 host.native.collections = Arc::new(collections);
                                 host.native.library_live = true;
                                 host.set_classic_apps(None);
+                                library_read = true;
                             }
                             match read.session {
                                 Ok(session) => host.native.session = Some(session),
@@ -229,10 +313,22 @@ impl<'a> App<'a> {
                             host.native.error = Some(e);
                         }
                     }
+                    if library_read
+                        && self.connecting.is_none()
+                        && self.running.is_none()
+                        && opens_home(self.just_started, &self.launcher, &self.model)
+                    {
+                        self.just_started = false;
+                        self.launcher.go(Screen::Home);
+                    }
                     self.dirty = true;
                 }
             }
-            Event::CoverMissing { uuid, app_id, version } => {
+            Event::CoverMissing {
+                uuid,
+                app_id,
+                version,
+            } => {
                 if let Some(id) = self.id_of(&uuid)
                     && let Some(host) = self.model.get_mut(id)
                     && host.art_versions.get(&app_id) == Some(&version)
@@ -242,7 +338,11 @@ impl<'a> App<'a> {
                     self.dirty = true;
                 }
             }
-            Event::CoverFailed { uuid, app_id, version } => {
+            Event::CoverFailed {
+                uuid,
+                app_id,
+                version,
+            } => {
                 if let Some(id) = self.id_of(&uuid)
                     && let Some(host) = self.model.get_mut(id)
                     && host.art_versions.get(&app_id) == Some(&version)
@@ -254,13 +354,92 @@ impl<'a> App<'a> {
                     self.dirty = true;
                 }
             }
+            Event::WideArt {
+                uuid,
+                app_id,
+                version,
+                art,
+            } => {
+                let egui = self.egui.clone();
+                if let Some(id) = self.id_of(&uuid)
+                    && let Some(host) = self.model.get_mut(id)
+                    && host.hero_art_versions.get(&app_id) == Some(&version)
+                {
+                    let art = match art {
+                        Some((image, prepared)) => {
+                            let texture = egui.load_texture(
+                                format!("wide-{id}-{app_id}"),
+                                image,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            nightjar_desktop_ui::ambient::register_prepared(
+                                &egui,
+                                texture.id(),
+                                prepared,
+                            );
+                            self.art_landed = true;
+                            Art::Ready(texture)
+                        }
+                        None => Art::Missing,
+                    };
+                    Arc::make_mut(&mut host.hero_art).insert(app_id, art);
+                    Arc::make_mut(&mut host.hero_art_retry).remove(&app_id);
+                    self.dirty = true;
+                }
+            }
+            Event::WideArtFailed {
+                uuid,
+                app_id,
+                version,
+            } => {
+                if let Some(id) = self.id_of(&uuid)
+                    && let Some(host) = self.model.get_mut(id)
+                    && host.hero_art_versions.get(&app_id) == Some(&version)
+                    && matches!(host.hero_art.get(&app_id), Some(Art::Loading))
+                {
+                    Arc::make_mut(&mut host.hero_art).insert(app_id, Art::Missing);
+                    Arc::make_mut(&mut host.hero_art_retry)
+                        .insert(app_id, Instant::now() + ART_RETRY_INTERVAL);
+                    self.dirty = true;
+                }
+            }
             Event::Quit { uuid, result } => {
                 if let Err(e) = result {
-                    self.launcher.message("The game was not closed", e);
+                    self.launcher.notify(tr("Could not quit the game"), e);
                 }
                 if let Some(id) = self.id_of(&uuid) {
                     self.hosts.refresh(&uuid);
                     self.load_apps(id);
+                }
+                self.dirty = true;
+            }
+            Event::ControlAction { uuid, result } => {
+                if let Err(e) = result {
+                    self.launcher.notify(tr("The PC action failed"), e);
+                }
+                if let Some(id) = self.id_of(&uuid) {
+                    self.hosts.refresh(&uuid);
+                    self.load_apps(id);
+                }
+                self.dirty = true;
+            }
+            Event::GameUpdate {
+                uuid,
+                store,
+                title,
+                result,
+            } => {
+                match result {
+                    Ok(true) => {
+                        self.toast(nightjar_desktop_ui::console::update_asked(&store, &title));
+                    }
+                    // Up to date or updating by now: the line on the page says so.
+                    Ok(false) => {}
+                    Err(e) => self.launcher.notify(tr("Could not update the game"), e),
+                }
+                // The library says what the store does: read it at the next turn.
+                if let Some(host) = self.id_of(&uuid).and_then(|id| self.model.get_mut(id)) {
+                    host.native.full_at = None;
                 }
                 self.dirty = true;
             }
@@ -270,10 +449,9 @@ impl<'a> App<'a> {
                     self.load_apps(id);
                 }
             }
-            Event::Woke { result } => {
+            Event::Woke { host, run, result } => {
                 if let Err(e) = result {
-                    self.launcher.message("Wake-on-LAN failed", e);
-                    self.dirty = true;
+                    self.wake_not_sent(host, run, e);
                 }
             }
             Event::Stage { session_id, stage } => {
@@ -284,7 +462,10 @@ impl<'a> App<'a> {
                     self.dirty = true;
                 }
             }
-            Event::StreamStarted { session_id, running } => {
+            Event::StreamStarted {
+                session_id,
+                running,
+            } => {
                 if !self.is_connecting_session(session_id) {
                     // Cancelled or superseded while it started.
                     stream::stop(*running, None);
@@ -298,24 +479,31 @@ impl<'a> App<'a> {
                 let curtain_offered = running
                     .media
                     .offers(rubylight_protocol::launch_curtain::LAUNCH_CURTAIN_STATE_MESSAGE_TYPE);
-                let curtain_native = self
+                let curtain_native =
+                    self.model
+                        .get(connecting.launch.host)
+                        .and_then(|h| h.native.capabilities.as_ref())
+                        .is_some_and(|c| {
+                            c.capabilities.features.iter().any(|f| {
+                                f == nightjar_core::http::native_api::feature::LAUNCH_CURTAIN
+                            })
+                        });
+                // The PC may have changed games since the launcher last read its app list.
+                let (id, uuid) = &running.controller_game;
+                let layers = self
                     .model
                     .get(connecting.launch.host)
-                    .and_then(|h| h.native.capabilities.as_ref())
-                    .is_some_and(|c| {
-                        c.capabilities
-                            .features
-                            .iter()
-                            .any(|f| f == nightjar_core::http::native_api::feature::LAUNCH_CURTAIN)
-                    });
+                    .map(|host| host.record.mapping_layers(uuid, *id))
+                    .unwrap_or_default();
                 let pads = &mut self.pads;
+                pads.set_layers(layers);
                 running.session.input(|q| {
                     // Every stream starts with the controllers playing, not as a mouse.
                     pads.mouse_off(q);
                     pads.announce_all(q);
                 });
                 self.held_keys.clear();
-                self.held_mouse_buttons.clear();
+                self.pads.held_mouse_buttons.clear();
                 self.running_launch = Some(connecting.launch);
                 self.overlay = Overlay {
                     bitrate_kbps: running.bitrate_kbps,
@@ -329,62 +517,191 @@ impl<'a> App<'a> {
                     .media
                     .offers(rubylight_protocol::stream_dvr::DVR_STATE_MESSAGE_TYPE);
                 if self.overlay.suspend.offered {
-                    let request = self.overlay.suspend.request(rubylight_protocol::quick_suspend::Op::QueryState);
+                    let request = self
+                        .overlay
+                        .suspend
+                        .request(rubylight_protocol::quick_suspend::Op::QueryState);
                     let _ = running.session.send(ClientMessage::QuickSuspend(request));
                 }
                 if self.overlay.replay.offered {
-                    let request = self.overlay.replay.request(rubylight_protocol::stream_dvr::Op::QueryState);
+                    let request = self
+                        .overlay
+                        .replay
+                        .request(rubylight_protocol::stream_dvr::Op::QueryState);
                     let _ = running.session.send(ClientMessage::StreamDvr(request));
                 }
+                self.overlay.rates.offered = running
+                    .media
+                    .offers(rubylight_protocol::rate_change::RATE_CHANGE_MESSAGE_TYPE);
+                if running.auto_rate
+                    && running
+                        .media
+                        .offers(rubylight_protocol::control::LINK_NOTICE_MESSAGE_TYPE)
+                {
+                    let _ = running.session.send(ClientMessage::LinkNoticeRequest(
+                        rubylight_protocol::control::LinkNoticeRequest { enabled: true },
+                    ));
+                }
+                if self.overlay.rates.offered {
+                    let query = self.overlay.rates.query();
+                    let _ = running.session.send(ClientMessage::RateChange(query));
+                }
+                self.text_follow = Default::default();
+                self.keyboard_explained = false;
+                let reported = running
+                    .media
+                    .offers(rubylight_protocol::text_input::TEXT_INPUT_MESSAGE_TYPE)
+                    && running.role != AppRole::RemoteMonitor;
+                match text_follow::refusal(
+                    self.stream_follows_text,
+                    reported,
+                    self.sdl.has_screen_keyboard(),
+                ) {
+                    None => {
+                        let request = ClientMessage::TextInputRequest(text_follow::REQUEST);
+                        match running.session.send(request) {
+                            Ok(()) => logf!("text fields: the TV's keyboard follows the PC's"),
+                            Err(error) => logf!("text fields: could not ask the PC: {error}"),
+                        }
+                    }
+                    Some(why) => logf!("text fields: not followed: {why}"),
+                }
                 let mut curtain = nightjar_policy::launch_curtain::Curtain::new(Instant::now());
-                if curtain.offered(curtain_offered).is_none() {
+                if running.role == AppRole::Stream && curtain.offered(curtain_offered).is_none() {
                     self.overlay.curtain = Some(curtain);
                 }
-                self.running = Some(*running);
+                let mut running = *running;
+                let recovered = running.recovery.as_mut().and_then(|b| b.take_video_restored())
+                    .map(|restored| if restored {
+                        tr("Nightjar undid the last automatic change after video stopped.").to_owned()
+                    } else {
+                        tr("Video stopped, so Nightjar reconnected with simpler picture settings.").to_owned()
+                    });
+                let notice = running.notice.clone();
+                let steam_account_kept = running.steam_account_kept.take();
+                self.running = Some(running);
                 self.sync_stream_input_mode();
                 nightjar_desktop_ui::theme::set_over_video(&self.egui, true);
-                let hint = stream_controls_hint(self.pads.count(), self.stream_capture_system_keys);
-                self.overlay.toast = Some((hint.to_owned(), Instant::now()));
+                if let Some(hint) = stream_start_controls_toast(
+                    self.stream_shows.hide_warnings,
+                    self.pads.start_back_count(),
+                    self.stream_capture_system_keys,
+                ) {
+                    self.overlay.toast = Some((hint, Instant::now()));
+                }
+                // Whose saves the game opens comes before everything else.
+                if let Some(text) = steam_account_kept.or(recovered).or(notice) {
+                    self.overlay.toast = Some((text, Instant::now()));
+                }
                 self.dirty = true;
                 // Replay any control events that arrived before `StreamStarted` landed on the UI thread.
                 for pending in connecting.pending_events {
                     self.on_event(pending);
                 }
             }
-            Event::ConfirmReplace { session_id } => {
+            Event::ConfirmReplace {
+                session_id,
+                played,
+                pause,
+            } => {
                 if self.is_connecting_session(session_id)
                     && let Some(connecting) = self.connecting.take()
                 {
                     self.restore_pads();
-                    let running = self
-                        .model
-                        .get(connecting.launch.host)
-                        .map_or_else(
-                            || "the running app".to_owned(),
-                            nightjar_desktop_ui::ui::running_name,
-                        );
-                    self.pending_replace = Some(connecting.launch);
+                    let (running, played_on) = match played {
+                        Some(played) => (played.app.title, Some(played.device)),
+                        None => (
+                            self.model.get(connecting.launch.host).map_or_else(
+                                || tr("the running app").to_owned(),
+                                nightjar_desktop_ui::ui::running_name,
+                            ),
+                            None,
+                        ),
+                    };
+                    let can_pause = pause.is_some();
+                    let running = pause.as_ref().map_or(running, |p| p.title().to_owned());
+                    self.pending_replace = Some((connecting.launch, pause));
                     self.launcher.ask(Dialog::ConfirmReplace {
                         app: connecting.view.app,
                         running,
+                        played_on,
+                        can_pause,
                     });
                     self.dirty = true;
                 }
             }
-            Event::StreamFailed { session_id, message } => {
+            Event::StreamFailed {
+                session_id,
+                message,
+                failure,
+            } => {
                 if self.is_connecting_session(session_id)
                     && let Some(connecting) = self.connecting.take()
                 {
                     self.restore_pads();
-                    self.failed = Some(connecting.launch);
-                    self.launcher.start_failed(connecting.view, message, None);
+                    let missing = matches!(failure, stream::StartFailure::AppMissing);
+                    if connecting.guarded && !missing {
+                        self.failed = None;
+                        self.launcher
+                            .message(tr("The stream could not start"), message);
+                        self.dirty = true;
+                        return;
+                    }
+                    self.failed = match failure {
+                        stream::StartFailure::AppMissing => None,
+                        stream::StartFailure::Video(picture) => {
+                            if self.retry_local_video(connecting.launch, picture) {
+                                return;
+                            }
+                            Some(connecting.launch.again())
+                        }
+                        stream::StartFailure::Other => Some(connecting.launch),
+                    };
+                    self.launcher.connection_failed(
+                        connecting.view,
+                        message,
+                        Some(connecting.mode),
+                        if missing {
+                            Failure::AppMissing
+                        } else if connecting.recovering {
+                            Failure::Reconnect
+                        } else {
+                            Failure::Start
+                        },
+                    );
                     self.dirty = true;
                 }
             }
-            Event::StreamEnded { session_id, message } => {
-                if self.is_running_session(session_id) {
-                    let graceful = message == stream::termination_text(0);
-                    self.end_stream(false, (!graceful).then_some(message));
+            Event::StreamMoved { session_id, device } => {
+                if self.is_connecting_session(session_id)
+                    && let Some(connecting) = self.connecting.take()
+                {
+                    logf!("the game to resume plays on another device");
+                    self.restore_pads();
+                    let LaunchSpec { host, app, .. } = connecting.launch;
+                    self.launcher
+                        .ask_after(Dialog::NowPlaying { host, app, device });
+                    self.dirty = true;
+                }
+            }
+            Event::PlayedElsewhere { session_id, read } => {
+                if self.is_connecting_session(session_id)
+                    && let Some(connecting) = self.connecting.take()
+                {
+                    self.restore_pads();
+                    self.played_elsewhere(connecting.launch, &read);
+                    self.dirty = true;
+                }
+            }
+            Event::StreamEnded {
+                session_id,
+                code,
+                reason,
+            } => {
+                if self.is_running_session(session_id)
+                    && (code == 0 || !self.finish_media_failure())
+                {
+                    self.stream_dropped(code, reason);
                 }
             }
             Event::Rumble {
@@ -395,6 +712,25 @@ impl<'a> App<'a> {
             } => {
                 if self.is_running_session(session_id) {
                     self.pads.rumble(self.sdl, controller, low, high);
+                }
+            }
+            Event::TriggerRumble {
+                session_id,
+                controller,
+                left,
+                right,
+            } => {
+                if self.is_running_session(session_id) {
+                    self.pads.rumble_triggers(self.sdl, controller, left, right);
+                }
+            }
+            Event::Led {
+                session_id,
+                controller,
+                rgb,
+            } => {
+                if self.is_running_session(session_id) {
+                    self.pads.set_led(self.sdl, controller, rgb);
                 }
             }
             Event::Motion {
@@ -413,7 +749,9 @@ impl<'a> App<'a> {
                     self.dirty = true;
                 }
             }
+            Event::PageAnswered => self.dirty = true,
             Event::Toast(text) => self.toast(text),
+            Event::SaveFailed { what, error } => self.save_failed(what, &error),
             Event::Guests { session_id, answer } => {
                 if !self.is_running_session(session_id) {
                     return;
@@ -431,7 +769,7 @@ impl<'a> App<'a> {
                     if self.overlay.page == MenuPage::Grid {
                         self.overlay.select_guests = true;
                     } else {
-                        self.toast(format!("{name} wants to join your game"));
+                        self.toast(trf("{} wants to join your game", &[&name]));
                     }
                 }
                 if self.overlay.open {
@@ -449,7 +787,14 @@ impl<'a> App<'a> {
                     self.dirty = true;
                 }
             }
-            Event::Power(crate::power::Answer::Power { uuid, ask, name, action, confirmed, result }) => {
+            Event::Power(crate::power::Answer::Power {
+                uuid,
+                ask,
+                name,
+                action,
+                confirmed,
+                result,
+            }) => {
                 let Some(id) = self.id_of(&uuid) else {
                     return;
                 };
@@ -457,7 +802,13 @@ impl<'a> App<'a> {
                     self.handed.insert(ask, at);
                 }
                 match action {
-                    None => self.launcher.sleep_answered(id, ask, &name, confirmed, result.map(|s| s.sleep())),
+                    None => self.launcher.sleep_answered(
+                        id,
+                        ask,
+                        &name,
+                        confirmed,
+                        result.map(|s| s.sleep()),
+                    ),
                     Some(action) => self.launcher.pc_power_answered(
                         id,
                         ask,
@@ -491,9 +842,16 @@ impl<'a> App<'a> {
                     self.dirty = true;
                 }
             }
-            Event::PairingAnswer { uuid, request, name, denied, result } => {
+            Event::PairingAnswer {
+                uuid,
+                request,
+                name,
+                denied,
+                result,
+            } => {
                 if let Some(id) = self.id_of(&uuid) {
-                    self.launcher.pairing_answered(id, &request, &name, denied, result);
+                    self.launcher
+                        .pairing_answered(id, &request, &name, denied, result);
                     // The list of devices waiting is read again with the host's other news.
                     if let Some(host) = self.model.get_mut(id) {
                         host.native.full_at = None;
@@ -502,12 +860,17 @@ impl<'a> App<'a> {
                     self.dirty = true;
                 }
             }
+            Event::TextField { session_id, kind } => {
+                if self.is_running_session(session_id) {
+                    self.follow_text_field(kind);
+                }
+            }
             Event::Suspend { session_id, report } => {
                 if !self.is_running_session(session_id) {
                     return;
                 }
                 if let Some(line) = self.overlay.suspend.answered(report) {
-                    self.toast(line.to_owned());
+                    self.toast(line);
                 } else if self.overlay.open {
                     self.dirty = true;
                 }
@@ -539,19 +902,139 @@ impl<'a> App<'a> {
                     return;
                 }
                 self.overlay.bitrate_busy = false;
-                match result {
-                    Ok(kbps) => {
-                        self.overlay.bitrate_kbps = kbps;
-                        if let Some(running) = self.running.as_mut() {
-                            running.bitrate_kbps = kbps;
-                        }
-                        self.toast(format!(
-                            "Bitrate {}",
-                            nightjar_desktop_ui::stream_overlay_widgets::bitrate_label(kbps)
-                        ));
-                    }
-                    Err(e) => self.toast(format!("The PC kept its bitrate: {e}")),
+                self.bitrate_answered(result, false);
+            }
+            Event::LinkNotice { session_id, notice } => {
+                if self.is_running_session(session_id)
+                    && notice.limited()
+                    && self.running.as_ref().is_some_and(|stream| stream.auto_rate)
+                {
+                    self.note_reduction(notice.ceiling_kbps, notice.current_kbps);
                 }
+            }
+            Event::HealthTrial {
+                session_id,
+                outcome,
+            } => {
+                if !self.is_running_session(session_id) {
+                    return;
+                }
+                self.overlay.bitrate_busy = false;
+                match outcome.result {
+                    Ok(applied) => {
+                        self.overlay
+                            .auto_trial
+                            .applied(outcome.undo, outcome.live_kbps, applied);
+                        self.overlay.bitrate_kbps = applied;
+                        if outcome.undo {
+                            self.toast(trf("PC applied {} Mbps", &[&copy::mbps(applied)]));
+                        } else {
+                            self.note_reduction(outcome.live_kbps, applied);
+                        }
+                    }
+                    Err(TrialError::Refused(TrialRefused::Replaced)) if outcome.undo => {
+                        self.overlay.auto_trial.clear();
+                        self.toast(tr("The PC’s bitrate has changed since the trial. Undo was cancelled to preserve that change.").to_owned());
+                    }
+                    Err(error) => {
+                        logf!("automatic bitrate trial: {error:?}");
+                        if outcome.undo {
+                            // The PC may answer next time. Keep the trial for another attempt.
+                            self.bitrate_answered(
+                                Err(tr("the PC did not answer").to_owned()),
+                                true,
+                            );
+                        }
+                    }
+                }
+            }
+            Event::RateChange { session_id, result } => {
+                if !self.is_running_session(session_id) {
+                    return;
+                }
+                let started = self.running.as_ref().map_or(0, |r| r.bitrate_kbps);
+                if let Some(result) = self.overlay.rates.answered(&result, started) {
+                    self.overlay.bitrate_busy = false;
+                    self.bitrate_answered(result, false);
+                }
+            }
+            Event::Doctor { session_id, answer } => {
+                if !self.is_running_session(session_id) {
+                    return;
+                }
+                if let Some(result) = self.overlay.doctor.answered(answer, Instant::now()) {
+                    self.bitrate_answered(result, true);
+                }
+                if self.overlay.open {
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    fn smooth_network_loss(&mut self) {
+        let Some(running) = &self.running else { return };
+        // Modern PCs send their own link reductions. Only a host without that controller
+        // gets the doctor's one reversible step, and only while a solo Auto stream is moving.
+        if running.auto_rate
+            && running.runtime_bitrate
+            && !self.background
+            && !self.overlay.open
+            && !self.overlay.tried
+            && !self.overlay.bitrate_by_hand
+            && !self.overlay.stalled
+            && !self.overlay.doctor.applying()
+            && !self.overlay.bitrate_busy
+            && self.overlay.doctor_undo_kbps.is_none()
+            && self.overlay.doctor.owner()
+            && self.overlay.doctor.undo().is_none()
+            && !running
+                .media
+                .offers(rubylight_protocol::control::LINK_NOTICE_MESSAGE_TYPE)
+            && self
+                .overlay
+                .health
+                .sustained_loss(self.overlay.started.elapsed().as_millis() as u64)
+        {
+            self.health_trial(false);
+        }
+    }
+
+    fn note_reduction(&mut self, before: u32, applied: u32) {
+        if applied > 0
+            && applied < before
+            && !self.overlay.bitrate_by_hand
+            && !self.overlay.reduction_announced
+            && !self.stream_shows.overlay
+        {
+            self.overlay.reduction_announced = true;
+            self.toast(trf(
+                "Lowered the bitrate to {} Mbps for smoother play.",
+                &[&copy::mbps(applied)],
+            ));
+        }
+    }
+
+    /// The bitrate the PC changed the stream to, or why it did not. The PC's own `trial` ends with
+    /// the stream and names the encoder's bitrate, so a reconnect keeps the one from before it.
+    pub(super) fn bitrate_answered(&mut self, result: Result<u32, String>, trial: bool) {
+        match result {
+            Ok(kbps) => {
+                self.overlay.bitrate_kbps = kbps;
+                if let Some(running) = self.running.as_mut().filter(|_| !trial) {
+                    running.bitrate_kbps = kbps;
+                    running.bitrate_automatic &= !self.overlay.bitrate_by_hand;
+                }
+                self.overlay.next_start_kbps = self
+                    .overlay
+                    .bitrate_by_hand
+                    .then(|| self.next_start_kbps())
+                    .flatten();
+                self.toast(trf("PC applied {} Mbps", &[&copy::mbps(kbps)]));
+            }
+            Err(e) => {
+                let why = e.trim_end_matches('.');
+                self.toast(trf("Bitrate not changed: {}.", &[&why]));
             }
         }
     }
@@ -564,7 +1047,12 @@ impl<'a> App<'a> {
         };
         let now = Instant::now();
         let before = c.view();
-        if running.media.frames.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+        if running
+            .media
+            .frames
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > 0
+        {
             c.picture(now);
         }
         c.tick(now);
@@ -580,8 +1068,8 @@ impl<'a> App<'a> {
         self.sync_stream_input_mode();
         if let Some(words) = lift.notice() {
             let text = match lift.reason() {
-                Some(reason) => format!("{} {reason}", words.en),
-                None => words.en.to_owned(),
+                Some(reason) => format!("{} {reason}", tr(words.en)),
+                None => tr(words.en).to_owned(),
             };
             self.toast(text);
         }
@@ -601,7 +1089,10 @@ impl<'a> App<'a> {
             return;
         }
         let stats = running.session.stats();
-        let decoded = running.media.frames.load(std::sync::atomic::Ordering::Relaxed);
+        let decoded = running
+            .media
+            .frames
+            .load(std::sync::atomic::Ordering::Relaxed);
         let received = stats.video.frames_completed;
         let (rx_fps, dec_fps) = match self.overlay.sample {
             Some((at, r, d)) => {
@@ -613,26 +1104,37 @@ impl<'a> App<'a> {
             }
             None => (0.0, 0.0),
         };
-        self.overlay.sample = Some((now, received, decoded));
         let drops = stats.video.frame_drops;
-        let frames = (rx_fps + 0.5) as u64;
+        let loss_percent = self.overlay.sample.and_then(|(_, previous, _)| {
+            frame_loss(
+                received.saturating_sub(previous),
+                drops.saturating_sub(self.overlay.health_drops),
+            )
+        });
+        self.overlay.sample = Some((now, received, decoded));
+        self.overlay.health_drops = drops;
         // Pictures waiting inside the TV (NDL's render buffer), beside the ones in Nightjar's queue.
         let frame_ms = 1000.0 / running.fps.max(1) as f32;
+        if let Some(report) = running.media.take_query_report() {
+            logf!("{report}");
+        }
         let tv_buffer = running.media.take_render_buffer();
-        let waiting = stats.decode_queue_len as f32 + tv_buffer.map_or(0.0, |(_, most)| most as f32);
+        let waiting =
+            stats.decode_queue_len as f32 + tv_buffer.map_or(0.0, |(_, most)| most as f32);
         // Each stage a frame passes that Nightjar can see, this second.
-        let summary = running.media.take_timing().summary();
+        running.media.take_timing(&mut self.overlay.timing);
+        let summary = self.overlay.timing.summary();
         let rtt_ms = stats.rtt.map(|(rtt, _)| rtt.as_secs_f32() * 1000.0);
         let sample = nightjar_policy::stats::Stats {
             now_ms: self.overlay.started.elapsed().as_millis() as u64,
             recent_video: rx_fps > 0.5,
             poor_connection: self.overlay.poor,
             fps: running.fps,
-            loss_percent: Some(if frames > 0 {
-                (drops.saturating_sub(self.overlay.health_drops) as f32 * 100.0 / frames as f32).min(100.0)
-            } else {
-                0.0
-            }),
+            loss_percent: self.overlay.health_loss.judge(
+                stats.video.newest_frame,
+                received,
+                loss_percent,
+            ),
             jitter_ms: stats.rtt.map(|(_, var)| var.as_secs_f32() * 1000.0),
             queue_ms: Some(waiting * frame_ms),
             received_fps: Some(rx_fps as f32),
@@ -640,9 +1142,14 @@ impl<'a> App<'a> {
             host_p95_ms: summary.as_ref().and_then(|t| t.host.map(|(_, p95)| p95)),
             ..Default::default()
         };
-        self.overlay.health_drops = drops;
         self.overlay.health.add(&sample);
-        let loss_percent = sample.loss_percent.unwrap_or(0.0);
+        if self.launcher.settings.stream_tips {
+            let large_kbps = self
+                .overlay
+                .large
+                .tick(stats.video.large_frame_bytes, stats.video.large_frame_us);
+            super::tips::tick(&mut self.overlay.tips, running, &sample, large_kbps);
+        }
         let queue_ms = sample.queue_ms.unwrap_or(0.0);
         let submit_avg_ms = summary.as_ref().map(|t| t.submit_avg_ms);
         if !self.overlay.decoder_behind_warned {
@@ -652,7 +1159,7 @@ impl<'a> App<'a> {
                     dec_fps,
                     frame_ms,
                     queue_ms,
-                    loss_percent,
+                    loss_percent.unwrap_or_default(),
                     submit_avg_ms,
                 )
             {
@@ -667,15 +1174,32 @@ impl<'a> App<'a> {
                         running.fps,
                         submit_avg_ms.unwrap_or(0.0),
                     );
-                    let warning = nightjar_desktop_ui::ui::tv_stream::decoder_falling_behind_warning().to_owned();
-                    self.overlay.toast = Some((warning, Instant::now()));
-                    self.dirty = true;
+                    // Only an older TV has a figure to go down to.
+                    let picture = Mode {
+                        width: running.width,
+                        height: running.height,
+                        fps: running.fps,
+                    };
+                    let too_much = (crate::ndl::legacy().is_some()
+                        && beyond_documented(picture, running.bitrate_kbps))
+                    .then_some(running.bitrate_kbps);
+                    if too_much.is_some() {
+                        refuse(Refused::Bitrate);
+                        // The Control Center may be offering this bitrate for the next one.
+                        let offered = self.overlay.next_start_kbps;
+                        self.overlay.next_start_kbps = offered.and_then(|_| self.next_start_kbps());
+                    }
+                    let hide = self.stream_shows.hide_warnings;
+                    if let Some(warning) = tv_decoder_behind_toast(hide, too_much) {
+                        self.overlay.toast = Some((warning, Instant::now()));
+                        self.dirty = true;
+                    }
                 }
             } else {
                 self.overlay.decoder_behind_ticks = 0;
             }
         }
-        if !self.launcher.settings.overlay && !self.overlay.open {
+        if !self.stream_shows.overlay && !self.overlay.open {
             return;
         }
         let rtt = stats.rtt.map_or_else(
@@ -691,7 +1215,11 @@ impl<'a> App<'a> {
                     running.height,
                     running.fps,
                     running.codec,
-                    if running.media.hdr_active() { " HDR" } else { "" }
+                    if running.media.hdr_active() {
+                        " HDR"
+                    } else {
+                        ""
+                    }
                 ),
             ),
             ("Received".into(), format!("{rx_fps:.1} fps")),
@@ -712,23 +1240,48 @@ impl<'a> App<'a> {
         // cannot, so they are not in the sum.
         if let Some(t) = &summary {
             if let Some((avg, p95)) = t.host {
-                self.overlay.stats.push(("PC encode".into(), format!("{avg:.1} ms (p95 {p95:.1})")));
+                self.overlay
+                    .stats
+                    .push(("PC encode".into(), format!("{avg:.1} ms (p95 {p95:.1})")));
             }
-            self.overlay.stats.push(("Frame transfer".into(), format!("{:.1} ms (most {:.1})", t.arrive.0, t.arrive.1)));
-            self.overlay.stats.push(("Nightjar".into(), format!("{:.2} ms (most {:.1})", t.handoff.0, t.handoff.1)));
-            self.overlay.stats.push(("Frame size".into(), format!("{:.0} KB (most {:.0})", t.kb.0, t.kb.1)));
+            self.overlay.stats.push((
+                "Frame transfer".into(),
+                format!("{:.1} ms (most {:.1})", t.arrive.0, t.arrive.1),
+            ));
+            self.overlay.stats.push((
+                "Nightjar".into(),
+                format!("{:.2} ms (most {:.1})", t.handoff.0, t.handoff.1),
+            ));
+            self.overlay.stats.push((
+                "Frame size".into(),
+                format!("{:.0} KB (most {:.0})", t.kb.0, t.kb.1),
+            ));
             let tv_ms = tv_buffer.map_or(0.0, |(now, _)| now as f32 * frame_ms);
-            let sum = rtt_ms.unwrap_or(0.0) / 2.0 + t.host.map_or(0.0, |(avg, _)| avg) + t.arrive.0 + t.handoff.0 + tv_ms;
-            self.overlay.stats.push(("Measured delay".into(), format!("≈ {sum:.0} ms + TV decoding and picture")));
+            let sum = rtt_ms.unwrap_or(0.0) / 2.0
+                + t.host.map_or(0.0, |(avg, _)| avg)
+                + t.arrive.0
+                + t.handoff.0
+                + tv_ms;
+            self.overlay.stats.push((
+                "Measured delay".into(),
+                format!("≈ {sum:.0} ms + TV decoding and picture"),
+            ));
         }
-        self.overlay.stats.extend([
-            (
-                "Frames lost".into(),
-                format!("{} · recovered {}", stats.video.frame_drops, stats.video.packets_recovered),
+        self.overlay.stats.extend([(
+            "Frames lost".into(),
+            format!(
+                "{} · recovered {}",
+                stats.video.frame_drops, stats.video.packets_recovered
             ),
-        ]);
+        )]);
         self.dirty = true;
     }
+}
+
+/// Compare counts over the same interval, even when a busy TV samples late.
+pub(super) fn frame_loss(completed: u64, dropped: u64) -> Option<f32> {
+    let total = completed.saturating_add(dropped);
+    (total > 0).then(|| dropped as f32 * 100.0 / total as f32)
 }
 
 /// Whether a 1-second webOS stats tick shows the TV's hardware decoder falling behind the
@@ -749,4 +1302,52 @@ pub(super) fn tv_decoder_behind_tick(
     let buffer_saturated = loss_percent < 2.0 && queue_ms >= (frame_ms * 4.0).max(50.0);
     let submit_stalled = submit_avg_ms.is_some_and(|avg| avg >= frame_ms * 0.8);
     throughput_behind || buffer_saturated || submit_stalled
+}
+
+/// Shows how pairing `attempt` with `host` ended, unless the player cancelled it or began another
+/// one since. Whether the PC is paired now.
+pub(super) fn pairing_ended(
+    launcher: &mut Launcher,
+    pairing: &crate::pairing::Attempts,
+    host: u64,
+    attempt: u64,
+    result: Result<(), String>,
+) -> bool {
+    pairing.answered(attempt) && launcher.pairing_finished(host, result)
+}
+
+/// Whether the PC list the app started on gives way to Home: "Startup screen" is Home, a PC's
+/// library came in, and the player has not done anything yet. The desktop has its libraries on disk
+/// and starts on Home at once.
+pub(super) fn opens_home(just_started: bool, launcher: &Launcher, model: &UiHosts) -> bool {
+    let sources: Vec<Source> = model.list.iter().map(Source::of).collect();
+    just_started
+        && launcher.screen == Screen::Hosts
+        && matches!(launcher.dialog, Dialog::None)
+        && opens_on_home(launcher.settings.console_home, &sources)
+}
+
+/// Stream-start controls hint toast; suppressed by default while `hide_warnings` is enabled.
+pub(super) fn stream_start_controls_toast(
+    hide_warnings: bool,
+    pads: usize,
+    capture_system_keys: bool,
+) -> Option<String> {
+    (!hide_warnings).then(|| stream_controls_hint(pads, capture_system_keys).to_owned())
+}
+
+/// Live TV decoder-behind toast; suppressed by default while `hide_warnings` is enabled. Where the
+/// bitrate was `too_much` for an older TV, the next stream gets less, and the player always hears so.
+pub(super) fn tv_decoder_behind_toast(
+    hide_warnings: bool,
+    too_much: Option<u32>,
+) -> Option<String> {
+    if let Some(kbps) = too_much {
+        return Some(trf(
+            "This TV can’t keep up with {} Mbps. The next stream will use at most {} Mbps.",
+            &[&copy::mbps(kbps), &copy::mbps(LARGE_PICTURE_KBPS)],
+        ));
+    }
+    (!hide_warnings)
+        .then(|| nightjar_desktop_ui::ui::tv_stream::decoder_falling_behind_warning().to_owned())
 }

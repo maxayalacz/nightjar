@@ -25,6 +25,8 @@ typedef void (*NJVTOutputCallback)(
     CMVideoFormatDescriptionRef formatDesc;
     NJVTOutputCallback callback;
     void *callbackCtx;
+    // NJVT_ACCELERATION_*, read once after the session is created.
+    int32_t acceleration;
 }
 @end
 
@@ -73,6 +75,38 @@ static void nj_vt_output_trampoline(
     }
 }
 
+// Mirrors `VtAcceleration::from_code` in `macos_vt.rs`.
+enum {
+    NJVT_ACCELERATION_UNKNOWN = 0,
+    NJVT_ACCELERATION_HARDWARE = 1,
+    NJVT_ACCELERATION_SOFTWARE = 2,
+};
+
+/// Whether VideoToolbox says `session` decodes in hardware. Unknown when the property cannot be
+/// read (iOS and tvOS before 17) or is not a boolean.
+static int32_t nj_vt_query_acceleration(VTDecompressionSessionRef session) {
+    int32_t acceleration = NJVT_ACCELERATION_UNKNOWN;
+    if (@available(iOS 17.0, tvOS 17.0, *)) {
+        CFTypeRef value = NULL;
+        OSStatus status = VTSessionCopyProperty(
+            session,
+            kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
+            kCFAllocatorDefault,
+            &value
+        );
+        if (status == noErr && value && CFGetTypeID(value) == CFBooleanGetTypeID()) {
+            acceleration = CFBooleanGetValue((CFBooleanRef)value)
+                ? NJVT_ACCELERATION_HARDWARE
+                : NJVT_ACCELERATION_SOFTWARE;
+        } else {
+            NSLog(@"VideoToolbox decoder acceleration unavailable (OSStatus %d, value type %@)",
+                (int)status, value ? @"unexpected" : @"missing");
+        }
+        if (value) CFRelease(value);
+    }
+    return acceleration;
+}
+
 static void *nj_vt_finish_session(
     CMVideoFormatDescriptionRef formatDesc,
     uint32_t pixel_format,
@@ -98,8 +132,7 @@ static void *nj_vt_finish_session(
     CFDictionaryRef decoderSpecRef = (__bridge CFDictionaryRef)decoderSpec;
 #else
     (void)require_hw;
-    // iOS VideoToolbox always prefers hardware acceleration; the macOS specification keys are
-    // unavailable in the iOS SDK.
+    // Keep automatic selection on iOS and tvOS, including when diagnostics are available.
     CFDictionaryRef decoderSpecRef = NULL;
 #endif
 
@@ -122,6 +155,8 @@ static void *nj_vt_finish_session(
         &s->session
     );
     if (status != noErr || s->session == NULL) {
+        NSLog(@"VTDecompressionSessionCreate failed: OSStatus %d (hardware required: %d)",
+            (int)status, (int)(require_hw && decoderSpecRef != NULL));
         // Release the ARC-owned session object instead of leaking it (and its
         // formatDesc) for the process lifetime: nil-ing the strong local releases
         // the [NJVTSession new] reference now, and its dealloc releases formatDesc
@@ -134,6 +169,7 @@ static void *nj_vt_finish_session(
     }
 
     VTSessionSetProperty(s->session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
+    s->acceleration = nj_vt_query_acceleration(s->session);
     return (__bridge_retained void *)s;
 }
 
@@ -248,11 +284,43 @@ void *nj_vt_create_hevc(
     }
 }
 
+/// The format description's colour extensions for an AV1 header's CICP primaries, transfer and
+/// matrix. A code without a CoreMedia name is left out.
+static void nj_vt_add_cicp_color(NSMutableDictionary *extensions, const uint8_t *color) {
+    CFStringRef primaries = NULL, transfer = NULL, matrix = NULL;
+    switch (color[0]) {
+        case 1: primaries = kCMFormatDescriptionColorPrimaries_ITU_R_709_2; break;
+        case 5: primaries = kCMFormatDescriptionColorPrimaries_EBU_3213; break;
+        case 6: primaries = kCMFormatDescriptionColorPrimaries_SMPTE_C; break;
+        case 9: primaries = kCMFormatDescriptionColorPrimaries_ITU_R_2020; break;
+        default: break;
+    }
+    switch (color[1]) {
+        case 1: case 6: transfer = kCMFormatDescriptionTransferFunction_ITU_R_709_2; break;
+        case 13: transfer = kCMFormatDescriptionTransferFunction_sRGB; break;
+        case 14: case 15: transfer = kCMFormatDescriptionTransferFunction_ITU_R_2020; break;
+        case 16: transfer = kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ; break;
+        case 18: transfer = kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG; break;
+        default: break;
+    }
+    switch (color[2]) {
+        case 1: matrix = kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2; break;
+        case 5: case 6: matrix = kCMFormatDescriptionYCbCrMatrix_ITU_R_601_4; break;
+        case 9: case 10: matrix = kCMFormatDescriptionYCbCrMatrix_ITU_R_2020; break;
+        default: break;
+    }
+    if (primaries) extensions[(__bridge NSString *)kCMFormatDescriptionExtension_ColorPrimaries] = (__bridge NSString *)primaries;
+    if (transfer) extensions[(__bridge NSString *)kCMFormatDescriptionExtension_TransferFunction] = (__bridge NSString *)transfer;
+    if (matrix) extensions[(__bridge NSString *)kCMFormatDescriptionExtension_YCbCrMatrix] = (__bridge NSString *)matrix;
+}
+
+/// `color`: the stream's three CICP codes for the format description, or null to leave them out.
 void *nj_vt_create_av1(
     int32_t width,
     int32_t height,
     const uint8_t *av1c,
     size_t av1c_len,
+    const uint8_t *color,
     uint32_t pixel_format,
     bool require_hw,
     NJVTOutputCallback cb,
@@ -264,9 +332,11 @@ void *nj_vt_create_av1(
         }
         NSData *av1cData = [NSData dataWithBytes:av1c length:av1c_len];
         NSDictionary *atoms = @{ @"av1C": av1cData };
-        NSDictionary *extensions = @{
-            (__bridge NSString *)kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: atoms,
-        };
+        NSMutableDictionary *extensions = [NSMutableDictionary dictionaryWithObject:atoms
+            forKey:(__bridge NSString *)kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms];
+        if (color) {
+            nj_vt_add_cicp_color(extensions, color);
+        }
         CMVideoFormatDescriptionRef formatDesc = NULL;
         OSStatus status = CMVideoFormatDescriptionCreate(
             kCFAllocatorDefault,
@@ -282,6 +352,13 @@ void *nj_vt_create_av1(
         }
         return nj_vt_finish_session(formatDesc, pixel_format, require_hw, cb, cb_ctx);
     }
+}
+
+int32_t nj_vt_acceleration(void *session) {
+    if (!session) {
+        return NJVT_ACCELERATION_UNKNOWN;
+    }
+    return ((__bridge NJVTSession *)session)->acceleration;
 }
 
 int32_t nj_vt_decode(void *session, const uint8_t *data, size_t len, uint64_t pts_us) {
@@ -334,8 +411,11 @@ int32_t nj_vt_decode(void *session, const uint8_t *data, size_t len, uint64_t pt
         if (status != noErr || !sample) {
             return (int32_t)status;
         }
-        VTDecodeFrameFlags flags = kVTDecodeFrame_EnableAsynchronousDecompression
-            | kVTDecodeFrame_1xRealTimePlayback;
+        // Not kVTDecodeFrame_1xRealTimePlayback: it allows "a low-power mode that can not decode
+        // faster than 1x realtime" (VTErrors.h). On an Apple TV 4K with it, even a near-static 4K
+        // HEVC stream took 14.4 ms a frame to decode at 60 fps and dropped frames. A stream wants
+        // each frame as soon as it can be decoded.
+        VTDecodeFrameFlags flags = kVTDecodeFrame_EnableAsynchronousDecompression;
         VTDecodeInfoFlags outFlags = 0;
         status = VTDecompressionSessionDecodeFrame(s->session, sample, flags, NULL, &outFlags);
         CFRelease(sample);

@@ -31,11 +31,19 @@ pub mod reason {
     /// Turned on mid-stream without 8-channel capture: it applies from the
     /// next stream.
     pub const NEXT_STREAM: &str = "next_stream";
+    /// The game started in stereo in a display of its own, and keeps that until it is started
+    /// again.
+    pub const NEXT_GAME_START: &str = "next_game_start";
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Audio {
     pub revision: u64,
+    /// A live change of a setting this stream's launch named ends with the
+    /// stream. False from hosts up to 8.0.2: they start the next stream with
+    /// it, and don't tell what they would have started with.
+    #[serde(default)]
+    pub changes_end_with_stream: bool,
     pub settings: Vec<Setting>,
 }
 

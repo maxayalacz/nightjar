@@ -43,7 +43,6 @@ public final class NightjarHttpJni {
                                            String deviceName);
     public static native void clientDestroy(long handle);
     public static native void clientCancelPendingRequests(long handle);
-    public static native int clientGetHttpsPort(long handle);
     public static native void clientSetServerCertDer(long handle, byte[] certDer);
     public static native void setSecondScreen(boolean secondScreen);
 
@@ -58,6 +57,7 @@ public final class NightjarHttpJni {
     public static native String parseServerInfoXml(String xml, int httpPort, boolean strict);
     public static native String unpair(long handle);
     public static native String getAppListRaw(long handle);
+    public static native String findApp(long handle, String capsJson, String uuid, int id);
     public static native String parseAppListXml(String xml, String capsJson);
     public static native byte[] getBoxArt(long handle, int appId) throws IOException;
     public static native byte[] getHeroArt(long handle, int appId) throws IOException;
@@ -67,7 +67,7 @@ public final class NightjarHttpJni {
     public static native String launchApp(long handle, String verb, String requestJson,
                                           String capsJson, boolean nvidia, int readTimeoutMs);
     public static native String disconnectRole(long handle, int roleOrdinal);
-    public static native String quitApp(long handle);
+    public static native String quitApp(long handle, String target);
     public static native String launchConfirmationClassify(int status, String body);
 
     // Bitrate, Clipboard, Image Clipboard, Metrics, Route, InternetPlay
@@ -82,7 +82,6 @@ public final class NightjarHttpJni {
     public static native String parseHardwareMetrics(String rawJson);
     public static native String getNetworkPath(long handle, String capsJson);
     public static native String parseNetworkPath(String rawJson);
-    public static native String getInternetPlay(long handle, String capsJson);
 
     // Foundation ABR & Probes
     public static native String supportsFoundationAbr(long handle);

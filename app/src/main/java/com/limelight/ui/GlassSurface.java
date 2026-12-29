@@ -241,16 +241,7 @@ public class GlassSurface extends FrameLayout {
         Springs.scale(this, isPressed() ? 0.97f : isFocused() ? focus : 1f, isPressed() ? Springs.Kind.PRESS : Springs.Kind.FOCUS);
     }
 
-    private void drawShadow(Canvas canvas) {
-        if (spec.shadowBlur <= 0f) return;
-        GlassShadow shadow = GlassShadow.get(cornerRadius(), spec.shadowBlur, invalidator);
-        if (shadow == null) return;
-        canvas.save();
-        // The surface is see-through: its own shadow must not show inside it.
-        canvas.clipPath(shape, Region.Op.DIFFERENCE);
-        shadow.draw(canvas, 0, spec.shadowY, getWidth(), getHeight() + spec.shadowY, shadowPaint);
-        canvas.restore();
-    }
+    private void drawShadow(Canvas canvas) { }
 
     private void drawBack(Canvas canvas) {
         if (tier == GlassTier.SOLID) return;

@@ -339,6 +339,8 @@ impl TouchStateMachine {
         self.peak_fingers = 0;
         self.gesture_moved = false;
         self.tap_drag_active = false;
+        self.last_single_tap_ms = None;
+        self.last_single_tap_pos = (0.0, 0.0);
         self.direct_button_held = false;
         self.pinch_initial_dist_pt = None;
         self.pinch_engaged = false;
@@ -568,8 +570,8 @@ impl TouchStateMachine {
                     self.gesture_moved = true;
                 }
                 if self.pinch_engaged {
-                    let next_scale =
-                        (self.pinch_initial_scale * (cur_dist / init_dist)).clamp(MIN_ZOOM, MAX_ZOOM);
+                    let next_scale = (self.pinch_initial_scale * (cur_dist / init_dist))
+                        .clamp(MIN_ZOOM, MAX_ZOOM);
                     self.zoom_scale = next_scale;
                     let max_pan = ((self.zoom_scale - 1.0) / (2.0 * self.zoom_scale)).max(0.0);
                     if self.zoom_scale <= 1.01 {
@@ -598,7 +600,8 @@ impl TouchStateMachine {
         }
     }
 
-    /// Handles a finger-up or finger-canceled event.
+    /// Handles a finger-up or finger-canceled event. Returns true only for the
+    /// release that completes a single-finger tap in an enabled mode.
     #[allow(clippy::too_many_arguments)]
     pub fn finger_up(
         &mut self,
@@ -609,14 +612,14 @@ impl TouchStateMachine {
         canceled: bool,
         config: &TouchConfig,
         out: &mut Vec<TouchAction>,
-    ) {
+    ) -> bool {
         let removed = self
             .fingers
             .iter()
             .position(|f| f.id == id)
             .map(|i| self.fingers.remove(i));
         let Some(finger) = removed else {
-            return;
+            return false;
         };
 
         let mode = Self::effective_mode(config);
@@ -629,8 +632,8 @@ impl TouchStateMachine {
             let duration = now_ms.saturating_sub(self.gesture_start_ms);
             let was_quick_tap = !canceled && !self.gesture_moved && duration <= TAP_MAX_MS;
 
-            if self.tap_drag_active {
-                self.tap_drag_active = false;
+            let tap_dragged = std::mem::take(&mut self.tap_drag_active);
+            if tap_dragged {
                 out.push(TouchAction::MouseButton {
                     button: TouchMouseButton::Left,
                     pressed: false,
@@ -655,11 +658,14 @@ impl TouchStateMachine {
                     {
                         self.last_single_tap_ms = Some(now_ms);
                         self.last_single_tap_pos = (wx, wy);
-                        out.push(TouchAction::MouseButton {
-                            button: TouchMouseButton::Left,
-                            pressed: true,
-                        });
-                        self.pending_release = Some((TouchMouseButton::Left, now_ms + 45));
+                        // The second tap of two pressed as its finger came down: that was its click.
+                        if !tap_dragged {
+                            out.push(TouchAction::MouseButton {
+                                button: TouchMouseButton::Left,
+                                pressed: true,
+                            });
+                            self.pending_release = Some((TouchMouseButton::Left, now_ms + 45));
+                        }
                     }
                     2 if !matches!(mode, TouchMode::Off | TouchMode::MultiTouch) => {
                         out.push(TouchAction::MouseButton {
@@ -684,9 +690,12 @@ impl TouchStateMachine {
                 self.vel_x = 0.0;
                 self.vel_y = 0.0;
             }
+            let single_tap = was_quick_tap && self.peak_fingers == 1 && mode != TouchMode::Off;
             self.peak_fingers = 0;
             self.gesture_moved = false;
+            return single_tap;
         }
+        false
     }
 
     fn emit_pointer_delta(
@@ -732,6 +741,14 @@ impl TouchStateMachine {
     }
 }
 
+/// What Mouse speed multiplies a finger's movement by: all of the setting's 25 to 400 percent.
+pub fn touch_sensitivity(mouse_speed_percent: u32) -> f32 {
+    (mouse_speed_percent as f32 / 100.0).clamp(MIN_SENSITIVITY, MAX_SENSITIVITY)
+}
+
+const MIN_SENSITIVITY: f32 = 0.25;
+const MAX_SENSITIVITY: f32 = 4.0;
+
 /// Velocity-sensitive pointer acceleration curve matching mobile trackpad ergonomics:
 /// slow drags stay 1:1 for precision; fast flicks accelerate smoothly up to 2.4×.
 fn pointer_acceleration(dx_pt: f32, dy_pt: f32, dt_ms: u64, sensitivity: f32) -> f32 {
@@ -744,12 +761,22 @@ fn pointer_acceleration(dx_pt: f32, dy_pt: f32, dt_ms: u64, sensitivity: f32) ->
     } else {
         (2.125 + (speed - 1.5) * 0.25).min(2.4)
     };
-    gain * sensitivity.clamp(0.25, 3.0)
+    gain * sensitivity.clamp(MIN_SENSITIVITY, MAX_SENSITIVITY)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The slider's last quarter moves the pointer faster too.
+    #[test]
+    fn mouse_speed_reaches_400_percent() {
+        let at = |percent| pointer_acceleration(1.0, 0.0, 16, touch_sensitivity(percent));
+        assert_eq!(at(25), 0.25);
+        assert_eq!(at(100), 1.0);
+        assert_eq!(at(400), 4.0);
+        assert!(at(350) > at(300));
+    }
 
     #[test]
     fn trackpad_tap_and_two_finger_right_click() {
@@ -816,9 +843,10 @@ mod tests {
         );
         out.clear();
         sm.finger_move(2, 0.55, 0.5, 270, &cfg, vp, &mut out);
-        assert!(out
-            .iter()
-            .any(|a| matches!(a, TouchAction::RelativeMouse { dx, .. } if *dx > 0.0)));
+        assert!(
+            out.iter()
+                .any(|a| matches!(a, TouchAction::RelativeMouse { dx, .. } if *dx > 0.0))
+        );
         out.clear();
         sm.finger_up(2, 0.55, 0.5, 320, false, &cfg, &mut out);
         assert_eq!(
@@ -830,6 +858,53 @@ mod tests {
         );
     }
 
+    /// The left button's presses and releases while a finger taps at each `(down, up)`.
+    fn left_clicks(taps: &[(u64, u64)]) -> Vec<bool> {
+        let cfg = TouchConfig {
+            mode: TouchMode::Touchpad,
+            ..TouchConfig::default()
+        };
+        let vp = VideoViewport::default();
+        let (mut sm, mut out) = (TouchStateMachine::new(), Vec::new());
+        for now in 0..1000 {
+            for &(down, up) in taps {
+                if now == down {
+                    sm.finger_down(1, 0.5, 0.5, now, &cfg, vp, &mut out);
+                } else if now == up {
+                    sm.finger_up(1, 0.5, 0.5, now, false, &cfg, &mut out);
+                }
+            }
+            sm.tick(now, 1, &cfg, vp, &mut out);
+        }
+        out.iter()
+            .map(|action| match action {
+                TouchAction::MouseButton {
+                    button: TouchMouseButton::Left,
+                    pressed,
+                } => *pressed,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_tap_on_the_touchpad_is_one_click() {
+        assert_eq!(left_clicks(&[(100, 150)]), [true, false]);
+        assert_eq!(
+            left_clicks(&[(100, 150), (250, 300)]),
+            [true, false].repeat(2)
+        );
+        // The second finger comes down before the first click's own release.
+        assert_eq!(
+            left_clicks(&[(100, 150), (170, 220)]),
+            [true, false].repeat(2)
+        );
+        assert_eq!(
+            left_clicks(&[(100, 150), (250, 300), (400, 450)]),
+            [true, false].repeat(3)
+        );
+    }
+
     #[test]
     fn three_and_four_finger_taps_fire_configured_gestures() {
         let mut sm = TouchStateMachine::new();
@@ -838,19 +913,54 @@ mod tests {
         let mut out = Vec::new();
 
         for i in 1..=3 {
-            sm.finger_down(i, 0.3 + i as f32 * 0.1, 0.5, 100 + i * 5, &cfg, vp, &mut out);
+            sm.finger_down(
+                i,
+                0.3 + i as f32 * 0.1,
+                0.5,
+                100 + i * 5,
+                &cfg,
+                vp,
+                &mut out,
+            );
         }
         for i in 1..=3 {
-            sm.finger_up(i, 0.3 + i as f32 * 0.1, 0.5, 170 + i * 5, false, &cfg, &mut out);
+            sm.finger_up(
+                i,
+                0.3 + i as f32 * 0.1,
+                0.5,
+                170 + i * 5,
+                false,
+                &cfg,
+                &mut out,
+            );
         }
-        assert_eq!(out, vec![TouchAction::Gesture(FingerTapAction::ControlCenter)]);
+        assert_eq!(
+            out,
+            vec![TouchAction::Gesture(FingerTapAction::ControlCenter)]
+        );
 
         out.clear();
         for i in 1..=4 {
-            sm.finger_down(i, 0.2 + i as f32 * 0.1, 0.5, 500 + i * 5, &cfg, vp, &mut out);
+            sm.finger_down(
+                i,
+                0.2 + i as f32 * 0.1,
+                0.5,
+                500 + i * 5,
+                &cfg,
+                vp,
+                &mut out,
+            );
         }
         for i in 1..=4 {
-            sm.finger_up(i, 0.2 + i as f32 * 0.1, 0.5, 570 + i * 5, false, &cfg, &mut out);
+            sm.finger_up(
+                i,
+                0.2 + i as f32 * 0.1,
+                0.5,
+                570 + i * 5,
+                false,
+                &cfg,
+                &mut out,
+            );
         }
         assert_eq!(out, vec![TouchAction::Gesture(FingerTapAction::Keyboard)]);
     }
@@ -893,9 +1003,10 @@ mod tests {
         sm.finger_move(1, 0.9, 0.9, 30, &cfg, vp, &mut out);
         let (cx, cy) = sm.local_cursor();
         assert!((0.0..=1.0).contains(&cx) && (0.0..=1.0).contains(&cy));
-        assert!(out
-            .iter()
-            .any(|a| matches!(a, TouchAction::AbsoluteMouse { .. })));
+        assert!(
+            out.iter()
+                .any(|a| matches!(a, TouchAction::AbsoluteMouse { .. }))
+        );
     }
 
     #[test]
@@ -909,14 +1020,53 @@ mod tests {
         assert!(!TouchStateMachine::forwards_native_multi_touch(&cfg));
 
         cfg.host_supports_multi_touch = true;
-        assert_eq!(TouchStateMachine::effective_mode(&cfg), TouchMode::MultiTouch);
+        assert_eq!(
+            TouchStateMachine::effective_mode(&cfg),
+            TouchMode::MultiTouch
+        );
         assert!(TouchStateMachine::forwards_native_multi_touch(&cfg));
+    }
+
+    #[test]
+    fn reset_contacts_clears_the_pending_double_tap() {
+        let mut sm = TouchStateMachine::new();
+        let cfg = TouchConfig {
+            mode: TouchMode::Touchpad,
+            ..TouchConfig::default()
+        };
+        let vp = VideoViewport::default();
+        let mut out = Vec::new();
+        sm.finger_down(1, 0.5, 0.5, 100, &cfg, vp, &mut out);
+        sm.finger_up(1, 0.5, 0.5, 150, false, &cfg, &mut out);
+        sm.tick(200, 16, &cfg, vp, &mut out);
+        out.clear();
+        sm.reset_contacts(&mut out);
+        out.clear();
+        // Within the double-tap window, this is a fresh tap, not tap-and-a-half drag.
+        sm.finger_down(2, 0.5, 0.5, 250, &cfg, vp, &mut out);
+        assert!(out.is_empty(), "a tap after reset starts fresh: {out:?}");
+        sm.finger_up(2, 0.5, 0.5, 280, false, &cfg, &mut out);
+        assert_eq!(
+            out,
+            vec![TouchAction::MouseButton {
+                button: TouchMouseButton::Left,
+                pressed: true,
+            }]
+        );
+        assert!(
+            sm.pending_release.is_some(),
+            "the tap's delayed release is still a normal one"
+        );
     }
 
     #[test]
     fn stationary_pause_before_lift_clears_flick_momentum_while_quick_flick_keeps_it() {
         let vp = VideoViewport::default();
-        for mode in [TouchMode::Trackpad, TouchMode::Touchpad, TouchMode::LocalCursor] {
+        for mode in [
+            TouchMode::Trackpad,
+            TouchMode::Touchpad,
+            TouchMode::LocalCursor,
+        ] {
             let cfg = TouchConfig {
                 mode,
                 ..TouchConfig::default()

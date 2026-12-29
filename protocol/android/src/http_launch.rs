@@ -64,11 +64,20 @@ fn parse_launch_request(v: &Value) -> Result<LaunchRequest, Error> {
             max_full_frame_nits: d["max_full_frame_nits"].as_f64().unwrap_or(0.0) as f32,
             estimated_from_ratio: d["estimated_from_ratio"].as_bool().unwrap_or(false),
         });
+    let other_screen = v["other_screen"]
+        .as_str()
+        .and_then(rubylight_protocol::screen_change::parse_size);
     let hdr_calibration = v["hdr_calibration"].as_object().map(|c| {
         HdrCalibrationVolume {
-            min_millinits: c["min_millinits"].as_u64().unwrap_or(5).min(u16::MAX as u64) as u16,
+            min_millinits: c["min_millinits"]
+                .as_u64()
+                .unwrap_or(5)
+                .min(u16::MAX as u64) as u16,
             peak_nits: c["peak_nits"].as_u64().unwrap_or(1000).min(u16::MAX as u64) as u16,
-            max_fall_nits: c["max_fall_nits"].as_u64().unwrap_or(400).min(u16::MAX as u64) as u16,
+            max_fall_nits: c["max_fall_nits"]
+                .as_u64()
+                .unwrap_or(400)
+                .min(u16::MAX as u64) as u16,
         }
         .normalized()
     });
@@ -78,6 +87,7 @@ fn parse_launch_request(v: &Value) -> Result<LaunchRequest, Error> {
         role,
         small_stream_input_only: v["small_stream_input_only"].as_bool().unwrap_or(false),
         mic_only: v["mic_only"].as_bool().unwrap_or(false),
+        speakers_only: v["speakers_only"].as_bool().unwrap_or(false),
         width: v["width"].as_u64().unwrap_or(1920) as u32,
         height: v["height"].as_u64().unwrap_or(1080) as u32,
         fps: v["fps"].as_u64().unwrap_or(60) as u32,
@@ -105,9 +115,23 @@ fn parse_launch_request(v: &Value) -> Result<LaunchRequest, Error> {
         fec,
         rate_change: v["rate_change"].as_bool().unwrap_or(false),
         confirm_replace: v["confirm_replace"].as_bool().unwrap_or(false),
+        // A malformed guard must not turn a protected launch into an ordinary one.
+        pause_and_play: match v.get("pause_and_play") {
+            None => None,
+            Some(Value::String(guard)) => Some(guard.clone()),
+            Some(_) => {
+                return Err(Error::InvalidArgument(
+                    "Invalid pause and play offer".into(),
+                ));
+            }
+        },
+        session_switch: v["session_switch"].as_bool().unwrap_or(false),
         clipboard_sync: v["clipboard_sync"].as_bool().unwrap_or(false),
         launch_curtain: v["launch_curtain"].as_bool().unwrap_or(false),
         party_audio: v["party_audio"].as_bool().unwrap_or(false),
+        motion_cover: v["motion_cover"].as_bool().unwrap_or(false),
+        headphone_surround: v["headphone_surround"].as_bool(),
+        other_screen,
         display_luminance,
         hdr_calibration,
         rtx_hdr: v["rtx_hdr"].as_bool(),
@@ -169,6 +193,11 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_launchApp
             Ok(Some(launched)) => ok_json(json!({
                 "ok": true,
                 "session_url": launched.rtsp_session_url,
+                "stream_address": launched.stream_address,
+                "targeted_quit": launched.targeted_quit,
+                // Only a foreground game can also match the PC's current app for End session.
+                "game_quit_app_id": launched.game_target.as_ref().filter(|t| !t.separate).map(|t| t.app_id),
+                "game_quit_target": launched.game_target.map(|target| target.to_string()),
                 // Already checked and cleaned by the shared parser (launch_warning.rs).
                 "warning_code": launched.warning.as_ref().map(|w| w.code.as_str()),
                 "warning_message": launched.warning.as_ref().and_then(|w| w.message.as_deref()),
@@ -234,12 +263,24 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_disconnec
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_quitApp(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     handle: jlong,
+    target: JString,
 ) -> jstring {
+    use nightjar_core::http::native_api::session::GameTarget;
+    let target = match native_api::string(&mut env, &target).as_deref() {
+        Some("") => None,
+        Some(value) if let Some(target) = GameTarget::parse(value) => Some(target),
+        _ => {
+            return new_jstring(
+                &env,
+                &error_json(&Error::InvalidArgument("Invalid game to quit".into())),
+            );
+        }
+    };
     let reply = match CLIENTS.get(handle) {
-        Some(client) => match client.cancel() {
+        Some(client) => match client.cancel_game(target.as_ref()) {
             Ok(v) => ok_json(v),
             Err(e) => error_json(&e),
         },
@@ -275,6 +316,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn java_hears_the_reason_the_host_names_and_the_hosts_answer_as_before() {
+        let (code, message) = (503, "Somebody else is signed in".to_owned());
+        let read = |error: &Error| serde_json::from_str::<Value>(&error_json(error)).unwrap();
+        let mut named = read(&Error::OtherAccount {
+            code,
+            message: message.clone(),
+        });
+        let plain = read(&Error::Status { code, message });
+        assert_eq!(plain["error"]["error_code"], 503);
+        assert_eq!(plain["error"].get("refusal"), None);
+        let reason = named["error"].as_object_mut().unwrap().remove("refusal");
+        assert_eq!(reason, Some(json!("other_account")));
+        assert_eq!(named, plain);
+    }
+
+    #[test]
+    fn pause_and_play_is_never_silently_removed() {
+        let key = "0123456789abcdef0123456789abcdef";
+        let guard = "d48bdc02-585f-4613-af1e-f29017932a82";
+        let guarded = json!({"ri_key_hex": key, "pause_and_play": guard});
+        let req = parse_launch_request(&guarded).unwrap();
+        assert_eq!(req.pause_and_play.as_deref(), Some(guard));
+        assert!(!req.confirm_replace);
+        let invalid = json!({"ri_key_hex": key, "pause_and_play": true});
+        assert!(parse_launch_request(&invalid).is_err());
+    }
+
+    #[test]
     fn the_launch_json_asks_for_the_curtain_only_when_it_says_so() {
         let key = "00112233445566778899AABBCCDDEEFF";
         let asked = json!({"ri_key_hex": key, "launch_curtain": true});
@@ -284,6 +353,33 @@ mod tests {
         assert!(!parse_launch_request(&older).unwrap().party_audio);
         let party = json!({"ri_key_hex": key, "party_audio": true});
         assert!(parse_launch_request(&party).unwrap().party_audio);
+        assert!(!parse_launch_request(&older).unwrap().session_switch);
+        let switch = json!({"ri_key_hex": key, "session_switch": true});
+        assert!(parse_launch_request(&switch).unwrap().session_switch);
+        assert!(!parse_launch_request(&older).unwrap().motion_cover);
+        let cover = json!({"ri_key_hex": key, "motion_cover": true});
+        assert!(parse_launch_request(&cover).unwrap().motion_cover);
+        assert_eq!(
+            parse_launch_request(&older).unwrap().headphone_surround,
+            None
+        );
+        for on in [true, false] {
+            let surround = json!({"ri_key_hex": key, "headphone_surround": on});
+            assert_eq!(
+                parse_launch_request(&surround).unwrap().headphone_surround,
+                Some(on)
+            );
+        }
+        assert_eq!(parse_launch_request(&older).unwrap().other_screen, None);
+        for (size, read) in [
+            ("2448x1848", Some((2448, 1848))),
+            ("2448", None),
+            ("", None),
+        ] {
+            let fold = json!({"ri_key_hex": key, "other_screen": size});
+            let request = parse_launch_request(&fold).unwrap();
+            assert_eq!(request.other_screen, read, "{size:?}");
+        }
         assert_eq!(parse_launch_request(&older).unwrap().gamepad, None);
         let gamepad = json!({"ri_key_hex": key, "gamepad": "vhf_steam"});
         assert_eq!(

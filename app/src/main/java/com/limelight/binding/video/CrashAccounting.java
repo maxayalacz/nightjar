@@ -4,7 +4,7 @@ import android.content.SharedPreferences;
 
 /**
  * Whether a decoder failure is a decoder crash. The count behind the "video decoder crashed"
- * dialog disables features and resets settings, so it must not grow when the failure is only the
+ * dialog limits the next playback attempt, so it must not grow when the failure is only the
  * stream ending or (Experimental, Android TV) the TV dropping the signal: that is a display loss,
  * not a decoder fault.
  *
@@ -59,6 +59,11 @@ public final class CrashAccounting {
         }
     }
 
+    /** Whether the process {@code pid} runs a video stream right now. */
+    public static boolean streamActive(SharedPreferences tombstone, int pid) {
+        return tombstone.getBoolean(KEY_STREAM_ACTIVE, false) && tombstone.getInt(KEY_ACTIVE_PID, 0) == pid;
+    }
+
     /** Clears the active-stream crash marker on clean stream stop or activity teardown. */
     public static void clearStreamActive(SharedPreferences tombstone) {
         if (tombstone == null) return;
@@ -75,7 +80,7 @@ public final class CrashAccounting {
     /**
      * If a previous process exited mid-stream without clearing {@code StreamActive}, promotes it
      * into {@code CrashCount} without advancing {@code LastNotifiedCrashCount} so the user sees the
-     * crash dialog and triggers the 3-strike safety reset on the third consecutive crash.
+     * crash dialog on returning to the launcher.
      */
     public static boolean promoteUncleanStreamExit(SharedPreferences tombstone, int currentPid) {
         if (tombstone == null) return false;
@@ -103,7 +108,7 @@ public final class CrashAccounting {
      * 2 mark {@code LastNotifiedCrashCount} equal to {@code CrashCount} so the launcher does not show
      * a duplicate dialog after -107 while still disabling RFI on the next try. Every third strike
      * leaves {@code LastNotifiedCrashCount < CrashCount} so {@code UiHelper.showDecoderCrashDialog}
-     * runs the 3-strike streaming settings safety reset and notifies the user.
+     * can report repeated failures without changing any saved choices.
      */
     public static int recordGiveUp(SharedPreferences tombstone, String hostUuid) {
         synchronized (tombstone) {

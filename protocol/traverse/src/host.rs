@@ -3,20 +3,21 @@
 //! their punches with a tunnel to its own ports.
 
 use crate::{
+    Millis,
     crypto::Key,
-    node::{unix_now, Node},
+    node::{Node, unix_now},
     punch,
     record::{self, Keys, Nat, Ports, Record, Role},
     tunnel::{self, Bridge, State, Tunnel},
-    wire, Millis,
+    wire,
 };
 use std::{
     collections::{HashMap, HashSet},
     io,
     net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, RwLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::Duration,
@@ -64,12 +65,21 @@ pub struct HostConfig {
     pub bootstrap: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Device {
     /// A stable id: the host uses the device certificate's SHA-256.
     pub id: String,
     pub name: String,
     pub secret: Key,
+}
+
+impl std::fmt::Debug for Device {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Device")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -108,6 +118,9 @@ struct DeviceState {
     /// When a fresh record of the device last named this host's session.
     heard: Option<Millis>,
     answered: Option<[u8; 16]>,
+    /// The session whose record from the future was reported ([`HostService::clock_differs`]):
+    /// nodes keep that record for hours, also once the clock is right.
+    from_future: Option<[u8; 16]>,
 }
 
 /// How often a device's record is looked for: more often while it is trying to connect, or was
@@ -165,14 +178,18 @@ struct OuterRoute {
 /// Why a device's path did not start, by its tag: (device name, words, when).
 type PathErrors = HashMap<[u8; 8], (String, String, Millis)>;
 
-/// Sessions that already closed or were replaced, remembered until their stamps expire.
+/// Sessions that already closed or were replaced, remembered until their stamps expire
+/// (or for the host's lifetime for unstamped legacy punches, capped per tag and overall).
 type EndedSessions = HashMap<([u8; 8], [u8; 16]), u64>;
+const MAX_ENDED_PER_TAG: usize = 128;
+const MAX_ENDED_TOTAL: usize = 4096;
 
 struct Shared {
     node: Node,
     config: HostConfig,
     session: [u8; 16],
     devices: Mutex<Vec<DeviceState>>,
+    network_tags: RwLock<HashSet<[u8; 8]>>,
     /// Read for every datagram, written when a path starts or ends.
     tunnels: RwLock<Tunnels>,
     /// Incremented under `tunnels.write()` on every mutation so the single receive thread
@@ -189,8 +206,9 @@ struct Shared {
     receive_cache: Mutex<ReceiveCache>,
     status: Mutex<Status>,
     path_errors: Mutex<PathErrors>,
-    /// Paths a punch is starting (tag and device session), so repeated punches start one.
-    starting: Mutex<HashSet<([u8; 8], [u8; 16])>>,
+    /// Path tags currently starting a tunnel, so repeated or burst punches per device start at
+    /// most one concurrent open thread.
+    starting: Mutex<HashSet<[u8; 8]>>,
     /// Sessions that already closed or were replaced, remembered until their stamps expire.
     ended: Mutex<EndedSessions>,
     /// The records are being published.
@@ -248,6 +266,7 @@ impl HostService {
             config,
             session: crate::crypto::random(),
             devices: Mutex::new(Vec::new()),
+            network_tags: RwLock::new(HashSet::new()),
             tunnels: RwLock::new(HashMap::new()),
             tunnels_version: AtomicU64::new(0),
             outer_routes: RwLock::new(Vec::new()),
@@ -263,6 +282,33 @@ impl HostService {
         let handling = Arc::downgrade(&shared);
         node.set_handler(Box::new(move |datagram, from| {
             if let Some(shared) = handling.upgrade() {
+                if crate::overlay::is_virtual(from) && datagram.starts_with(b"RLN1") {
+                    let reply = {
+                        let devices = shared.devices.lock().unwrap();
+                        let allowed = shared.network_tags.read().unwrap();
+                        devices
+                            .iter()
+                            .filter(|device| allowed.contains(&device.tag))
+                            .find_map(|device| {
+                                crate::overlay::answer(
+                                    datagram,
+                                    &device.keys,
+                                    shared.session,
+                                    shared.config.ports,
+                                )
+                            })
+                    };
+                    if let Some(reply) = reply {
+                        shared.node.send(from, &reply);
+                    }
+                    return;
+                }
+                if crate::overlay::is_virtual(from)
+                    && !wire::tag(datagram)
+                        .is_some_and(|tag| shared.network_tags.read().unwrap().contains(&tag))
+                {
+                    return;
+                }
                 HostService { shared }.receive_cached(datagram, from);
             }
         }));
@@ -274,7 +320,12 @@ impl HostService {
         Ok(service)
     }
 
-    /// The host session nonce, which `/internet-play/v1` also hands a device on the LAN.
+    /// Admit paired tunnel packets from configured private networks.
+    pub fn listen_on_networks(&self) {
+        crate::overlay::listen(&self.shared.node);
+    }
+
+    /// The host session nonce, also supplied over paired HTTPS.
     pub fn session(&self) -> [u8; 16] {
         self.shared.session
     }
@@ -286,6 +337,12 @@ impl HostService {
 
     /// The devices that have a secret; others' paths close.
     pub fn set_devices(&self, devices: Vec<Device>) {
+        self.set_devices_with_networks(devices, &[]);
+    }
+
+    /// A subset of the rendezvous devices can use the app's own memberships.
+    /// Invites and guests never enter this list, even if they know a provider address.
+    pub fn set_devices_with_networks(&self, devices: Vec<Device>, members: &[String]) {
         let mut states = self.shared.devices.lock().unwrap();
         let mut next = Vec::with_capacity(devices.len());
         for device in devices {
@@ -305,10 +362,16 @@ impl HostService {
                         polling: false,
                         heard: None,
                         answered: None,
+                        from_future: None,
                     });
                 }
             }
         }
+        *self.shared.network_tags.write().unwrap() = next
+            .iter()
+            .filter(|d| members.contains(&d.device.id))
+            .map(|d| d.tag)
+            .collect();
         *states = next;
         let tags: Vec<[u8; 8]> = states.iter().map(|state| state.tag).collect();
         drop(states);
@@ -451,6 +514,21 @@ impl HostService {
             .insert(peer.tag, entry);
     }
 
+    /// Notes that `peer` was turned away for its clock, `time` while this PC has `now`: neither side
+    /// could tell why otherwise. The limit itself stays, or a captured request could be replayed.
+    fn clock_differs(&self, peer: &Peer, now: u64, time: u64) {
+        let minutes = now.abs_diff(time).div_ceil(60);
+        let apart = match minutes {
+            0..120 => format!("{minutes} minutes"),
+            120..2880 => format!("{} hours", minutes / 60),
+            _ => format!("{} days", minutes / 1440),
+        };
+        self.path_error(peer, format!(
+            "the clocks of {} and this PC are {apart} apart: set the right time on both, then connect again",
+            peer.device.name
+        ));
+    }
+
     pub(super) fn clear_receive_cache(&self) {
         let stale = {
             let mut cache = self.shared.receive_cache.lock().unwrap();
@@ -509,16 +587,44 @@ impl HostService {
     }
 
     fn mark_ended(&self, tag: [u8; 8], client: [u8; 16], epoch: u64) {
-        let expires = epoch
-            .max(unix_now())
-            .saturating_add(record::CLIENT_FRESH_SECONDS * 2);
-        self.shared
-            .ended
-            .lock()
-            .unwrap()
+        let now = unix_now();
+        // Legacy unstamped sessions (`epoch == 0`) carry no freshness timestamp, so remember them
+        // for the host's lifetime (bounded by `MAX_ENDED_PER_TAG` / `MAX_ENDED_TOTAL`) to stop
+        // indefinite replay after 240 s.
+        let expires = if epoch == 0 {
+            u64::MAX
+        } else {
+            epoch
+                .max(now)
+                .saturating_add(record::CLIENT_FRESH_SECONDS * 2)
+        };
+        let mut ended = self.shared.ended.lock().unwrap();
+        ended
             .entry((tag, client))
             .and_modify(|existing| *existing = (*existing).max(expires))
             .or_insert(expires);
+        if ended.len() > MAX_ENDED_PER_TAG {
+            ended.retain(|_, until| now < *until);
+            let tag_count = ended.keys().filter(|(t, _)| *t == tag).count();
+            if tag_count > MAX_ENDED_PER_TAG
+                && let Some(evict) = ended
+                    .iter()
+                    .filter(|((t, c), _)| *t == tag && *c != client)
+                    .min_by_key(|(_, until)| **until)
+                    .map(|(k, _)| *k)
+            {
+                ended.remove(&evict);
+            }
+            if ended.len() > MAX_ENDED_TOTAL
+                && let Some(evict) = ended
+                    .iter()
+                    .filter(|(k, _)| **k != (tag, client))
+                    .min_by_key(|(_, until)| **until)
+                    .map(|(k, _)| *k)
+            {
+                ended.remove(&evict);
+            }
+        }
     }
 
     fn is_ended(&self, tag: [u8; 8], client: [u8; 16]) -> bool {
@@ -672,13 +778,16 @@ impl HostService {
             return;
         };
         let punch_session = wire::punch_session(datagram);
-        let dispatch = {
+        let existing = {
             let mut cache = self.shared.receive_cache.lock().unwrap();
             cache.refresh(&self.shared);
-            cache.find(&tag).map(|(session, tunnel)| {
-                Self::classify_existing(session, tunnel, punch_session, datagram, from)
-            })
+            cache
+                .find(&tag)
+                .map(|(session, tunnel)| (*session, tunnel.clone()))
         };
+        let dispatch = existing.as_ref().map(|(session, tunnel)| {
+            Self::classify_existing(session, tunnel, punch_session, datagram, from)
+        });
         match dispatch {
             Some(ExistingDispatch::Handled) => {}
             Some(ExistingDispatch::MarkEnded { session, epoch }) => {
@@ -762,9 +871,14 @@ impl HostService {
         if !opened.payload.is_empty() && stamp.is_none() {
             return;
         }
+        let now = unix_now();
         if let Some(time) = stamp
-            && unix_now().abs_diff(time) > record::CLIENT_FRESH_SECONDS
+            && now.abs_diff(time) > record::CLIENT_FRESH_SECONDS
         {
+            // With a path open its clock was right: this one is a replay.
+            if replacing.is_none() {
+                self.clock_differs(&peer, now, time);
+            }
             return;
         }
         if let Some(current) = replacing {
@@ -782,8 +896,9 @@ impl HostService {
             return;
         }
         // The path starts on a thread of its own: this thread takes every path's media. Punches
-        // that come meanwhile are dropped; the device sends more.
-        if !self.shared.starting.lock().unwrap().insert((tag, client)) {
+        // that come meanwhile (for this device, even with distinct session nonces) are dropped;
+        // a real device retries every 100 ms.
+        if !self.shared.starting.lock().unwrap().insert(tag) {
             return;
         }
         let opening = self.clone();
@@ -792,18 +907,13 @@ impl HostService {
             .name("internet play open".into())
             .spawn(move || {
                 let tunnel = opening.open(&peer, client, stamp.unwrap_or(0), vec![from]);
-                opening
-                    .shared
-                    .starting
-                    .lock()
-                    .unwrap()
-                    .remove(&(tag, client));
+                opening.shared.starting.lock().unwrap().remove(&tag);
                 if let Some(tunnel) = tunnel {
                     tunnel.receive(&mut datagram, from);
                 }
             });
         if spawned.is_err() {
-            self.shared.starting.lock().unwrap().remove(&(tag, client));
+            self.shared.starting.lock().unwrap().remove(&tag);
         }
     }
 }

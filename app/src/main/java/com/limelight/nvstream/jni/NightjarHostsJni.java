@@ -33,7 +33,6 @@ public final class NightjarHostsJni {
     public static native void hostStoreDestroy(long handle);
     public static native String hostStoreAll(long handle);
     public static native String hostStoreGetByUuid(long handle, String uuid);
-    public static native String hostStoreGetByName(long handle, String name);
     public static native boolean hostStoreUpsert(long handle, String hostJson);
     public static native boolean hostStoreDelete(long handle, String uuid);
     public static native boolean hostStoreHasMigrated(long handle);
@@ -86,6 +85,7 @@ public final class NightjarHostsJni {
     public static native String hostManagerNextEvent(long handle, long timeoutMs);
     public static native String hostManagerGetSnapshot(long handle, String uuid);
     public static native String hostManagerAddComputerBlocking(long handle, String dtoJson);
+    /** An empty {@code linkCertSha256} adds an address somebody typed. */
     public static native String hostManagerAddComputerForLink(
             long handle, String dtoJson, byte[] linkCertSha256);
     public static native boolean hostManagerAddInvitedComputer(
@@ -93,13 +93,14 @@ public final class NightjarHostsJni {
     public static native boolean hostManagerInviteClaimsKnownPc(
             long handle, String uuid, byte[] linkFpSha256);
     public static native void hostManagerRemoveComputer(long handle, String uuid);
-    public static native void hostManagerPinAddress(
+    public static native boolean hostManagerPinAddress(
             long handle, String uuid, String address, int port);
     public static native void hostManagerForgetCertificate(long handle, String uuid);
-    public static native void hostManagerSetServerCertificate(
-            long handle, String uuid, byte[] certDer);
+    public static native boolean hostManagerSavePairing(
+            long handle, String selectionJson, byte[] certDer);
     public static native void hostManagerRenameComputer(long handle, String uuid, String alias);
     public static native void hostManagerResetNetworkState(long handle, boolean available, long atMs);
+    public static native void hostManagerPollNow(long handle, String uuid);
     public static native void hostManagerInvalidateState(long handle, String uuid);
     public static native void hostManagerSetVpnActive(long handle, boolean active);
     public static native void hostManagerSetRemoteEndpoint(
@@ -119,6 +120,7 @@ public final class NightjarHostsJni {
     public static native String hostFlowPair(
             long httpHandle,
             long managerHandle,
+            String selectionJson,
             int pairingType,
             String pin,
             String passphrase,

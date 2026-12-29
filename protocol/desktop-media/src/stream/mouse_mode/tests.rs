@@ -1,5 +1,5 @@
 //! Tests for the mouse mode's pure parts: the cursor request, the window and PC mapping both ways
-//! (letterboxed, on a 2x display), the echo of a warp, a lock taken before the PC's first state,
+//! (letterboxed, on a 2x display), what a stick may move, a lock taken before the PC's first state,
 //! the carried lock, the motion queued at the switch to relative input and the Mouse line.
 
 use super::*;
@@ -13,6 +13,7 @@ fn ask() -> CursorAsk {
         host_shapes: true,
         host_position: true,
         sdl_cursor_shows: true,
+        overlay_only: false,
         kms_engaged: false,
         automatic: false,
     }
@@ -171,6 +172,7 @@ fn automatic_mode_asks_for_its_state_in_both_modes_while_it_can_run() {
 /// of bars each side.
 fn pillarboxed() -> PointerMap {
     PointerMap {
+        flipped: false,
         rect: (320.0, 0.0, 1920.0, 1080.0),
         density: 1.0,
         window: (2560.0, 1080.0),
@@ -181,6 +183,7 @@ fn pillarboxed() -> PointerMap {
 /// The same picture letterboxed on a 2x display: 1920x1200 window units, 3840x2400 render pixels.
 fn letterboxed_hidpi() -> PointerMap {
     PointerMap {
+        flipped: false,
         rect: (0.0, 120.0, 3840.0, 2160.0),
         density: 2.0,
         window: (1920.0, 1200.0),
@@ -230,6 +233,7 @@ fn the_local_pointer_counts_only_over_the_picture() {
     assert_eq!(hidpi.local(960.0, 1250.0), None, "past the window");
     // Fill crops the picture: the part past the window is not under the pointer.
     let filled = PointerMap {
+        flipped: false,
         rect: (-240.0, 0.0, 2400.0, 1350.0),
         density: 1.0,
         window: (1920.0, 1080.0),
@@ -306,22 +310,15 @@ fn a_clip_maps_to_a_window_rect_inside_the_picture() {
 }
 
 #[test]
-fn only_the_motion_right_after_a_warp_can_be_its_own() {
-    let mut auto = AutoMouse::new((1920, 1080), None);
-    assert!(!auto.take_warp_echo((10.0, 10.0)), "no warp");
-    auto.warp_echo = Some((100.0, 200.0));
-    assert!(auto.take_warp_echo((100.4, 199.0)));
-    assert!(!auto.take_warp_echo((100.0, 200.0)), "taken once");
-    auto.warp_echo = Some((100.0, 200.0));
-    assert!(
-        !auto.take_warp_echo((140.0, 200.0)),
-        "the player moved first"
-    );
-    assert_eq!(
-        auto.warp_echo, None,
-        "and the warp's motion is no longer looked for"
-    );
-    assert!(is_warp_echo((0.0, 0.0), (1.5, -1.5)) && !is_warp_echo((0.0, 0.0), (1.6, 0.0)));
+fn a_stick_puts_the_pointer_on_every_pixel_of_the_display() {
+    let map = letterboxed_hidpi();
+    let step = |norm| map.stick_point((norm, 32768)).0;
+    let points: std::collections::BTreeSet<_> =
+        (0..=65535).map(|norm| (step(norm) * 2.0) as i32).collect();
+    assert_eq!(points.len(), 3840, "every pixel at 200 %");
+    assert_eq!(map.stick_point((0, 0)), (0.0, 60.0));
+    assert_eq!(map.stick_point((65535, 65535)), (1919.5, 1139.5));
+    assert_eq!(map.nearest(5.0, 10.0).1, 0, "from the bar into the picture");
 }
 
 #[test]
@@ -386,6 +383,27 @@ fn states_wait_for_the_pass_in_order_and_bounded() {
     );
 }
 
+/// Statistics is short: that the mode follows the PC's cursor is the usual, a lock or a mode that
+/// cannot switch is worth a line.
+#[test]
+fn statistics_names_the_mouse_mode_only_when_it_is_news() {
+    let decision = |mode, source| Decision {
+        mode,
+        source,
+        next_update_ms: None,
+    };
+    assert!(!MouseLine::Automatic(Decision::FALLBACK).notable());
+    for mode in [Mode::Absolute, Mode::Relative] {
+        assert!(!MouseLine::Automatic(decision(mode, Source::Automatic)).notable());
+        assert!(MouseLine::Automatic(decision(mode, Source::Locked)).notable());
+    }
+    for why in [Blocked::Pc, Blocked::LocalCursorOff, Blocked::DirectScanout] {
+        for absolute in [true, false] {
+            assert!(MouseLine::Plain { absolute, why }.notable());
+        }
+    }
+}
+
 #[test]
 fn the_mouse_line_names_the_mode_and_why() {
     let decision = |mode, source| Decision {
@@ -394,66 +412,70 @@ fn the_mouse_line_names_the_mode_and_why() {
         next_update_ms: None,
     };
     assert_eq!(
-        mouse_line(MouseLine::Automatic(Decision::FALLBACK)),
+        mouse_line(Wording::English, MouseLine::Automatic(Decision::FALLBACK)),
         "captured (waiting for the PC)"
     );
     assert_eq!(
-        mouse_line(MouseLine::Automatic(decision(
-            Mode::Absolute,
-            Source::Automatic
-        ))),
+        mouse_line(
+            Wording::English,
+            MouseLine::Automatic(decision(Mode::Absolute, Source::Automatic))
+        ),
         "automatic, desktop pointer"
     );
     assert_eq!(
-        mouse_line(MouseLine::Automatic(decision(
-            Mode::Relative,
-            Source::Automatic
-        ))),
+        mouse_line(
+            Wording::English,
+            MouseLine::Automatic(decision(Mode::Relative, Source::Automatic))
+        ),
         "automatic, captured"
     );
     assert_eq!(
-        mouse_line(MouseLine::Automatic(decision(
-            Mode::Absolute,
-            Source::Locked
-        ))),
+        mouse_line(
+            Wording::English,
+            MouseLine::Automatic(decision(Mode::Absolute, Source::Locked))
+        ),
         "desktop pointer (locked)"
     );
     assert_eq!(
-        mouse_line(MouseLine::Automatic(decision(
-            Mode::Relative,
-            Source::Locked
-        ))),
+        mouse_line(
+            Wording::English,
+            MouseLine::Automatic(decision(Mode::Relative, Source::Locked))
+        ),
         "captured (locked)"
     );
     assert_eq!(
-        mouse_line(MouseLine::Plain {
-            absolute: false,
-            why: Blocked::Pc
-        }),
+        mouse_line(
+            Wording::English,
+            MouseLine::Plain {
+                absolute: false,
+                why: Blocked::Pc
+            }
+        ),
         "captured (this PC can't switch it)"
     );
     assert_eq!(
-        mouse_line(MouseLine::Plain {
-            absolute: false,
-            why: Blocked::LocalCursorOff
-        }),
+        mouse_line(
+            Wording::English,
+            MouseLine::Plain {
+                absolute: false,
+                why: Blocked::LocalCursorOff
+            }
+        ),
         "captured (Local cursor is off)"
     );
     // Locked with the hotkey before the PC's first state: the lock, not the wait.
     assert_eq!(
-        mouse_line(MouseLine::Automatic(effective(
-            Decision::FALLBACK,
-            Some(Mode::Absolute),
-            None
-        ))),
+        mouse_line(
+            Wording::English,
+            MouseLine::Automatic(effective(Decision::FALLBACK, Some(Mode::Absolute), None))
+        ),
         "desktop pointer (locked)"
     );
     assert_eq!(
-        mouse_line(MouseLine::Automatic(effective(
-            Decision::FALLBACK,
-            Some(Mode::Relative),
-            None
-        ))),
+        mouse_line(
+            Wording::English,
+            MouseLine::Automatic(effective(Decision::FALLBACK, Some(Mode::Relative), None))
+        ),
         "captured (locked)"
     );
 }
@@ -545,7 +567,11 @@ fn a_released_desktop_pointer_comes_back_where_the_pointer_is() {
         Some(Mode::Relative),
         "a game's capture comes back as capture"
     );
-    assert_eq!(resume_mode(true, Mode::Fallback), None, "nothing chosen yet: Captured");
+    assert_eq!(
+        resume_mode(true, Mode::Fallback),
+        None,
+        "nothing chosen yet: Captured"
+    );
     assert_eq!(
         resume_mode(false, Mode::Absolute),
         None,
@@ -561,7 +587,8 @@ fn a_released_desktop_pointer_comes_back_where_the_pointer_is() {
     };
     let tolerance = (200, 200);
     let mut auto = AutoMouse::new((1920, 1080), None);
-    auto.policy.on_state(0, state(32768, 32768), None, tolerance);
+    auto.policy
+        .on_state(0, state(32768, 32768), None, tolerance);
     assert_eq!(auto.policy.decision().mode, Mode::Absolute);
     // Focus goes to another window: the request goes off.
     let last = auto.policy.decision().mode;
@@ -574,14 +601,15 @@ fn a_released_desktop_pointer_comes_back_where_the_pointer_is() {
         "desktop pointer while it waits for the PC"
     );
     assert_eq!(
-        mouse_line(MouseLine::Automatic(waiting)),
+        mouse_line(Wording::English, MouseLine::Automatic(waiting)),
         "automatic, desktop pointer"
     );
     // A click on the stream elsewhere: the pointer's position goes to the PC first.
     auto.policy.note_sent(10000, 50000);
     let pointer = Some((10000, 50000));
     assert_eq!(
-        auto.policy.on_state(20, state(65535, 32768), pointer, tolerance),
+        auto.policy
+            .on_state(20, state(65535, 32768), pointer, tolerance),
         None,
         "where the PC's cursor was left is not followed"
     );
@@ -591,7 +619,8 @@ fn a_released_desktop_pointer_comes_back_where_the_pointer_is() {
         "still desktop pointer: no switch, so no warp"
     );
     assert_eq!(
-        auto.policy.on_state(30, state(10000, 50000), pointer, tolerance),
+        auto.policy
+            .on_state(30, state(10000, 50000), pointer, tolerance),
         None,
         "the PC's cursor came to the pointer"
     );
@@ -621,11 +650,18 @@ fn queued_motion_never_overtakes_a_queued_click() {
         },
         "a click with no motion behind it holds nothing"
     );
-    assert_eq!(split_queued_motion(std::iter::empty()), QueuedMotion::default());
+    assert_eq!(
+        split_queued_motion(std::iter::empty()),
+        QueuedMotion::default()
+    );
 
     let mut auto = AutoMouse::new((1920, 1080), None);
     auto.after_clicks = split.after_clicks.into();
-    assert_eq!(auto.motion_after_click(90), None, "a click from before the switch");
+    assert_eq!(
+        auto.motion_after_click(90),
+        None,
+        "a click from before the switch"
+    );
     assert_eq!(auto.motion_after_click(100), Some((5.0, 0.0)));
     assert_eq!(auto.motion_after_click(110), None);
     // A click the stream never handled still lets its motion go with the next one.
@@ -676,7 +712,8 @@ fn queued_motion_recovery_stops_at_focus_loss_barriers() {
         ];
         let mut motions_counted = 0usize;
         let split = split_queued_motion(events.iter().map(|event| {
-            let (kind, is_motion) = super::super::automatic_mouse::classify_queued_event(event, false);
+            let (kind, is_motion) =
+                super::super::automatic_mouse::classify_queued_event(event, false);
             if is_motion {
                 motions_counted += 1;
             }
@@ -743,10 +780,18 @@ fn filter_held_button_prevents_mid_drag_return_to_absolute_on_queued_release() {
 
     // 2. Main loop dispatches queued Left-Up (SENT), emptying `mouse_down`, while Right is still
     //    filter-held: `mouse_buttons_changed` must still see `buttons_held == true`.
-    super::super::input::reconcile_sent_press(&mut mouse_down, 1, false, filter_buttons.contains(&1));
+    super::super::input::reconcile_sent_press(
+        &mut mouse_down,
+        1,
+        false,
+        filter_buttons.contains(&1),
+    );
     assert!(mouse_down.is_empty());
     let held_after_left_up = buttons_held(!mouse_down.is_empty(), !filter_buttons.is_empty());
-    assert!(held_after_left_up, "filter-held right button keeps drag active");
+    assert!(
+        held_after_left_up,
+        "filter-held right button keeps drag active"
+    );
     assert_eq!(
         auto.policy.set_buttons_held(35, held_after_left_up).mode,
         Mode::Relative,
@@ -754,9 +799,19 @@ fn filter_held_button_prevents_mid_drag_return_to_absolute_on_queued_release() {
     );
 
     // 3. Main loop dispatches queued Right-Down, then filter + main loop process Right-Up.
-    super::super::input::reconcile_sent_press(&mut mouse_down, 3, true, filter_buttons.contains(&3));
+    super::super::input::reconcile_sent_press(
+        &mut mouse_down,
+        3,
+        true,
+        filter_buttons.contains(&3),
+    );
     filter_buttons.remove(&3);
-    super::super::input::reconcile_sent_press(&mut mouse_down, 3, false, filter_buttons.contains(&3));
+    super::super::input::reconcile_sent_press(
+        &mut mouse_down,
+        3,
+        false,
+        filter_buttons.contains(&3),
+    );
     assert!(mouse_down.is_empty() && filter_buttons.is_empty());
     let held_after_right_up = buttons_held(!mouse_down.is_empty(), !filter_buttons.is_empty());
     assert!(!held_after_right_up);
@@ -779,6 +834,7 @@ fn automatic_mode_cursor_request_is_invariant_across_absolute_and_relative_trans
         host_shapes: true,
         host_position: true,
         sdl_cursor_shows: true,
+        overlay_only: false,
         kms_engaged: false,
         automatic: true,
     };
@@ -788,6 +844,47 @@ fn automatic_mode_cursor_request_is_invariant_across_absolute_and_relative_trans
     };
     assert_eq!(cursor_mode_asked(desktop), CursorMode::Automatic);
     assert_eq!(cursor_mode_asked(captured), CursorMode::Automatic);
+}
+
+/// Apple TV: UIKit shows no pointer, so the sprite is the cursor in absolute input too, and
+/// automatic mode is still negotiated.
+#[test]
+fn a_system_without_a_pointer_draws_the_sprite_in_both_modes() {
+    for absolute in [false, true] {
+        let manual = CursorAsk {
+            absolute,
+            overlay_only: true,
+            ..ask()
+        };
+        assert_eq!(cursor_mode_asked(manual), CursorMode::OverlaySprite);
+        for off in [
+            CursorAsk {
+                host_position: false,
+                ..manual
+            },
+            CursorAsk {
+                kms_engaged: true,
+                ..manual
+            },
+            CursorAsk {
+                setting: false,
+                ..manual
+            },
+            CursorAsk {
+                captured: false,
+                ..manual
+            },
+        ] {
+            assert_eq!(cursor_mode_asked(off), CursorMode::Off, "{off:?}");
+        }
+        assert_eq!(
+            cursor_mode_asked(CursorAsk {
+                automatic: true,
+                ..manual
+            }),
+            CursorMode::Automatic
+        );
+    }
 }
 
 #[test]
@@ -820,4 +917,189 @@ fn pointer_region_lock_confines_to_video_rect_and_releases_when_inactive() {
         Some((800, 270, 960, 540))
     );
     assert_eq!(map.effective_confinement(false, Some(sub_clip), true), None);
+}
+
+#[test]
+fn flipped_pointer_inverts_both_warps_and_clips_inside_the_picture() {
+    let map = PointerMap {
+        flipped: true,
+        ..pillarboxed()
+    };
+    assert_eq!(map.local(320.0, 0.0), Some((65535, 65535)));
+    assert_eq!(map.window_point((65535, 65535)), (320.0, 0.0));
+    assert_eq!(map.confinement([0, 0, 65535, 65535]), (320, 0, 1920, 1080));
+}
+
+const PRESS: CameraPress = CameraPress {
+    window: 7,
+    origin: (70.5, 96.0),
+};
+const FREE: HostState = HostState {
+    visible: true,
+    composited: false,
+    x_norm: 4096,
+    y_norm: 9000,
+    clip: None,
+};
+
+fn right_pressed() -> AutoMouse {
+    let mut auto = AutoMouse::new((1920, 1080), None);
+    auto.policy.on_state(0, FREE, None, (1, 1));
+    auto.press_right(PRESS);
+    auto.policy.set_buttons_held(1, true);
+    auto
+}
+
+fn captured_drag() -> AutoMouse {
+    let mut auto = right_pressed();
+    assert_eq!(auto.start_drag(2, (4.0, -1.0), || true), Some((4.0, -1.0)));
+    assert_eq!(auto.policy.decision().mode, Mode::Relative);
+    auto
+}
+
+#[test]
+fn camera_drag_plain_click_and_refused_capture_never_warp_or_claim_motion() {
+    let mut auto = right_pressed();
+    assert_eq!(auto.policy.decision().mode, Mode::Absolute);
+    assert_eq!(
+        auto.start_drag(2, (0.0, 0.0), || panic!("stationary click")),
+        None
+    );
+    assert_eq!(auto.finish_drag(3), None);
+    assert_eq!(
+        auto.start_drag(4, (1.0, 2.0), || panic!("already up")),
+        None
+    );
+
+    let mut auto = right_pressed();
+    assert_eq!(auto.start_drag(2, (1.0, 2.0), || false), None);
+    assert_eq!(auto.policy.decision().mode, Mode::Absolute);
+    assert_eq!(auto.start_drag(3, (3.0, 4.0), || panic!("no retry")), None);
+    assert_eq!(auto.finish_drag(4), None);
+}
+
+#[test]
+fn camera_drag_first_motion_and_mixed_buttons_restore_the_press_point() {
+    let mut auto = right_pressed();
+    let first = auto.start_drag(2, (4.0, -1.0), || true);
+    assert_eq!(first, Some((4.0, -1.0)));
+    assert_eq!(auto.policy.set_buttons_held(3, true).mode, Mode::Relative);
+    assert_eq!(
+        auto.policy.on_state(
+            3,
+            HostState {
+                x_norm: 50000,
+                ..FREE
+            },
+            None,
+            (1, 1)
+        ),
+        None
+    );
+    assert_eq!(auto.finish_drag(4), Some(PRESS));
+    assert_eq!(
+        auto.policy.set_buttons_held(4, true).mode,
+        Mode::Absolute,
+        "left still down"
+    );
+    assert_eq!(auto.finish_drag(5), None);
+    assert_eq!(auto.policy.set_buttons_held(5, false).mode, Mode::Absolute);
+}
+
+#[test]
+fn camera_drag_focus_loss_menu_and_reconnect_forget_the_gesture() {
+    for (focused, menu) in [(false, false), (true, true)] {
+        let mut auto = captured_drag();
+        assert_eq!(auto.capture_changed(2, true, true, false), None);
+        assert_eq!(auto.capture_changed(3, true, focused, menu), Some(PRESS));
+        assert_eq!(auto.camera, CameraDrag::Idle);
+        auto.press_right(PRESS);
+        auto.capture_changed(3, false, focused, menu);
+        auto.policy.set_unavailable(3);
+        auto.policy.on_state(4, FREE, None, (1, 1));
+        assert_eq!(
+            auto.start_drag(5, (3.0, 2.0), || panic!("stale press")),
+            None
+        );
+        assert_eq!(auto.policy.decision().mode, Mode::Absolute);
+    }
+    let old = captured_drag();
+    let mut new = AutoMouse::new(old.picture, old.policy.locked());
+    new.policy.on_state(4, FREE, None, (1, 1));
+    assert_eq!(new.camera, CameraDrag::Idle);
+    assert_eq!(new.policy.decision().mode, Mode::Absolute);
+}
+
+#[test]
+fn camera_drag_respects_manual_locks_and_a_game_that_takes_the_mouse() {
+    let mut auto = captured_drag();
+    assert_eq!(auto.policy.toggle_lock(3).unwrap().mode, Mode::Relative);
+    assert_eq!(auto.finish_drag(3), None);
+    assert_eq!(auto.policy.set_buttons_held(4, false).mode, Mode::Relative);
+    assert_eq!(auto.policy.locked(), Some(Mode::Relative));
+
+    let mut auto = captured_drag();
+    assert_eq!(auto.policy.flip_and_lock(3), Some(Mode::Absolute));
+    assert_eq!(auto.finish_drag(3), Some(PRESS));
+    auto.press_right(PRESS);
+    assert_eq!(auto.camera, CameraDrag::Idle);
+    assert_eq!(auto.policy.locked(), Some(Mode::Absolute));
+
+    let hidden = HostState {
+        visible: false,
+        ..FREE
+    };
+    let mut auto = right_pressed();
+    auto.policy.on_state(2, hidden, None, (1, 1));
+    assert_eq!(
+        auto.start_drag(3, (1.0, 2.0), || panic!("game owns the mouse")),
+        None
+    );
+    assert!(auto.policy.on_local_motion(3));
+
+    let mut auto = captured_drag();
+    auto.policy.on_state(3, hidden, None, (1, 1));
+    assert_eq!(auto.finish_drag(4), None);
+    assert_eq!(auto.policy.set_buttons_held(4, false).mode, Mode::Relative);
+}
+
+#[test]
+fn camera_drag_system_keys_release_disarms_the_press_before_capture_is_reapplied() {
+    let mut auto = right_pressed();
+    assert_eq!(auto.release_buttons(2), None);
+    assert_eq!(auto.capture_changed(3, true, true, false), None);
+    assert_eq!(
+        auto.start_drag(4, (6.0, 0.0), || panic!(
+            "synthetic right-up must disarm the drag"
+        )),
+        None
+    );
+    assert_eq!(auto.policy.decision().mode, Mode::Absolute);
+}
+
+#[test]
+fn camera_drag_fullscreen_releases_the_capture_before_the_next_motion() {
+    let mut auto = captured_drag();
+    assert_eq!(auto.release_buttons(3), Some(PRESS));
+    assert_eq!(auto.camera, CameraDrag::Idle);
+    assert_eq!(auto.policy.decision().mode, Mode::Absolute);
+    assert_eq!(
+        auto.finish_drag(4),
+        None,
+        "physical release cannot restore a stale point"
+    );
+}
+
+#[test]
+fn camera_drag_synthetic_release_respects_a_manual_lock_and_an_ordinary_press() {
+    let mut auto = captured_drag();
+    assert_eq!(auto.policy.toggle_lock(3).unwrap().mode, Mode::Relative);
+    assert_eq!(auto.release_buttons(4), None);
+    assert_eq!(auto.camera, CameraDrag::Idle);
+    assert_eq!(auto.policy.locked(), Some(Mode::Relative));
+    let mut ordinary = AutoMouse::new((1920, 1080), None);
+    ordinary.policy.on_state(0, FREE, None, (1, 1));
+    ordinary.policy.set_buttons_held(1, true);
+    assert_eq!(ordinary.release_buttons(2), None);
+    assert_eq!(ordinary.policy.decision().mode, Mode::Absolute);
 }

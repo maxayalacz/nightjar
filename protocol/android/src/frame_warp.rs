@@ -16,13 +16,18 @@
 //! than with another frame's.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
+use jni::JNIEnv;
+use jni::objects::JClass;
+use jni::sys::{jfloat, jint};
 use nightjar_core::control::ClientMessage;
 use nightjar_core::frame_warp::{
-    FLAT, FRAME_WARP_REQUEST_MESSAGE_TYPE, FrameWarp, Mask, Model, Status, Warp,
+    FLAT, FRAME_WARP_REQUEST_MESSAGE_TYPE, FrameWarp, Mask, Model, Scanout, Status, Warp,
 };
 use nightjar_core::frame_warp_v2::meta_flags;
+use rubylight_protocol::motion_cover::{MOTION_COVER_MESSAGE_TYPE, Request};
 
 use crate::engine;
 
@@ -35,16 +40,18 @@ pub const MASK_MAX_WIDTH: u16 = 1024;
 pub const FRAME_RING: usize = 128;
 
 /// [`FrameWarpApi::version`]; `frame_warp_api.h` checks it.
-pub const API_VERSION: u32 = 4;
+pub const API_VERSION: u32 = 5;
 /// The floats `warp` and `peek` write: the centre's shift as fractions of the picture (x, y) and
-/// in picture pixels (x, y), then the lens terms `[k.x, k.y, n.x, n.y]`
-/// (`nightjar_core::frame_warp::source`), then the shader row ([`Warp::v2`]: the edge fill's
-/// strength, the HUD probe's reach in mask cells, the confidence and the meta's flags).
-/// `frame_warp_api.h` and `MoonBridge` say the same.
+/// in picture pixels (x, y), then the lens terms `[k.x, k.y, h00, h11]`
+/// (`nightjar_core::frame_warp::source_homography`), then the shader row ([`Warp::v2`]: the edge
+/// fill's strength, the HUD probe's reach in mask cells, and the off-diagonal homography cross
+/// terms `[h01, h10]`). `frame_warp_api.h` and `MoonBridge` say the same.
 pub const WARP_FLOATS: usize = 12;
 /// What they write for a picture drawn as it is: no shift, through the lens of a flat picture, and
 /// a row of zeros (a shader reads no row without a shift).
-pub const WARP_STILL: [f32; WARP_FLOATS] = [0.0, 0.0, 0.0, 0.0, FLAT[0], FLAT[1], FLAT[2], FLAT[3], 0.0, 0.0, 0.0, 0.0];
+pub const WARP_STILL: [f32; WARP_FLOATS] = [
+    0.0, 0.0, 0.0, 0.0, FLAT[0], FLAT[1], FLAT[2], FLAT[3], 0.0, 0.0, 0.0, 0.0,
+];
 /// `warp` codes besides a mask generation (0 to 65535).
 pub const WARP_NO_MASK: i32 = -1;
 pub const WARP_INACTIVE: i32 = -2;
@@ -118,29 +125,73 @@ impl Default for FrameRing {
     }
 }
 
-static CURRENT: Mutex<Option<Arc<FrameWarp>>> = Mutex::new(None);
+/// The state for a stream that asks for Frame Warp, motion cover (`nightjar_core::motion_cover`),
+/// both or neither. The renderers draw motion cover as they draw Frame Warp.
+pub fn for_stream(warps: bool, covers: bool) -> Option<Arc<FrameWarp>> {
+    (warps || covers)
+        .then(|| FrameWarp::asking(warps.then_some(CONTROLLER), MASK_MAX_WIDTH, warps, covers))
+}
+
+struct Current {
+    warp: Option<Arc<FrameWarp>>,
+    scanout: Scanout,
+}
+
+static CURRENT: RwLock<Current> = RwLock::new(Current {
+    warp: None,
+    scanout: Scanout {
+        lead: Duration::ZERO,
+        rotation: None,
+    },
+});
 static FRAMES: Mutex<FrameRing> = Mutex::new(FrameRing::new());
 static DECLINED: AtomicBool = AtomicBool::new(false);
-/// Optional display scanout lead in microseconds (half refresh, capped at `MAX_SCANOUT_LEAD`).
-static SCANOUT_LEAD_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn read_current() -> RwLockReadGuard<'static, Current> {
+    CURRENT.read().unwrap_or_else(|p| p.into_inner())
+}
+
+fn write_current() -> RwLockWriteGuard<'static, Current> {
+    CURRENT.write().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Configures the forward prediction lead toward display scanout (microseconds, capped at
 /// `MAX_SCANOUT_LEAD`); 0 predicts for `Instant::now()`.
 pub fn set_scanout_lead_us(lead_us: u64) {
     let max_us = nightjar_core::frame_warp::MAX_SCANOUT_LEAD.as_micros() as u64;
-    SCANOUT_LEAD_US.store(lead_us.min(max_us), Ordering::Release);
+    write_current().scanout.lead = Duration::from_micros(lead_us.min(max_us));
+}
+
+/// Publish mode and orientation together on display changes, including fold and rotation.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarJni_frameWarpDisplay(
+    _: JNIEnv,
+    _: JClass,
+    refresh_hz: jfloat,
+    rotation: jint,
+) {
+    set_display(refresh_hz, rotation);
+}
+
+fn set_display(refresh_hz: f32, rotation: i32) {
+    write_current().scanout = Scanout {
+        lead: Scanout::midpoint(refresh_hz),
+        rotation: u8::try_from(rotation).ok().filter(|&turns| turns < 4),
+    };
 }
 
 /// The new stream's Frame Warp, or none; from before its video starts.
 pub fn begin(warp: Option<Arc<FrameWarp>>) {
     lock(&FRAMES).clear();
     DECLINED.store(false, Ordering::SeqCst);
-    SCANOUT_LEAD_US.store(0, Ordering::Release);
-    *lock(&CURRENT) = warp;
+    *write_current() = Current {
+        warp,
+        scanout: Scanout::default(),
+    };
 }
 
 /// The stream stopped.
@@ -149,13 +200,55 @@ pub fn end() {
 }
 
 pub fn current() -> Option<Arc<FrameWarp>> {
-    lock(&CURRENT).clone()
+    read_current().warp.clone()
 }
 
-/// Whether this stream draws with Frame Warp: it asked for it, and the host announced the
-/// request message. Known from the end of the RTSP handshake, so while the renderers start.
+/// Use the same scanout time as a camera peek without advancing the draw.
+pub(crate) fn residual_changed() -> bool {
+    let guard = read_current();
+    guard
+        .warp
+        .as_deref()
+        .is_some_and(|warp| warp.residual_changed(Instant::now() + guard.scanout.lead))
+}
+
+/// Motion beside the camera transform written to the renderer on its last draw.
+pub(crate) fn reprojection() -> nightjar_core::reprojection::Plan {
+    with_current(|warp| warp.map_or_else(Default::default, FrameWarp::reprojection))
+}
+
+/// Runs `f` with a shared borrow of the current stream's [`FrameWarp`], avoiding `Arc` refcount
+/// traffic on per-frame and per-vsync hot paths.
+pub fn with_current<R>(f: impl FnOnce(Option<&FrameWarp>) -> R) -> R {
+    let guard = read_current();
+    f(guard.warp.as_deref())
+}
+
+/// Whether this stream draws with Frame Warp or motion cover: it asked for it, and the host
+/// announced the request message. Known from the end of the RTSP handshake, so while the renderers
+/// start.
 pub fn offered() -> bool {
-    current().is_some() && engine::host_supports(FRAME_WARP_REQUEST_MESSAGE_TYPE)
+    warp_offered()
+        || with_current(|warp| warp.is_some_and(FrameWarp::covers))
+            && engine::host_supports(MOTION_COVER_MESSAGE_TYPE)
+}
+
+/// [`offered`] for Frame Warp itself.
+fn warp_offered() -> bool {
+    with_current(|warp| warp.is_some_and(FrameWarp::warps))
+        && engine::host_supports(FRAME_WARP_REQUEST_MESSAGE_TYPE)
+}
+
+/// Tells the host to stop what this stream asked it for.
+fn stop(warp: &FrameWarp) {
+    if warp.warps() {
+        engine::send(ClientMessage::FrameWarpRequest(warp.request(false)));
+    }
+    if warp.covers() {
+        engine::send(ClientMessage::MotionCoverRequest(Request {
+            enabled: false,
+        }));
+    }
 }
 
 /// The renderer cannot draw Frame Warp for this stream (HDR without Vulkan, full chroma, a
@@ -168,7 +261,7 @@ pub fn decline() {
     if let Some(warp) = current()
         && engine::session_id().is_some()
     {
-        engine::send(ClientMessage::FrameWarpRequest(warp.request(false)));
+        stop(&warp);
     }
 }
 
@@ -180,7 +273,7 @@ pub fn declined() -> bool {
 /// repeated stop is harmless.
 pub fn after_start() {
     if let (true, Some(warp)) = (declined(), current()) {
-        engine::send(ClientMessage::FrameWarpRequest(warp.request(false)));
+        stop(&warp);
     }
 }
 
@@ -198,20 +291,26 @@ pub fn frame_for_pts(pts_us: i64) -> Option<u32> {
 /// rest of the picture is turned through, then the shader row ([`WARP_FLOATS`]).
 /// Inactive without a stream's Frame Warp or a frame number.
 pub fn warp_for(frame: Option<u32>) -> (i32, [f32; WARP_FLOATS]) {
-    let lead = std::time::Duration::from_micros(SCANOUT_LEAD_US.load(Ordering::Acquire));
-    match (current(), frame) {
-        (Some(warp), Some(frame)) => encode_warp(&warp.warp_with_lead(frame, lead)),
-        _ => (WARP_INACTIVE, WARP_STILL),
+    let Some(frame) = frame else {
+        return (WARP_INACTIVE, WARP_STILL);
+    };
+    let guard = read_current();
+    match guard.warp.as_deref() {
+        Some(warp) => encode_warp(&warp.warp_for_scanout(frame, Instant::now(), guard.scanout)),
+        None => (WARP_INACTIVE, WARP_STILL),
     }
 }
 
 /// As [`warp_for`], without counting it in the statistics: for a renderer deciding whether to
 /// draw the picture on screen again. A redraw that follows calls [`warp_for`] for what it draws.
 pub fn peek_for(frame: Option<u32>) -> (i32, [f32; WARP_FLOATS]) {
-    let lead = std::time::Duration::from_micros(SCANOUT_LEAD_US.load(Ordering::Acquire));
-    match (current(), frame) {
-        (Some(warp), Some(frame)) => encode_warp(&warp.peek_with_lead(frame, lead)),
-        _ => (WARP_INACTIVE, WARP_STILL),
+    let Some(frame) = frame else {
+        return (WARP_INACTIVE, WARP_STILL);
+    };
+    let guard = read_current();
+    match guard.warp.as_deref() {
+        Some(warp) => encode_warp(&warp.peek_for_scanout(frame, Instant::now(), guard.scanout)),
+        None => (WARP_INACTIVE, WARP_STILL),
     }
 }
 
@@ -219,15 +318,24 @@ pub fn peek_for(frame: Option<u32>) -> (i32, [f32; WARP_FLOATS]) {
 /// one: a renderer that kept it from its last draw knows, without asking for a shift, whether
 /// input was sent since.
 pub fn input_seq() -> u32 {
-    lock(&CURRENT).as_ref().map_or(0, |warp| warp.input_seq())
+    with_current(|warp| warp.map_or(0, FrameWarp::input_seq))
 }
 
-/// Whether the tracked right stick is deflected, whose turn grows without new input; false
-/// without a stream.
+/// Whether Frame Warp moves the camera now: the shared rule (`FrameWarp::leads`), false without
+/// a stream or with motion cover alone.
+pub fn leads() -> bool {
+    with_current(|warp| warp.is_some_and(FrameWarp::leads))
+}
+
+/// Whether the shift may change without new input: the tracked right stick is deflected, whose
+/// turn grows, or the picture on the screen may have to stand in for a later one that is missing
+/// (motion cover); false without a stream.
 pub fn stick_deflected() -> bool {
-    lock(&CURRENT)
-        .as_ref()
-        .is_some_and(|warp| warp.stick_deflected())
+    with_current(|warp| warp.is_some_and(moves_by_itself))
+}
+
+fn moves_by_itself(warp: &FrameWarp) -> bool {
+    warp.stick_deflected() || warp.cover_watches()
 }
 
 /// [`input_state`]'s bit set while the stick is deflected; the input count is the low 32 bits.
@@ -236,9 +344,9 @@ pub const INPUT_STICK_DEFLECTED: i64 = 1 << 32;
 /// [`input_seq`] and [`stick_deflected`] in one value, for Java's redraws between pictures to
 /// read with one call: the count in the low 32 bits, [`INPUT_STICK_DEFLECTED`] while deflected.
 pub fn input_state() -> i64 {
-    let guard = lock(&CURRENT);
-    match guard.as_ref() {
-        Some(warp) => pack_input_state(warp.input_seq(), warp.stick_deflected()),
+    let guard = read_current();
+    match guard.warp.as_deref() {
+        Some(warp) => pack_input_state(warp.input_seq(), moves_by_itself(warp)),
         None => 0,
     }
 }
@@ -253,15 +361,55 @@ pub fn encode_warp(warp: &Warp) -> (i32, [f32; WARP_FLOATS]) {
         // return WARP_NO_MASK + identity WARP_STILL so Android renderers keep FrameWarpDrawn armed
         // for inter-frame 120 Hz reprojection on the start of the next turn without extra shader work.
         return (
-            if warp.armed { WARP_NO_MASK } else { WARP_INACTIVE },
+            if warp.armed {
+                WARP_NO_MASK
+            } else {
+                WARP_INACTIVE
+            },
             WARP_STILL,
         );
     }
     let code = warp.mask_generation.map_or(WARP_NO_MASK, i32::from);
-    let [kx, ky, nx, ny] = warp.lens;
-    let [edge, probe, confidence, flags] = warp.v2;
-    (code, [warp.uv[0], warp.uv[1], warp.pixels[0], warp.pixels[1], kx, ky, nx, ny, edge, probe, confidence, flags])
+    let [kx, ky, h00, h11] = warp.lens;
+    let [edge, probe, h01, h10] = warp.v2;
+    (
+        code,
+        [
+            warp.uv[0],
+            warp.uv[1],
+            warp.pixels[0],
+            warp.pixels[1],
+            kx,
+            ky,
+            h00,
+            h11,
+            edge,
+            probe,
+            h01,
+            h10,
+        ],
+    )
 }
+
+/// 4-bit to 4-byte expansion table (`CELL_CLEAR = 0`, `CELL_SET = 255`) in little-endian lane order.
+const NIBBLE_TO_R8: [u32; 16] = [
+    0x0000_0000,
+    0x0000_00FF,
+    0x0000_FF00,
+    0x0000_FFFF,
+    0x00FF_0000,
+    0x00FF_00FF,
+    0x00FF_FF00,
+    0x00FF_FFFF,
+    0xFF00_0000,
+    0xFF00_00FF,
+    0xFF00_FF00,
+    0xFF00_FFFF,
+    0xFFFF_0000,
+    0xFFFF_00FF,
+    0xFFFF_FF00,
+    0xFFFF_FFFF,
+];
 
 /// Writes `mask` as one byte per cell, [`CELL_SET`] or [`CELL_CLEAR`], rows from the top, into
 /// `out`; false if `out` is shorter than width times height.
@@ -274,16 +422,49 @@ pub fn pack_r8(mask: &Mask, out: &mut [u8]) -> bool {
     if out.len() < cells {
         return false;
     }
+    if cells == 0 {
+        return true;
+    }
     let stride = Mask::stride(mask.width);
-    for (y, row) in out[..cells]
-        .chunks_exact_mut(width.max(1))
-        .enumerate()
-        .take(height)
-    {
-        let words = mask.words.get(y * stride..(y + 1) * stride).unwrap_or(&[]);
-        for (x, cell) in row.iter_mut().enumerate() {
-            let set = words.get(x / 32).is_some_and(|&w| (w >> (x % 32)) & 1 != 0);
-            *cell = if set { CELL_SET } else { CELL_CLEAR };
+    let full_words = width / 32;
+    for (y, row) in out[..cells].chunks_exact_mut(width).enumerate() {
+        let Some(words) = mask.words.get(y * stride..(y + 1) * stride) else {
+            row.fill(CELL_CLEAR);
+            continue;
+        };
+        let mut x = 0usize;
+        let word_count = full_words.min(words.len());
+        for &word in &words[..word_count] {
+            let dst = &mut row[x..x + 32];
+            if word == 0 {
+                dst.fill(CELL_CLEAR);
+            } else if word == u32::MAX {
+                dst.fill(CELL_SET);
+            } else {
+                let mut w = word;
+                for quad in dst.as_chunks_mut::<4>().0 {
+                    *quad = NIBBLE_TO_R8[(w & 0xF) as usize].to_le_bytes();
+                    w >>= 4;
+                }
+            }
+            x += 32;
+        }
+        if x < width {
+            let word = words.get(full_words).copied().unwrap_or(0);
+            let tail = &mut row[x..];
+            if word == 0 {
+                tail.fill(CELL_CLEAR);
+            } else if word == u32::MAX {
+                tail.fill(CELL_SET);
+            } else {
+                for (bit, cell) in tail.iter_mut().enumerate() {
+                    *cell = if (word >> bit) & 1 != 0 {
+                        CELL_SET
+                    } else {
+                        CELL_CLEAR
+                    };
+                }
+            }
         }
     }
     true
@@ -313,8 +494,8 @@ pub fn status(numbers: &mut [f32; STATUS_NUMBERS]) -> i32 {
     let warp = current();
     let status = warp.as_ref().map(|w| w.status());
     status_numbers(
-        warp.is_some(),
-        offered(),
+        warp.is_some_and(|warp| warp.warps()),
+        warp_offered(),
         declined(),
         status.as_ref(),
         numbers,
@@ -429,8 +610,10 @@ pub struct FrameWarpApi {
     /// [`input_seq`]: read before a draw's `warp`, so a redraw between pictures can tell, without
     /// a `peek`, that no input was sent since.
     pub input_seq: extern "C" fn() -> u32,
-    /// [`stick_deflected`]: 1 while the tracked right stick is deflected, else 0.
+    /// [`stick_deflected`]: 1 while the shift may change without new input, else 0.
     pub stick_deflected: extern "C" fn() -> i32,
+    /// [`leads`]: 1 while Frame Warp moves the camera (locked or fading), else 0.
+    pub leads: extern "C" fn() -> i32,
 }
 
 pub static API: FrameWarpApi = FrameWarpApi {
@@ -441,6 +624,7 @@ pub static API: FrameWarpApi = FrameWarpApi {
     peek: api_peek,
     input_seq: api_input_seq,
     stick_deflected: api_stick_deflected,
+    leads: api_leads,
 };
 
 extern "C" fn api_frame_for_pts(pts_us: i64) -> i64 {
@@ -453,6 +637,10 @@ extern "C" fn api_input_seq() -> u32 {
 
 extern "C" fn api_stick_deflected() -> i32 {
     i32::from(stick_deflected())
+}
+
+extern "C" fn api_leads() -> i32 {
+    i32::from(leads())
 }
 
 /// # Safety
@@ -491,8 +679,7 @@ unsafe extern "C" fn api_mask(
     cells: *mut u8,
     capacity: usize,
 ) -> i32 {
-    let warp = current();
-    let mask = match mask_update(warp.as_deref(), known) {
+    let mask = match with_current(|warp| mask_update(warp, known)) {
         MaskUpdate::Unchanged => return MASK_UNCHANGED,
         MaskUpdate::Cleared => return MASK_CLEARED,
         MaskUpdate::New(mask) => mask,

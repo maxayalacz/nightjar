@@ -94,8 +94,8 @@ public class DialogGlassTest {
     @Test
     public void oneMoonOneControl() {
         AlertDialog dialog = confirm();
-        assertEquals(R.drawable.dialog_button_moon, backgroundOf(dialog.getButton(DialogInterface.BUTTON_POSITIVE)));
-        assertEquals(R.drawable.dialog_button_control, backgroundOf(dialog.getButton(DialogInterface.BUTTON_NEGATIVE)));
+        assertEquals(R.drawable.button_moon, backgroundOf(dialog.getButton(DialogInterface.BUTTON_POSITIVE)));
+        assertEquals(R.drawable.button_control, backgroundOf(dialog.getButton(DialogInterface.BUTTON_NEGATIVE)));
     }
 
     /** Day's Approve, off, passed for Deny beside it; night's nearly vanished. Off, the moon's ink gives way to the dimmed one. */
@@ -114,7 +114,7 @@ public class DialogGlassTest {
         AlertDialog dialog = confirm();
         UiHelper.markDestructive(dialog);
         Button confirm = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
-        assertEquals(R.drawable.dialog_button_danger, backgroundOf(confirm));
+        assertEquals(R.drawable.button_danger, backgroundOf(confirm));
         assertFalse("a pad starts on the way out", confirm.isFocusedByDefault());
         assertTrue(dialog.getButton(DialogInterface.BUTTON_NEGATIVE).isFocusedByDefault());
     }
@@ -135,7 +135,7 @@ public class DialogGlassTest {
                 .setPositiveButton("Go", null).setNegativeButton("Cancel", null).show();
         assertFalse(dialog.getButton(DialogInterface.BUTTON_POSITIVE).isFocusedByDefault());
         assertTrue(dialog.getButton(DialogInterface.BUTTON_NEGATIVE).isFocusedByDefault());
-        assertEquals(R.drawable.dialog_button_moon, backgroundOf(dialog.getButton(DialogInterface.BUTTON_POSITIVE)));
+        assertEquals(R.drawable.button_moon, backgroundOf(dialog.getButton(DialogInterface.BUTTON_POSITIVE)));
     }
 
     /** Every confirmation that ends or loses something, by the words of its builder: none may lose the first focus to the moon. */
@@ -180,15 +180,17 @@ public class DialogGlassTest {
     }
 
     @Test
-    public void aDialogSetAfterItsBuilderStillHasItsButtons() {
-        // The builder creates the views for the capsule bar, so a later setButton would be lost: nothing may do that.
+    public void anErrorKeepsOneFocusedActionAfterTheBuilderRuns() {
         com.limelight.utils.Dialog.displayDialog(activity, "Title", "Message", false);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
-        android.app.Dialog shown = org.robolectric.shadows.ShadowDialog.getLatestDialog();
-        Button ok = ((AlertDialog) shown).getButton(DialogInterface.BUTTON_POSITIVE);
+        AlertDialog shown = (AlertDialog) org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        Button ok = shown.getButton(DialogInterface.BUTTON_POSITIVE);
         assertEquals(View.VISIBLE, ok.getVisibility());
         assertEquals(activity.getString(android.R.string.ok), ok.getText().toString());
-        assertEquals(View.VISIBLE, ((AlertDialog) shown).getButton(DialogInterface.BUTTON_NEUTRAL).getVisibility());
+        assertEquals(R.drawable.button_moon, backgroundOf(ok));
+        assertTrue(ok.hasFocus());
+        assertFalse(shown.getButton(DialogInterface.BUTTON_NEGATIVE).isShown());
+        assertFalse(shown.getButton(DialogInterface.BUTTON_NEUTRAL).isShown());
         com.limelight.utils.Dialog.closeDialogs(activity);
     }
 
@@ -216,7 +218,7 @@ public class DialogGlassTest {
         // Inflating resolves every theme attribute the capsules and rows use: the stream's theme has to carry them too.
         AlertDialog dialog = new NavigationDialogBuilder(stream).setTitle("Stream").setMessage("Ended")
                 .setPositiveButton("Reconnect", null).setNegativeButton("Disconnect", null).show();
-        assertEquals(R.drawable.dialog_button_moon, backgroundOf(dialog.getButton(DialogInterface.BUTTON_POSITIVE)));
+        assertEquals(R.drawable.button_moon, backgroundOf(dialog.getButton(DialogInterface.BUTTON_POSITIVE)));
         new NavigationDialogBuilder(stream).setItems(new CharSequence[] {"One"}, null).show();
     }
 

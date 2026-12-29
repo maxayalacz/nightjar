@@ -64,10 +64,11 @@ public abstract class SettingsRootFragment extends PreferenceFragment {
         Context context = getActivity();
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         PreferenceConfiguration config = PreferenceConfiguration.readPreferences(context);
+        config.limitBitrateToCodec();
         String bitrate = config.bitrate % 1000 == 0 ? Integer.toString(config.bitrate / 1000) :
                 String.format(Locale.getDefault(), "%.1f", config.bitrate / 1000f);
         findPreference("video").setSummary(getString(R.string.settings_section_video_summary,
-                config.width * 9 == config.height * 16 ? config.height + "p" : config.width + "×" + config.height,
+                config.width + " × " + config.height,
                 config.fps + " " + getString(R.string.fps_suffix_fps),
                 bitrate + " " + getString(R.string.suffix_seekbar_bitrate_mbps),
                 StreamSettings.entryFor(context, R.array.video_format_names, R.array.video_format_values,
@@ -89,9 +90,9 @@ public abstract class SettingsRootFragment extends PreferenceFragment {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // One order on every screen, starting on Recommended at the top of the rail.
+        // Customized settings follows the first page and lists only current changes.
         addPreferencesFromResource(R.xml.preferences_root);
-        StreamSettingsChrome.stylePreferences(getPreferenceScreen(), getActivity());
+        addView(SettingsCustomized.SECTION, -1);
         for (int i = 0; i < getPreferenceScreen().getPreferenceCount(); i++) {
             Preference row = getPreferenceScreen().getPreference(i);
             // A row taken out keeps its place for when it comes back.
@@ -112,7 +113,7 @@ public abstract class SettingsRootFragment extends PreferenceFragment {
             row.setIcon(SettingsRail.iconOf(key));
             row.setOnPreferenceClickListener(preference -> {
                 ListView list = (ListView) getView().findViewById(android.R.id.list);
-                ((StreamSettings) getActivity()).activateSection(key, list.hasFocus());
+                ((StreamSettings) getActivity()).activateSection(key, onKeys(list));
                 return true;
             });
         }
@@ -124,6 +125,27 @@ public abstract class SettingsRootFragment extends PreferenceFragment {
             startActivity(new Intent(getActivity(), StreamProfilesActivity.class));
             return true;
         });
+    }
+
+    private void addView(String section, int order) {
+        Preference row = new Preference(getActivity());
+        row.setPersistent(false);
+        row.setKey(section);
+        row.setTitle(StreamSettings.sectionTitle(section));
+        row.setIcon(SettingsRail.iconOf(section));
+        row.setLayoutResource(StreamSettingsChrome.sectionLayout(getActivity()));
+        row.setOrder(order);
+        row.setOnPreferenceClickListener(clicked -> {
+            ListView list = getView().findViewById(android.R.id.list);
+            ((StreamSettings) getActivity()).activateSection(section, onKeys(list));
+            return true;
+        });
+        getPreferenceScreen().addPreference(row);
+    }
+
+    /** Whether a click on the list came from the keys: it keeps their focus under a finger too, whose tap only shows the section. */
+    private static boolean onKeys(ListView list) {
+        return list.hasFocus() && !list.isInTouchMode();
     }
 
     @Override
@@ -261,6 +283,14 @@ public abstract class SettingsRootFragment extends PreferenceFragment {
             activity.markSection();
         } else {
             activity.searchResultKey = null;
+            // Back from a section returns to its row.
+            final ListView backList = getView().findViewById(android.R.id.list);
+            String left = activity.nav.leftSection;
+            activity.nav.leftSection = null;
+            if (left != null) backList.post(() -> {
+                int position = positionOf(backList, left);
+                if (position >= 0 && !backList.isInTouchMode()) StreamSettingsNavigation.selectInPlace(backList, position);
+            });
         }
     }
 

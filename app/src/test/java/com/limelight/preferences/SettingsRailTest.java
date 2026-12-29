@@ -122,11 +122,25 @@ public class SettingsRailTest {
         StreamSettings screen = open(Motion.FULL);
         View bar = screen.findViewById(R.id.settings_rail_bar);
         assertEquals(View.VISIBLE, bar.getVisibility());
-        assertEquals("a TV opens on Recommended", middleOf(screen, "simple"), barMiddle(screen), 1f);
+        assertEquals("a TV opens on Essentials", middleOf(screen, "essentials"), barMiddle(screen), 1f);
         assertFalse(rail(screen).sliding());
         // nightjar#7: the first focus is on that row too, not on Search above it.
-        assertEquals(StreamSettings.RootFragment.positionOf(sections(screen), "simple"), sections(screen).getSelectedItemPosition());
-        assertEquals("the sky is the page's canvas", View.VISIBLE, screen.findViewById(R.id.settings_sky).getVisibility());
+        assertEquals(StreamSettings.RootFragment.positionOf(sections(screen), "essentials"), sections(screen).getSelectedItemPosition());
+    }
+
+    /** Rows that glide when More settings unfolds: the fill stays under its icon and title. */
+    @Test
+    public void theBarGoesWithARowThatGlides() {
+        StreamSettings screen = open(Motion.FULL);
+        ListView list = sections(screen);
+        View row = list.getChildAt(StreamSettings.RootFragment.positionOf(list, "essentials") - list.getFirstVisiblePosition());
+        float place = barMiddle(screen);
+        row.setTranslationY(40f);
+        layOut(screen);
+        assertEquals(place + 40f, barMiddle(screen), 0.5f);
+        row.setTranslationY(0f);
+        layOut(screen);
+        assertEquals(place, barMiddle(screen), 0.5f);
     }
 
     @Test
@@ -187,7 +201,7 @@ public class SettingsRailTest {
         PreferenceManager.getDefaultSharedPreferences(RuntimeEnvironment.getApplication()).edit().putBoolean(SettingRules.SHOW_DEBUG, true).commit();
         StreamSettings screen = open(Motion.FULL);
         ListView list = sections(screen);
-        for (String key : new String[] {"simple", "input", "stream_profiles", "video", "display", "controller", "audio", "streaming", "app", "advanced", "debug"}) {
+        for (String key : new String[] {"essentials", "input", "stream_profiles", "video", "display", "controller", "audio", "streaming", "app", "advanced", "debug"}) {
             reveal(screen, key);
             View row = list.getChildAt(StreamSettings.RootFragment.positionOf(list, key) - list.getFirstVisiblePosition());
             assertNotNull(key, row);
@@ -197,9 +211,9 @@ public class SettingsRailTest {
         }
         assertTrue("Controller and Touch & keyboard have distinct icons",
                 SettingsRail.iconOf("controller") != SettingsRail.iconOf("input"));
-        reveal(screen, "simple");
+        reveal(screen, "essentials");
         assertTrue("the shown section's row is the filled pill", list.getChildAt(
-                StreamSettings.RootFragment.positionOf(list, "simple") - list.getFirstVisiblePosition()).isActivated());
+                StreamSettings.RootFragment.positionOf(list, "essentials") - list.getFirstVisiblePosition()).isActivated());
     }
 
     @Test
@@ -236,10 +250,10 @@ public class SettingsRailTest {
         settle(screen);
         java.util.List<Integer> layouts = headingLayouts(pane.getPreferenceScreen(), new java.util.ArrayList<>());
         assertTrue("the display section has headed groups", !layouts.isEmpty());
-        for (int layout : layouts) assertEquals(R.layout.settings_category_tv, layout);
+        for (int layout : layouts) assertTrue(layout == R.layout.settings_category || layout == R.layout.settings_category_first);
 
         android.widget.TextView heading = (android.widget.TextView) screen.getLayoutInflater()
-                .inflate(R.layout.settings_category_tv, null, false);
+                .inflate(R.layout.settings_category, null, false);
         assertNull("no capitals", heading.getTransformationMethod());
         assertEquals(0f, heading.getLetterSpacing(), 0f);
         assertEquals(screen.getResources().getDimension(R.dimen.nj_type_section_size), heading.getTextSize(), 0.5f);
@@ -255,5 +269,20 @@ public class SettingsRailTest {
         } finally {
             host.pause().stop().destroy();
         }
+    }
+
+    @Test
+    public void settingsGearAndAppGridIconsInflateAtMatchingSize() {
+        StreamSettings screen = open(Motion.FULL);
+        android.graphics.drawable.Drawable pcs = screen.getDrawable(R.drawable.ic_glass_pcs);
+        android.graphics.drawable.Drawable gear = screen.getDrawable(R.drawable.ic_glass_settings);
+        android.graphics.drawable.Drawable appIcon = screen.getDrawable(R.drawable.ic_app);
+        assertNotNull(pcs);
+        assertNotNull(gear);
+        assertNotNull(appIcon);
+        assertEquals(pcs.getIntrinsicWidth(), gear.getIntrinsicWidth());
+        assertEquals(pcs.getIntrinsicHeight(), gear.getIntrinsicHeight());
+        assertEquals(pcs.getIntrinsicWidth(), appIcon.getIntrinsicWidth());
+        assertEquals(pcs.getIntrinsicHeight(), appIcon.getIntrinsicHeight());
     }
 }

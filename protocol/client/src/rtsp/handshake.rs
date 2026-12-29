@@ -46,18 +46,23 @@ impl Stage {
     }
 }
 
-/// The socket-free handshake. Alternate [`Handshake::next_request`] and
-/// [`Handshake::handle_response`], one TCP connection per request read to EOF, then call
-/// [`Handshake::finish`].
+/// The socket-free handshake. Alternate [`Handshake::next_requests`] and
+/// [`Handshake::handle_responses`], one TCP connection per request read to EOF, then call
+/// [`Handshake::finish`]. [`Handshake::next_request`] and [`Handshake::handle_response`] do the
+/// same one request at a time, with any host.
 pub struct Handshake {
     address: IpAddr,
     rtsp_port: u16,
     url_address: String,
     target_url: String,
     sequence: u32,
+    /// The CSeq the answer handled next must carry.
+    expected_cseq: i32,
     cipher: Option<RtspCipher>,
     stage: Stage,
     awaiting: bool,
+    /// How many requests [`Self::next_requests`] handed out that are not answered yet.
+    together: usize,
     server_codec_mode_support: u32,
     mic_wanted: bool,
     mic_offered_port: u16,
@@ -153,9 +158,11 @@ impl Handshake {
             url_address,
             target_url,
             sequence: 1,
+            expected_cseq: 0,
             cipher,
             stage: Stage::Options,
             awaiting: false,
+            together: 0,
             server_codec_mode_support: params.server_codec_mode_support,
             mic_wanted: false,
             mic_offered_port: 0,
@@ -200,11 +207,14 @@ impl Handshake {
                 control_connect_data: 0,
                 sdp: String::new(),
                 host_packed444_modes: 0,
+                host_dolby: 0,
                 hdr_format: 0,
                 dolby_vision_full_range: false,
+                packed_hdr10_plus: false,
                 fec_summaries: false,
                 capture_timing: false,
                 fec_gf16: false,
+                wifi_keepawake_ms: 0,
                 audio_pcm_format: None,
                 audio_redundancy: false,
                 cipher_choice: 0,
@@ -241,6 +251,7 @@ impl Handshake {
             .option("CSeq", &self.sequence.to_string())
             .option("X-GS-ClientVersion", "14")
             .option("Host", &self.url_address);
+        self.expected_cseq = self.sequence as i32;
         self.sequence += 1;
         request
     }
@@ -319,6 +330,68 @@ impl Handshake {
         }
     }
 
+    /// On a parallel host, a standalone microphone SETUP can open the ANNOUNCE
+    /// socket early, and ANNOUNCE can open PLAY. Never add a socket to a SETUP batch.
+    pub(crate) fn prepare_next(&self) -> bool {
+        matches!(self.stage, Stage::SetupMic | Stage::Announce)
+            && self.describe.as_ref().is_some_and(|d| d.parallel_setup)
+    }
+
+    /// The wire bytes of the requests to send now, each on its own connection: every SETUP at once
+    /// to a host that takes them together, else one. Empty when the handshake is complete.
+    pub fn next_requests(&mut self) -> Result<Vec<Vec<u8>>, RtspError> {
+        let parallel = self.stage == Stage::SetupAudio
+            && self.describe.as_ref().is_some_and(|d| d.parallel_setup);
+        if !parallel {
+            let request = self.next_request()?;
+            self.together = usize::from(request.is_some());
+            return Ok(request.into_iter().collect());
+        }
+        let first_cseq = self.sequence as i32;
+        let mut stages = vec![Stage::SetupAudio, Stage::SetupVideo, Stage::SetupControl];
+        if self.after_setup() == Stage::SetupMic {
+            stages.push(Stage::SetupMic);
+        }
+        let mut requests = Vec::with_capacity(stages.len());
+        for stage in stages {
+            self.stage = stage;
+            self.awaiting = false;
+            requests.extend(self.next_request()?);
+        }
+        // The answers are handled from the first stage on, in this order.
+        self.stage = Stage::SetupAudio;
+        self.expected_cseq = first_cseq;
+        self.together = requests.len();
+        Ok(requests)
+    }
+
+    /// Handles the whole answers to [`Self::next_requests`], in the order of the requests.
+    pub fn handle_responses(&mut self, raw: &[Vec<u8>]) -> Result<(), RtspError> {
+        if raw.is_empty() || raw.len() != std::mem::take(&mut self.together) {
+            return Err(RtspError::InvalidConfig(
+                "RTSP responses do not match the requests".into(),
+            ));
+        }
+        if let [only] = raw {
+            return self.handle_response(only);
+        }
+        if raw.iter().any(Vec::is_empty) {
+            return Err(RtspError::Malformed(
+                "SETUP: the host closed without a response".into(),
+            ));
+        }
+        let plain = match &mut self.cipher {
+            Some(cipher) => cipher.open_together(raw)?,
+            None => raw.to_vec(),
+        };
+        let first_cseq = self.expected_cseq;
+        for (index, plain) in plain.iter().enumerate() {
+            self.expected_cseq = first_cseq + index as i32;
+            self.handle_plain_response(&parse_response(plain)?)?;
+        }
+        Ok(())
+    }
+
     fn generate_sdp(&mut self) -> String {
         let describe = self
             .describe
@@ -329,6 +402,8 @@ impl Handshake {
             describe.audio_codecs,
             self.out.config.audio.channel_count,
         );
+        self.out.host_dolby =
+            super::dolby_ss::offered(&describe, self.out.config.audio.channel_count);
         // Without Rubylight's own codec, the `x-ss-audio` dialect's Dolby offer.
         self.ss_accept = super::dolby_ss::pick(
             describe.ss_audio_offer.as_ref().filter(|_| audio_codec == 0),
@@ -350,6 +425,7 @@ impl Handshake {
             pyrowave_records_enabled: self.out.pyrowave_records_enabled,
             hdr_format: self.out.config.hdr_format,
             hdr_formats_offered: describe.hdr_formats,
+            packed_hdr10_plus_offered: describe.packed_hdr10_plus,
             audio_codec,
             audio_codecs_offered: describe.audio_codecs,
             audio_codec_accept: self.ss_accept.as_ref().map(|accept| accept.token.as_str()),
@@ -362,6 +438,7 @@ impl Handshake {
             host_control_messages: &describe.control_messages,
             host_feature_flags: describe.sunshine_feature_flags,
             fec_gf16_offered: describe.fec_gf16,
+            wifi_keepawake_offered: describe.wifi_keepawake,
             hires_pcm_offered: describe.hires_pcm,
             cipher_mask_offered: describe.cipher_mask,
         });
@@ -375,8 +452,10 @@ impl Handshake {
         self.out.audio_packet_duration_ms = sdp.audio_packet_duration_ms;
         self.out.hdr_format = sdp.hdr_format;
         self.out.dolby_vision_full_range = sdp.dolby_vision_full_range;
+        self.out.packed_hdr10_plus = sdp.packed_hdr10_plus;
         self.out.config.color_range = sdp.color_range;
         self.out.fec_gf16 = sdp.fec_gf16;
+        self.out.wifi_keepawake_ms = sdp.wifi_keepawake_ms;
         self.out.audio_pcm_format = sdp.audio_pcm_format;
         self.out.audio_redundancy = sdp.audio_redundancy;
         self.out.cipher_choice = sdp.cipher_choice;
@@ -405,7 +484,7 @@ impl Handshake {
         let response = parse_response(&plain)?;
         if self.rubylight
             && self.cipher.is_some()
-            && response.sequence() != Some(self.sequence.saturating_sub(1) as i32)
+            && response.sequence() != Some(self.expected_cseq)
         {
             return Err(RtspError::Malformed(format!(
                 "{}: RTSP CSeq mismatch",
@@ -418,7 +497,7 @@ impl Handshake {
     /// Handles a parsed response to the last request.
     pub fn handle_plain_response(&mut self, response: &RtspResponse) -> Result<(), RtspError> {
         self.awaiting = false;
-        let expected_seq = self.sequence.saturating_sub(1) as i32;
+        let expected_seq = self.expected_cseq;
         if self.stage == Stage::Options {
             self.options_cseq = Some(response.sequence());
         } else if self.stage == Stage::Describe {
@@ -475,8 +554,7 @@ impl Handshake {
                 let text = response
                     .payload_text()
                     .ok_or_else(|| RtspError::Malformed("DESCRIBE has no content".into()))?;
-                self.handle_describe(&text)?;
-                Stage::SetupAudio
+                self.handle_describe(&text, response)?
             }
             Stage::SetupAudio => {
                 if !ok {
@@ -584,7 +662,7 @@ impl Handshake {
         }
     }
 
-    fn handle_describe(&mut self, text: &str) -> Result<(), RtspError> {
+    fn handle_describe(&mut self, text: &str, response: &RtspResponse) -> Result<Stage, RtspError> {
         let info = DescribeInfo::parse(text);
         let rubylight = !info.control_messages.is_empty()
             || info.roaming
@@ -667,8 +745,24 @@ impl Handshake {
             }
         }
         self.out.opus = parse_opus_configs(text, config.audio.channel_count)?;
+        let setup = crate::control::HostCapabilities::rtsp_setup(
+            self.encrypted(),
+            info.parallel_setup,
+            &response.options,
+        );
         self.describe = Some(info);
-        Ok(())
+        let Some(setup) = setup else {
+            return Ok(Stage::SetupAudio);
+        };
+        self.out.session_id = rubylight_protocol::rtsp_parallel::SESSION.into();
+        self.has_session = true;
+        self.out.audio_port = setup.audio;
+        self.out.video_port = setup.video;
+        self.out.control_port = setup.control;
+        self.out.audio_ping_payload = Some(setup.ping);
+        self.out.video_ping_payload = Some(setup.ping);
+        self.out.control_connect_data = setup.connect_data;
+        Ok(self.after_setup())
     }
 
     pub fn finish(self) -> Result<RtspOutcome, RtspError> {

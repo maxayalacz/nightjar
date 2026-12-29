@@ -15,6 +15,8 @@ public final class UpdatePrefs {
     private static final String LAST_CHECK = "last_check";
     private static final String SKIPPED_VERSION = "skipped_version";
     private static final String LATEST_VERSION = "latest_version";
+    private static final String AWAITING_PERMISSION = "awaiting_install_permission";
+    private static final String INSTALL_SESSION = "install_session";
 
     private final SharedPreferences settings;
     private final SharedPreferences state;
@@ -45,6 +47,34 @@ public final class UpdatePrefs {
     public String availableVersion(String currentVersion) {
         String latest = state.getString(LATEST_VERSION, "");
         return SemVer.isNewer(latest, currentVersion) && !latest.equals(skippedVersion()) ? latest : null;
+    }
+
+    /** An update the user started waits for Android's install permission. */
+    public void awaitInstallPermission() {
+        state.edit().putBoolean(AWAITING_PERMISSION, true).apply();
+    }
+
+    public boolean awaitsInstallPermission() {
+        return state.getBoolean(AWAITING_PERMISSION, false);
+    }
+
+    /** The user has its offer again, or there is nothing to offer. */
+    public void clearAwaitedPermission() {
+        state.edit().remove(AWAITING_PERMISSION).apply();
+    }
+
+    /** The install Android was handed and has not answered yet. */
+    public void rememberInstall(int sessionId) {
+        state.edit().putInt(INSTALL_SESSION, sessionId).apply();
+    }
+
+    /** That install's session, or -1. */
+    public int unansweredInstall() {
+        return state.getInt(INSTALL_SESSION, -1);
+    }
+
+    public void forgetInstall() {
+        state.edit().remove(INSTALL_SESSION).apply();
     }
 
     public String skippedVersion() {

@@ -35,6 +35,68 @@ fn a_batch_delivers_every_queued_datagram_in_order() {
     assert_eq!(batch.receive(&socket).unwrap(), 0, "then the poll timeout");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn isolated_arrivals_skip_empty_reads_but_zero_timeout_still_probes() {
+    let socket = media_socket();
+    let next = NextSocket::default();
+    next.prepare(&socket).unwrap();
+    let mut batch = BatchReceiver::new(&socket, 128, false);
+    assert_eq!(next.receive(&mut batch, &socket, Duration::ZERO).unwrap(), 0);
+    for _ in 0..3 {
+        send_numbered(&socket, 1, 16, 16);
+        let count = next
+            .receive(&mut batch, &socket, UDP_RECV_POLL_TIMEOUT)
+            .unwrap();
+        assert_eq!(count, 1);
+        assert!(batch.arrival_us(0).is_some());
+    }
+    assert!(batch.isolated(&socket));
+    assert!(!batch.isolated(&media_socket()));
+
+    // An empty wait establishes that these arrivals really require polling.
+    let idle = Duration::from_millis(2);
+    assert_eq!(next.receive(&mut batch, &socket, idle).unwrap(), 0);
+
+    // A receive attempt trips fallback. Only the zero-timeout call should try one.
+    mmsg::REFUSED.set(true);
+    let waited = next.receive(&mut batch, &socket, idle);
+    let still_batched = batch.batched();
+    let probed = next.receive(&mut batch, &socket, Duration::ZERO);
+    mmsg::REFUSED.set(false);
+    assert_eq!(waited.unwrap(), 0);
+    assert!(still_batched);
+    assert_eq!(probed.unwrap(), 0);
+    assert!(batch.take_fallback().is_some());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn isolated_datagrams_keep_stamps_and_wire_lengths_then_resume_batching() {
+    let socket = media_socket();
+    let mut batch = BatchReceiver::new(&socket, 128, false);
+    // Install timestamps before sending, then allow time for loopback delivery under load.
+    socket.set_nonblocking(true).unwrap();
+    assert_eq!(batch.receive(&socket).unwrap(), 0);
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    for size in [16, 16, 512] {
+        send_numbered(&socket, 1, size, size);
+        assert_eq!(batch.receive(&socket).unwrap(), 1);
+        assert_eq!(batch.length(0), size);
+        assert_eq!(batch.datagram_mut(0).len(), size.min(128));
+        assert!(batch.arrival_us(0).is_some());
+    }
+    let sent = send_numbered(&socket, 16, 80, 16);
+    let (received, counts) = receive_all(&mut batch, &socket, sent.len());
+    assert_eq!(received, sent);
+    assert!(counts.iter().any(|&count| count > 1), "{counts:?}");
+    assert!(batch.arrival_us(0).is_some());
+    assert!(batch.take_fallback().is_none());
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[test]
 fn a_kernel_without_batches_takes_one_datagram_per_call() {
@@ -459,7 +521,15 @@ fn a_lost_size_says_what_the_adapter_did_and_whether_coalescing_went_off() {
 #[ignore = "reports whether loopback coalesces on this Windows"]
 fn coalescing_on_loopback_splits_back_into_the_sent_datagrams() {
     let local = (Ipv4Addr::LOCALHOST, 0).into();
-    let socket = bind_udp(local, 8 << 20, Qos::Video, false, |_| {}).unwrap();
+    let socket = bind_udp(
+        local,
+        8 << 20,
+        Qos::Video,
+        StreamLocation::Local,
+        false,
+        |_| {},
+    )
+    .unwrap();
     let mut batch = BatchReceiver::new(&socket, 1408, true);
     if let Some(e) = batch.take_fallback() {
         println!("coalescing refused: {e}");
@@ -485,4 +555,30 @@ fn coalescing_on_loopback_splits_back_into_the_sent_datagrams() {
             "loopback does not coalesce here"
         }
     );
+}
+
+#[test]
+fn writable_slots_remain_independent_across_short_and_full_batches() {
+    for coalescing in [false, true] {
+        let socket = media_socket();
+        let mut batch = BatchReceiver::new(&socket, 1500, coalescing);
+        for size in [1, 64, 3, 64] {
+            let sent = send_numbered(&socket, size, 1392, 77);
+            let mut seen = 0;
+            while seen < sent.len() {
+                let count = batch.receive(&socket).unwrap();
+                assert_ne!(count, 0);
+                for i in 0..count {
+                    assert_eq!(batch.datagram(i), sent[seen]);
+                    let len = batch.length(i);
+                    let stamp = batch.arrival_us(i);
+                    batch.datagram_mut(i).fill(0xd2);
+                    assert!(batch.datagram(i).iter().all(|&b| b == 0xd2));
+                    assert_eq!(batch.length(i), len);
+                    assert_eq!(batch.arrival_us(i), stamp);
+                    seen += 1;
+                }
+            }
+        }
+    }
 }

@@ -3,11 +3,14 @@
 
 use std::time::Instant;
 
+use nightjar_policy::controller::gyro_button::GyroSample;
 use rubylight_protocol::direct_input::FLAG_ADDITIVE;
 use rubylight_protocol::pen;
 
+use super::repeat::{IDLE_REFRESH, TRIGGER_BITS, trigger_bits};
 use super::{
     Entry, GFE_CONTROLLERS, InputError, InputQueue, MAX_MOTION_TYPES, Pending, WHEEL_DELTA,
+    is_mouse_entry,
 };
 use crate::control::negotiation::feature;
 use crate::control::wire::Delivery;
@@ -22,6 +25,18 @@ impl InputQueue {
         if dx == 0 && dy == 0 {
             return Ok(());
         }
+        // The pointer was just placed and the host may not know: that comes first.
+        if !self.has_mouse_barrier(true)
+            && let Some(position) = self.unconfirmed_position()
+        {
+            let _ = self.offer_event(position);
+        }
+        let waiting = self.waiting_move();
+        let (mut x, mut y) = (i32::from(dx), i32::from(dy));
+        if let Some((_, moved)) = waiting {
+            x += moved.0;
+            y += moved.1;
+        }
         if self.direct_input.is_some()
             && !self.holding
             && !self.has_mouse_barrier(true)
@@ -32,50 +47,34 @@ impl InputQueue {
                 || self
                     .last_mouse
                     .is_none_or(|last| now.saturating_duration_since(last) >= interval);
-            let total_x = if self.relative_dirty {
-                self.relative.0 + i32::from(dx)
-            } else {
-                i32::from(dx)
-            };
-            let total_y = if self.relative_dirty {
-                self.relative.1 + i32::from(dy)
-            } else {
-                i32::from(dy)
-            };
             if due
-                && let (Ok(send_dx), Ok(send_dy)) = (i16::try_from(total_x), i16::try_from(total_y))
-                && (send_dx != 0 || send_dy != 0)
-                && self.try_send_direct(
-                    &InputEvent::MouseMove {
-                        dx: send_dx,
-                        dy: send_dy,
-                    },
-                    FLAG_ADDITIVE,
-                )
+                && let (Ok(dx), Ok(dy)) = (i16::try_from(x), i16::try_from(y))
+                && (dx != 0 || dy != 0)
+                && self.try_send_direct(&InputEvent::MouseMove { dx, dy }, FLAG_ADDITIVE)
             {
-                if self.relative_dirty {
-                    if let Some(pos) = self
-                        .entries
-                        .iter()
-                        .position(|e| matches!(e, Entry::RelativeMouse))
-                    {
-                        self.entries.remove(pos);
-                    }
-                    self.relative = (0, 0);
-                    self.relative_dirty = false;
+                if let Some((at, _)) = waiting {
+                    self.entries.remove(at);
                     self.mouse_timer_armed = false;
                 }
                 self.last_mouse = Some(now);
                 return Ok(());
             }
         }
-        if !self.relative_dirty {
-            self.offer(Entry::RelativeMouse)?;
-            self.relative_dirty = true;
+        if let Some(entry) = waiting.and_then(|(at, _)| self.entries.get_mut(at)) {
+            *entry = Entry::RelativeMouse((x, y));
+            return Ok(());
         }
-        self.relative.0 += i32::from(dx);
-        self.relative.1 += i32::from(dy);
-        Ok(())
+        self.offer(Entry::RelativeMouse((x, y)))
+    }
+
+    /// The queued move a new one joins, and its motion so far: the newest entry from the mouse if
+    /// that is a move. Behind a click it stays behind, or the click would land elsewhere.
+    fn waiting_move(&self) -> Option<(usize, (i32, i32))> {
+        let at = self.entries.iter().rposition(is_mouse_entry)?;
+        match self.entries[at] {
+            Entry::RelativeMouse(moved) => Some((at, moved)),
+            _ => None,
+        }
     }
 
     /// An absolute position within a `width` x `height` reference area.
@@ -113,28 +112,27 @@ impl InputQueue {
                 height: height.wrapping_sub(1),
             };
             if due && self.try_send_direct(&event, 0) {
-                if self.absolute_dirty {
-                    if let Some(pos) = self
-                        .entries
-                        .iter()
-                        .position(|e| matches!(e, Entry::AbsoluteMouse))
-                    {
-                        self.entries.remove(pos);
-                    }
-                    self.absolute_dirty = false;
+                if let Some(pos) = self
+                    .entries
+                    .iter()
+                    .position(|e| matches!(e, Entry::AbsoluteMouse(_)))
+                {
+                    self.entries.remove(pos);
                     self.mouse_timer_armed = false;
                 }
                 self.last_mouse = Some(now);
                 return Ok(());
             }
         }
-        self.absolute = (x, y, width, height);
-        if self.absolute_dirty {
-            Ok(())
-        } else {
-            self.offer(Entry::AbsoluteMouse)
-                .inspect(|_| self.absolute_dirty = true)
+        // Only a position nothing from the mouse follows takes the newer one: a click behind it
+        // belongs where the pointer was.
+        let position = (x, y, width, height);
+        let last = self.entries.iter().rposition(is_mouse_entry);
+        if let Some(Entry::AbsoluteMouse(waiting)) = last.and_then(|at| self.entries.get_mut(at)) {
+            *waiting = position;
+            return Ok(());
         }
+        self.offer(Entry::AbsoluteMouse(position))
     }
 
     /// Relative motion sent as an absolute position, from the last position sent.
@@ -158,6 +156,20 @@ impl InputQueue {
 
     pub fn send_mouse_button(&mut self, button: u8, down: bool) -> Result<(), InputError> {
         self.check()?;
+        if down {
+            self.play.pressed();
+        }
+        // In a backlog share space without adding motion across a click. Normally keep the move
+        // separate so it can leave by UDP even while the reliable window is closed.
+        let len = self.entries.len();
+        if len >= 32
+            && let Some(entry) = self.entries.get_mut(len - 1)
+            && let Entry::RelativeMouse(moved) = *entry
+        {
+            *entry = Entry::MoveAndClick(moved, button, down);
+            self.mouse_timer_armed = false;
+            return Ok(());
+        }
         self.offer_event(InputEvent::MouseButton { button, down })
     }
 
@@ -172,6 +184,11 @@ impl InputQueue {
     ) -> Result<(), InputError> {
         use crate::input::packets::modifier::*;
         self.check()?;
+        let mut key_code = key_code;
+        if key_code & 0x7FFF == crate::input::packets::KEYPAD_ENTER {
+            key_code &= !0x100;
+            modifiers |= EXTENDED;
+        }
         if !self.sunshine {
             match key_code & 0xFF {
                 // GFE drops events carrying META, but the Windows key itself works without it.
@@ -247,8 +264,28 @@ impl InputQueue {
                     self.held.clear_speaker_binding(slot);
                     self.held.clear_steam_attributes(slot);
                     self.controller_direct_state[usize::from(slot)] = None;
+                    self.repeat_forget(slot);
                 }
             }
+        }
+        let now = Instant::now();
+        self.play.controller(
+            usize::from(number),
+            active_mask,
+            buttons,
+            [left_trigger, right_trigger],
+            [left_stick, right_stick],
+            now,
+        );
+        if self.gyro.controller(
+            usize::from(number),
+            active_mask,
+            buttons,
+            left_trigger,
+            right_trigger,
+        ) {
+            // A full queue costs this zero, not the state: the next samples bring more.
+            let _ = self.queue_motion(number as u8, motion_type::GYRO, [0.0; 3]);
         }
         let event = InputEvent::Controller {
             number,
@@ -264,21 +301,46 @@ impl InputQueue {
             | (u8::from(right_trigger != 0) << 1)
             | (u8::from(left_stick != (0, 0)) << 2)
             | (u8::from(right_stick != (0, 0)) << 3);
+        // With numbered input a trigger's pull is an event as well: a shot must not be lost
+        // because the state that held it was, nor merged with its release.
+        let pulled =
+            self.controller_direct_state[slot].map_or(0, |(_, _, axes)| axes & TRIGGER_BITS);
+        let triggers = if self.repeat.is_some() {
+            trigger_bits(pulled, left_trigger, right_trigger)
+        } else {
+            0
+        };
+        let axes_mask = axes_mask | triggers;
         // Pure analog stick/trigger updates bypass ENet when buttons and active_mask are
-        // unchanged and no prior controller event is queued for this slot. Any individual
-        // stick or trigger returning to neutral (`(prev_axes & !axes_mask) != 0`) stays on
-        // reliable ENet so a released control never sticks if a UDP datagram is dropped.
-        if self.direct_input.is_some()
+        // unchanged and no prior controller event or same-slot touch/setup barrier is
+        // queued for this slot. Any individual stick or trigger returning to neutral
+        // (`(prev_axes & !axes_mask) != 0`) stays on reliable ENet so a released control
+        // never sticks if a UDP datagram is dropped.
+        if let Some(direct) = &self.direct_input
             && !self.holding
             && self.controller_batch[slot].is_none()
+            && !self.has_controller_touch_barrier_for(number as u8)
             && let Some((prev_mask, prev_buttons, prev_axes)) = self.controller_direct_state[slot]
             && prev_mask == active_mask
             && prev_buttons == buttons
             && (prev_axes & !axes_mask) == 0
-            && self.try_send_direct(&event, 0)
+            && (axes_mask & !prev_axes & TRIGGER_BITS) == 0
         {
-            self.controller_direct_state[slot] = Some((active_mask, buttons, axes_mask));
-            return Ok(());
+            // A USB pad can report neutral 1000 times a second. Its first report and
+            // each release already travel reliably and repeat until confirmed.
+            if buttons == 0
+                && axes_mask == 0
+                && active_mask & (1 << slot) != 0
+                && self.repeat.is_some()
+                && direct.ready()
+            {
+                if self.send_idle_pad(&event, slot, now) {
+                    return Ok(());
+                }
+            } else if self.try_send_direct(&event, 0) {
+                self.keep_controller_state(slot, active_mask, buttons, axes_mask);
+                return Ok(());
+            }
         }
         let sunshine = self.sunshine;
         let same_buttons = |queued: &InputEvent| match queued {
@@ -288,21 +350,34 @@ impl InputQueue {
                 ..
             } => {
                 *old_active == active_mask
+                    && pulled == triggers
                     && *old as u16 == buttons as u16
                     && (!sunshine || (*old >> 16) as u16 == (buttons >> 16) as u16)
             }
             _ => false,
         };
+        // A stick or trigger back in the middle is the player's doing too, if it was out before.
+        let by_player =
+            buttons != 0 || axes_mask != 0 || self.controllers_in_use & (1 << slot) != 0;
         if let Some(id) = self.controller_batch[slot]
-            && let Some(Entry::Controller { state, .. }) = self
+            && let Some(at) = self
                 .entries
-                .iter_mut()
-                .rev()
-                .find(|e| matches!(e, Entry::Controller { id: queued, .. } if *queued == id))
+                .iter()
+                .rposition(|e| matches!(e, Entry::Controller { id: queued, .. } if *queued == id))
+            && let Some(Entry::Controller {
+                state,
+                by_player: counts,
+                ..
+            }) = self.entries.get_mut(at)
             && same_buttons(&state.event)
         {
             state.event = event;
-            self.controller_direct_state[slot] = Some((active_mask, buttons, axes_mask));
+            if by_player && !*counts {
+                // What the player did waits from now on, not since the controller arrived.
+                *counts = true;
+                self.entries.restart(at, Instant::now());
+            }
+            self.keep_controller_state(slot, active_mask, buttons, axes_mask);
             return Ok(());
         }
         let id = self.next_id;
@@ -310,10 +385,22 @@ impl InputQueue {
         self.offer(Entry::Controller {
             id,
             state: Pending::new(event),
+            by_player,
         })?;
         self.controller_batch[slot] = Some(id);
-        self.controller_direct_state[slot] = Some((active_mask, buttons, axes_mask));
+        self.keep_controller_state(slot, active_mask, buttons, axes_mask);
         Ok(())
+    }
+
+    fn keep_controller_state(&mut self, slot: usize, active_mask: u16, buttons: u32, axes: u8) {
+        self.controller_direct_state[slot] = Some((active_mask, buttons, axes));
+        let in_use = u16::from(buttons != 0 || axes != 0);
+        self.controllers_in_use = (self.controllers_in_use & !(1 << slot)) | (in_use << slot);
+        if in_use == 0
+            && let Some(repeat) = &mut self.repeat
+        {
+            repeat.next_idle[slot] = Instant::now() + IDLE_REFRESH;
+        }
     }
 
     /// Tells a host with `ControllerIdentityVersion` which controller `number` is, by its USB
@@ -358,11 +445,33 @@ impl InputQueue {
         active_mask: u16,
         kind: u8,
         supported_buttons: u32,
+        capabilities: u16,
+    ) -> Result<(), InputError> {
+        self.send_controller_capabilities(number, kind, supported_buttons, capabilities)?;
+        self.send_controller(
+            u16::from(number % MAX_CONTROLLERS),
+            active_mask,
+            0,
+            0,
+            0,
+            (0, 0),
+            (0, 0),
+        )
+    }
+
+    /// Announces another physical controller sharing an active player. The caller follows
+    /// with the combined state so the game never sees a release between the two reports.
+    pub fn send_controller_capabilities(
+        &mut self,
+        number: u8,
+        kind: u8,
+        supported_buttons: u32,
         mut capabilities: u16,
     ) -> Result<(), InputError> {
         self.check()?;
         let number = number % MAX_CONTROLLERS;
         self.controller_direct_state[usize::from(number)] = None;
+        self.controllers_in_use &= !(1 << number);
         if capabilities & capability::DUAL_TOUCHPAD != 0 {
             capabilities |= capability::TOUCHPAD;
         }
@@ -375,7 +484,7 @@ impl InputQueue {
                 supported_buttons,
             })?;
         }
-        self.send_controller(u16::from(number), active_mask, 0, 0, 0, (0, 0), (0, 0))
+        Ok(())
     }
 
     /// A PlayStation arrival asking for speaker PCM (0x4000) keeps it only on a stream that
@@ -461,6 +570,14 @@ impl InputQueue {
         {
             return Ok(());
         }
+        // Keep subsequent controller updates ordered behind this touch: do not let a
+        // later send_controller coalesce into an earlier queued Entry::Controller ahead
+        // of this touch, and force the next controller update onto reliable ENet even
+        // if poll() drains this queued touch (including a non-direct MOVE) first on
+        // another thread (nightjar#395).
+        let slot = usize::from(number);
+        self.controller_batch[slot] = None;
+        self.controller_direct_state[slot] = None;
         self.offer_event(touch)
     }
 
@@ -482,13 +599,27 @@ impl InputQueue {
             return Err(InputError::Unsupported);
         }
         let number = number % MAX_CONTROLLERS;
-        let is_gyro_park = kind == motion_type::GYRO && x == 0.0 && y == 0.0 && z == 0.0;
+        let mut xyz = [x, y, z];
+        if kind == motion_type::GYRO {
+            match self.gyro.sample(usize::from(number), xyz == [0.0; 3]) {
+                GyroSample::Send => {}
+                GyroSample::Rest => xyz = [0.0; 3],
+                GyroSample::Drop => return Ok(()),
+            }
+        }
+        self.queue_motion(number, kind, xyz)
+    }
+
+    /// A checked sample on its way, straight to the PC or into the queue.
+    fn queue_motion(&mut self, number: u8, kind: u8, xyz: [f32; 3]) -> Result<(), InputError> {
+        let is_gyro_park = kind == motion_type::GYRO && xyz == [0.0; 3];
         let can_direct = !is_gyro_park
             && !self.sensors[usize::from(number)][usize::from(kind - 1)].dirty
             && self.direct_input.is_some()
             && !self.holding
             && !self.has_controller_setup_for(number);
         if can_direct {
+            let [x, y, z] = xyz;
             let motion = InputEvent::ControllerMotion {
                 number,
                 motion_type: kind,
@@ -501,7 +632,7 @@ impl InputQueue {
             }
         }
         let sensor = &mut self.sensors[usize::from(number)][usize::from(kind - 1)];
-        sensor.xyz = [x, y, z];
+        sensor.xyz = xyz;
         if !sensor.dirty {
             self.offer(Entry::Motion { number, kind })?;
             self.sensors[usize::from(number)][usize::from(kind - 1)].dirty = true;
@@ -646,6 +777,9 @@ impl InputQueue {
         if self.feature_flags & feature::PEN_TOUCH_EVENTS == 0 {
             return Err(InputError::Unsupported);
         }
+        if event == touch_event::DOWN {
+            self.play.pressed();
+        }
         self.offer_event(InputEvent::Touch {
             event,
             pointer_id,
@@ -679,8 +813,15 @@ impl InputQueue {
         if self.feature_flags & feature::PEN_TOUCH_EVENTS == 0 {
             return Err(InputError::Unsupported);
         }
-        // Moves and hovers without a button change may be dropped for a newer one.
-        let delivery = if touch_event::is_batchable(event) && buttons == self.pen_buttons {
+        if event == touch_event::DOWN {
+            self.play.pressed();
+        }
+        // Moves and hovers without a button or tool change may be dropped for a newer one;
+        // a tool change goes reliably (moonlight-common-c 1f82657, GPL-3.0).
+        let delivery = if touch_event::is_batchable(event)
+            && buttons == self.pen_buttons
+            && tool == self.pen_tool
+        {
             Delivery::Unreliable
         } else {
             Delivery::Reliable
@@ -707,9 +848,10 @@ impl InputQueue {
             delivery,
             event,
         }))?;
-        // Only once it is queued: a refused event leaves the buttons the host last got,
-        // so the click tried again is still a change.
+        // Only once it is queued: a refused event leaves the buttons and tool the host last
+        // got, so the change tried again is still a change.
         self.pen_buttons = buttons;
+        self.pen_tool = tool;
         Ok(())
     }
 

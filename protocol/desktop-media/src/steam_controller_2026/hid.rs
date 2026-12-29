@@ -1,5 +1,5 @@
 //! Steam Controller (2026) HID device/backend traits, interface filtering and deduplication,
-//! and macOS Input Monitoring open-failure tracking.
+//! and macOS Input Monitoring / Linux hidraw open-failure tracking.
 
 use std::collections::HashMap;
 #[cfg(target_os = "macos")]
@@ -21,7 +21,13 @@ pub struct HidDeviceInfo {
 /// Returns whether raw HID identifiers belong to the SC26 vendor controller collection (excluding
 /// non-SC26 Valve devices and lizard mouse/keyboard boot collections).
 pub fn is_sc26_hid_ids(vid: u16, pid: u16, usage_page: u16, interface_number: i32) -> bool {
-    is_sc26_hid_ids_for_os(vid, pid, usage_page, interface_number, cfg!(target_os = "macos"))
+    is_sc26_hid_ids_for_os(
+        vid,
+        pid,
+        usage_page,
+        interface_number,
+        cfg!(target_os = "macos"),
+    )
 }
 
 pub(super) fn is_sc26_hid_ids_for_os(
@@ -32,6 +38,14 @@ pub(super) fn is_sc26_hid_ids_for_os(
     is_macos: bool,
 ) -> bool {
     if !sc26_hid::is_sc26(vid, pid) {
+        return false;
+    }
+    // Proteus and Nereid have four controller interfaces. Reject the receiver's own
+    // interface even when no controller interface or USB bus ID was found yet.
+    if sc26_hid::is_sc26_puck(vid, pid)
+        && interface_number >= 0
+        && !(2..=5).contains(&interface_number)
+    {
         return false;
     }
     if usage_page == HID_VENDOR_USAGE_PAGE {
@@ -48,9 +62,28 @@ pub(super) fn is_sc26_hid_ids_for_os(
             // Linux hidraw/uhid exposes a BLE HID-over-GATT device with interface -1 or 0.
             return interface_number <= 0;
         }
+        if cfg!(target_os = "linux")
+            && !is_macos
+            && is_wired_single_interface(vid, pid, usage_page, interface_number)
+        {
+            return true;
+        }
         return interface_number >= 2;
     }
     false
+}
+
+/// A controller on its cable (`28de:1302`) whose usage page could not be read, on interface 0 (or
+/// -1 where the platform cannot tell). The cable-connected controller has one USB interface, with
+/// its mouse, keyboard and controller collections all behind it, as in
+/// `jlobue10/moonlight-qt` (`steamcontrollerlink.cpp`, GPL-3.0). A puck never matches: its
+/// interfaces 0 and 1 are not controllers.
+fn is_wired_single_interface(vid: u16, pid: u16, usage_page: u16, interface_number: i32) -> bool {
+    usage_page == 0
+        && interface_number <= 0
+        && sc26_hid::is_sc26(vid, pid)
+        && !sc26_hid::is_sc26_ble(vid, pid)
+        && !sc26_hid::is_sc26_puck(vid, pid)
 }
 
 /// Returns whether an enumerated HID interface belongs to the SC26 vendor controller collection
@@ -94,9 +127,16 @@ pub(super) fn collect_sc26_candidate(
     });
 }
 
+/// The controller a wireless puck's interface belongs to: it has one interface for each controller
+/// paired to it, at the numbers SDL's `SDL_hidapi_steam_triton.c` (zlib) lists.
+fn puck_controller_interface(info: &HidDeviceInfo) -> Option<i32> {
+    (sc26_hid::is_sc26_puck(info.vid, info.pid) && info.interface_number >= 0)
+        .then_some(info.interface_number)
+}
+
 /// Filters enumerated HID entries to SC26 vendor interfaces and collapses duplicate interfaces
-/// belonging to the same physical device (e.g. Linux hidraw nodes lacking parsed usage pages or
-/// listing multiple collections on the same hidraw path).
+/// belonging to the same physical controller (e.g. Linux hidraw nodes lacking parsed usage pages or
+/// listing multiple collections on the same hidraw path). A puck keeps one per controller.
 pub fn select_sc26_interfaces(devices: Vec<HidDeviceInfo>) -> Vec<HidDeviceInfo> {
     let mut selected: Vec<HidDeviceInfo> = Vec::new();
     for info in devices.into_iter().filter(is_sc26_hid_interface) {
@@ -110,13 +150,35 @@ pub fn select_sc26_interfaces(devices: Vec<HidDeviceInfo>) -> Vec<HidDeviceInfo>
         }
         if let Some(busid) = info.busid.as_deref()
             && let Some(existing) = selected.iter_mut().find(|d| {
-                d.vid == info.vid && d.pid == info.pid && d.busid.as_deref() == Some(busid)
+                d.vid == info.vid
+                    && d.pid == info.pid
+                    && d.busid.as_deref() == Some(busid)
+                    && match (
+                        puck_controller_interface(d),
+                        puck_controller_interface(&info),
+                    ) {
+                        (Some(existing), Some(new)) => existing == new,
+                        _ => true,
+                    }
             })
         {
-            let prefer_new = (info.usage_page == HID_VENDOR_USAGE_PAGE
-                && existing.usage_page != HID_VENDOR_USAGE_PAGE)
-                || (info.usage_page == existing.usage_page
-                    && info.interface_number < existing.interface_number);
+            let existing_slot = puck_controller_interface(existing).is_some();
+            let new_slot = puck_controller_interface(&info).is_some();
+            let single = |d: &HidDeviceInfo| {
+                is_wired_single_interface(d.vid, d.pid, d.usage_page, d.interface_number)
+            };
+            let prefer_new = if existing_slot != new_slot {
+                new_slot
+            } else if single(existing) != single(&info) {
+                // Interface 0 without a usage page is the last choice: a node that was chosen
+                // before it counted stays chosen.
+                single(existing)
+            } else {
+                (info.usage_page == HID_VENDOR_USAGE_PAGE
+                    && existing.usage_page != HID_VENDOR_USAGE_PAGE)
+                    || (info.usage_page == existing.usage_page
+                        && info.interface_number < existing.interface_number)
+            };
             if prefer_new {
                 *existing = info;
             }
@@ -142,6 +204,24 @@ pub(crate) fn is_macos_hid_permission_error(err: &str) -> bool {
     lower.contains("0xe00002e2") || lower.contains("not permitted")
 }
 
+/// Returns whether a Linux `/dev/hidraw*` open error string indicates missing udev or
+/// `input`-group permissions (`EACCES` / `os error 13` or `EPERM` / `os error 1`).
+pub(crate) fn is_linux_hidraw_permission_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("permission denied")
+        || lower.contains("(os error 13)")
+        || lower.contains("operation not permitted")
+        || lower.contains("(os error 1)")
+}
+
+/// User-facing notice shown once on Linux when `/dev/hidraw*` cannot be opened due to permissions.
+pub(super) fn linux_hidraw_permission_notice(path: &str) -> String {
+    crate::strings::trf(
+        "No permission to open {} for your Steam Controller. Install 70-nightjar-steam-controller.rules or add your user to the input group, then reconnect it.",
+        &[&path],
+    )
+}
+
 /// Abstract HID enumeration and open backend.
 pub trait HidBackend: Send + Sync + 'static {
     fn enumerate_sc26(&self) -> Vec<HidDeviceInfo>;
@@ -151,6 +231,12 @@ pub trait HidBackend: Send + Sync + 'static {
     /// missing Input Monitoring permission (`kIOReturnNotPermitted`).
     fn checks_input_monitoring(&self) -> bool {
         cfg!(target_os = "macos")
+    }
+
+    /// Whether this backend runs on a platform (Linux) where `/dev/hidraw*` opens can fail due
+    /// to missing udev or `input`-group permissions (`EACCES` / `EPERM`).
+    fn checks_hidraw_permission(&self) -> bool {
+        cfg!(target_os = "linux")
     }
 
     /// Returns `true` when OS Input Monitoring permission is currently not granted.
@@ -199,6 +285,7 @@ pub trait HidBackend: Send + Sync + 'static {
 pub(super) struct OpenFailureOutcome {
     pub(super) logged: bool,
     pub(super) emit_permission_notice: bool,
+    pub(super) emit_hidraw_permission_notice: bool,
 }
 
 #[derive(Default)]
@@ -242,6 +329,7 @@ impl OpenFailureTracker {
             self.failed_paths.insert(path.to_owned(), error.to_owned());
         }
         let mut emit_permission_notice = false;
+        let mut emit_hidraw_permission_notice = false;
         if backend.checks_input_monitoring() {
             // Re-arm when the state falls back to Unknown (not asked / reset): the next
             // failure explains again and may prompt again instead of staying spent forever.
@@ -251,23 +339,28 @@ impl OpenFailureTracker {
                 self.permission_notified = false;
             }
             self.last_access_raw = Some(raw);
-        }
-        if backend.checks_input_monitoring()
-            && (is_macos_hid_permission_error(error) || backend.input_monitoring_missing())
-        {
-            // Explain first, prompt on the next failed attempt: the notice tells the user
-            // where the grant lives before the OS prompt appears over the stream.
+            if is_macos_hid_permission_error(error) || backend.input_monitoring_missing() {
+                // Explain first, prompt on the next failed attempt: the notice tells the user
+                // where the grant lives before the OS prompt appears over the stream.
+                if !self.permission_notified {
+                    self.permission_notified = true;
+                    emit_permission_notice = true;
+                } else if !self.permission_requested {
+                    self.permission_requested = true;
+                    backend.request_input_monitoring();
+                }
+            }
+        } else if backend.checks_hidraw_permission() && is_linux_hidraw_permission_error(error) {
+            // Linux has no interactive OS prompt for /dev/hidraw*; explain once per denial episode.
             if !self.permission_notified {
                 self.permission_notified = true;
-                emit_permission_notice = true;
-            } else if !self.permission_requested {
-                self.permission_requested = true;
-                backend.request_input_monitoring();
+                emit_hidraw_permission_notice = true;
             }
         }
         OpenFailureOutcome {
             logged,
             emit_permission_notice,
+            emit_hidraw_permission_notice,
         }
     }
 

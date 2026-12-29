@@ -12,7 +12,7 @@
     <string name="wifi_band_6">6 GHz</string>
     <string name="wifi_mhz">%1$d MHz</string>
     <string name="wifi_dbm">%1$d dBm</string>
-    <string name="wifi_mbps">%1$d Mbit/s</string>
+    <string name="wifi_mbps">%1$d Mbps</string>
     <string name="wifi_line_band">WLAN-Band: %1$s · Kanal %2$s · Breite %3$s</string>
     <string name="wifi_line_signal">WLAN-Signal: %1$s (%2$s)</string>
     <string name="wifi_line_signal_unknown">WLAN-Signal: nicht verfügbar</string>
@@ -26,7 +26,7 @@
     <string name="wifi_standard">Wi-Fi %1$d</string>
     <string name="wifi_standard_6e">Wi-Fi 6E</string>
     <string name="wifi_standard_legacy">802.11a/b/g</string>
-    <string name="wifi_line_lock">WLAN-Sperre für niedrige Latenz: %1$s</string>
+    <string name="wifi_line_lock">WLAN-Modus für niedrige Latenz: %1$s</string>
     <string name="wifi_lock_held">aktiv</string>
     <string name="wifi_lock_not_held">nicht aktiv</string>
     <string name="wifi_lock_unsupported">erfordert Android 10</string>
@@ -34,5 +34,7 @@
     <string name="wifi_warn_weak">Schwaches Signal: Geh näher an den Router oder entferne Hindernisse dazwischen.</string>
     <string name="wifi_line_rhythm">Ruckel-Rhythmus: etwa alle %1$s</string>
     <string name="wifi_period_seconds">%1$d s</string>
-    <string name="wifi_period_minutes">%1$s min</string>
+    <string name="wifi_period_minutes">%1$s min</string>
+    <string name="stream_wifi_direct_stopped">Die Gerätesuche dieses Fernsehers hat sein WLAN gestört. Nightjar hat sie gestoppt.</string>
+    <string name="stream_wifi_direct_miracast">Handys (Miracast) und neue Funklautsprecher finden den Fernseher vorerst vielleicht nicht.</string>
 </resources>

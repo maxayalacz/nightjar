@@ -95,6 +95,7 @@ public class FileTransferRecreationTest {
                 .setup();
         FileTransferActivity.TransferWork work = screen.get().work;
         assertEquals(1, work.waiting.size());
+        assertTrue(RunningTransfers.busy());
         Engine engine = new Engine();
         work.engine = engine;
         work.controller = new FileTransferController(engine, HOST, work.workers, work.handler::post, work);
@@ -107,6 +108,7 @@ public class FileTransferRecreationTest {
         assertEquals("nothing was cancelled", 0, engine.cancelAlls);
         assertFalse(engine.destroyed);
         assertEquals("the share is not taken again", 1, work.waiting.size());
+        assertTrue(RunningTransfers.busy());
 
         // Leaving the screen for good cancels what has not finished.
         screen.get().finish();
@@ -114,22 +116,26 @@ public class FileTransferRecreationTest {
         assertEquals(1, engine.cancelAlls);
         assertTrue(engine.destroyed);
         assertTrue(work.workers.isShutdown());
+        assertFalse(RunningTransfers.busy());
     }
 
     @Test
-    public void aSaveDialogThatOutlivedTheAppDeletesItsDocumentAndSaysSo() throws InterruptedException {
+    public void aSaveDialogThatOutlivedTheAppReportsTheUntouchedDocument() throws Exception {
         ActivityController<FileTransferActivity> screen = Robolectric.buildActivity(FileTransferActivity.class,
                 FileTransferActivity.forPc(app, "tower")).setup();
         FileTransferActivity activity = screen.get();
         // Recreated after the app died: no download waits for the document, and no PC is known yet.
-        Uri document = Uri.parse("content://com.example.nowhere/document/9");
+        // An empty document that can be inspected, but cannot be removed with DocumentsContract.
+        java.io.File empty = java.io.File.createTempFile("download", ".bin", app.getCacheDir());
+        Uri document = Uri.fromFile(empty);
         activity.onCreated(document);
         assertEquals(app.getString(R.string.files_save_lost), ShadowToast.getTextOfLatestToast());
-        // This provider cannot delete it: the screen names what is left instead of only logging it.
+        // The screen names the unopened placeholder without deleting it.
         settle(() -> !activity.work.leftovers.isEmpty());
         assertEquals(1, activity.work.leftovers.size());
         String left = app.getString(R.string.files_partial_left, activity.work.leftovers.get(0));
         assertTrue(left, shows(activity.getWindow().getDecorView(), left));
+        assertTrue(empty.delete());
         // A cancelled dialog leaves nothing.
         ShadowToast.reset();
         activity.onCreated(null);
@@ -457,7 +463,12 @@ public class FileTransferRecreationTest {
     }
 
     private static View find(View view, String text) {
-        if (view instanceof TextView && text.contentEquals(((TextView) view).getText())) return view;
+        if (view instanceof TextView && text.contentEquals(((TextView) view).getText())) {
+            // A row is pressed as a whole: its name stands for it.
+            View pressed = view;
+            while (!pressed.isClickable() && pressed.getParent() instanceof ViewGroup) pressed = (View) pressed.getParent();
+            return pressed.isClickable() ? pressed : view;
+        }
         if (view instanceof ViewGroup) {
             ViewGroup group = (ViewGroup) view;
             for (int i = 0; i < group.getChildCount(); i++) {

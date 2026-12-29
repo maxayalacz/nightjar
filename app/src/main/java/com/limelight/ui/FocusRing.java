@@ -5,6 +5,8 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 
 import com.google.android.material.color.MaterialColors;
 import com.limelight.R;
@@ -20,11 +22,25 @@ final class FocusRing {
     private final Paint halo = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final float ringWidth;
     private final float gapWidth;
-    private final float haloBlur;
+    private final float haloBlur = 0f;
     private final RectF rect = new RectF();
     private final Runnable invalidator;
 
     private final boolean onMoon;
+
+    FocusRing(Context context) {
+        this.view = null;
+        this.onMoon = false;
+        boolean highContrast = AppTheme.isHighContrast(context);
+        ringWidth = context.getResources().getDimension(highContrast ? R.dimen.nj_hc_focus_ring_width : R.dimen.glass_ring_width);
+        gapWidth = context.getResources().getDimension(R.dimen.glass_ring_gap);
+        ring.setStyle(Paint.Style.STROKE);
+        ring.setStrokeWidth(ringWidth);
+        gap.setStyle(Paint.Style.STROKE);
+        gap.setStrokeWidth(gapWidth);
+        invalidator = null;
+        refreshTheme(context);
+    }
 
     FocusRing(View view, boolean onMoon) {
         this.view = view;
@@ -34,7 +50,6 @@ final class FocusRing {
         boolean dayOnMoon = onMoon && AppTheme.look(context) == AppTheme.Look.DAY;
         ringWidth = context.getResources().getDimension(highContrast ? R.dimen.nj_hc_focus_ring_width : R.dimen.glass_ring_width);
         gapWidth = context.getResources().getDimension(R.dimen.glass_ring_gap) * (dayOnMoon ? 0.5f : 1f);
-        haloBlur = highContrast ? 0f : context.getResources().getDimension(R.dimen.glass_halo_blur);
         ring.setStyle(Paint.Style.STROKE);
         ring.setStrokeWidth(ringWidth);
         gap.setStyle(Paint.Style.STROKE);
@@ -47,7 +62,6 @@ final class FocusRing {
         AppThemePalette palette = AppThemePalette.getCurrent(context);
         ring.setColor(onMoon ? palette.getPrimaryTextColor() : palette.highlight);
         gap.setColor((0xB0 << 24) | (palette.background & 0x00FFFFFF));
-        halo.setColor((0x70 << 24) | (palette.accent & 0x00FFFFFF));
     }
 
     /** How far the ring's outer side lies outside the shape it is drawn around. */
@@ -55,13 +69,12 @@ final class FocusRing {
         return gapWidth + ringWidth;
     }
 
-    /** Under the view's content. */
-    void drawHalo(Canvas canvas, float left, float top, float right, float bottom, float radius) {
-        if (haloBlur <= 0f) return;
-        float grow = gapWidth + ringWidth;
-        GlassShadow shadow = GlassShadow.get(radius + grow, haloBlur, invalidator);
-        if (shadow != null) shadow.draw(canvas, left - grow, top - grow, right + grow, bottom + grow, halo);
+    float ringWidth() {
+        return ringWidth;
     }
+
+    /** Under the view's content. */
+    void drawHalo(Canvas canvas, float left, float top, float right, float bottom, float radius) { }
 
     /** Over the view's content, around the shape. */
     void drawRing(Canvas canvas, float left, float top, float right, float bottom, float radius) {
@@ -71,5 +84,14 @@ final class FocusRing {
         float r = gapWidth + ringWidth / 2f;
         rect.set(left - r, top - r, right + r, bottom + r);
         canvas.drawRoundRect(rect, radius + r, radius + r, ring);
+    }
+
+    static void letOut(View view, View top) {
+        ViewParent parent = view.getParent();
+        while (parent instanceof ViewGroup && parent != top) {
+            ((ViewGroup) parent).setClipChildren(false);
+            ((ViewGroup) parent).setClipToPadding(false);
+            parent = parent.getParent();
+        }
     }
 }

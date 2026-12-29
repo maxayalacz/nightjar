@@ -224,6 +224,56 @@ fn motion_keeps_the_latest_reading_and_parks_the_gyro_reliably() {
     assert_eq!(out[1].delivery, Delivery::Reliable);
 }
 
+/// "Gyro button": the gyro leaves only while the button is held, the release ends the turn with a
+/// reliable zero, and the button, the accelerometer and other controllers are untouched.
+#[test]
+fn a_gyro_button_lets_the_gyro_through_only_while_held() {
+    use nightjar_policy::controller::gyro_button::GyroButton;
+    let gyro = |id, xyz| Input::Motion { id, kind: motion_type::GYRO, xyz };
+    let mut q = queue(&sunshine());
+    q.set_gyro_button(GyroButton::HoldL2);
+    let turn = |q: &mut InputQueue, id| {
+        q.send_controller_motion(id, motion_type::GYRO, 1., 2., 3.).unwrap();
+    };
+    let trigger = |q: &mut InputQueue, left| {
+        q.send_controller(0, 3, 0, left, 0, (0, 0), (0, 0)).unwrap();
+    };
+    let t0 = Instant::now();
+    turn(&mut q, 0);
+    q.send_controller_motion(0, motion_type::ACCEL, 4., 5., 6.).unwrap();
+    assert_eq!(
+        take(&mut q, t0),
+        [Input::Motion { id: 0, kind: motion_type::ACCEL, xyz: [4., 5., 6.] }]
+    );
+    trigger(&mut q, 200);
+    turn(&mut q, 0);
+    turn(&mut q, 1);
+    let sent = take(&mut q, t0);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(matches!(sent[0], Input::Controller { left_trigger: 200, .. }));
+    assert_eq!(sent[1], gyro(0, [1., 2., 3.]));
+    // A turn still queued when the trigger goes becomes the zero, not a turn after it.
+    turn(&mut q, 0);
+    trigger(&mut q, 0);
+    let mut out = Vec::new();
+    q.poll(t0, false, &mut out);
+    let motion: Vec<_> = out
+        .iter()
+        .filter(|p| matches!(decode(&p.data).unwrap(), Input::Motion { .. }))
+        .collect();
+    assert_eq!(motion.len(), 1);
+    assert_eq!(decode(&motion[0].data).unwrap(), gyro(0, [0.; 3]));
+    assert_eq!(motion[0].delivery, Delivery::Reliable);
+    // A few zeros more, then nothing.
+    let mut later = Vec::new();
+    for _ in 0..20 {
+        turn(&mut q, 0);
+        later.extend(take(&mut q, t0));
+    }
+    assert!((1..20).contains(&later.len()), "{later:?}");
+    assert!(later.iter().all(|sample| *sample == gyro(0, [0.; 3])));
+}
+
 /// A pen's roll goes as 0x5500000B only to a host that takes it; otherwise, and for a
 /// roll out of range, the pen packet stays the stock one.
 #[test]
@@ -297,6 +347,66 @@ fn a_pen_button_change_stays_reliable_when_a_newer_move_replaces_it() {
         })
         .collect();
     assert_eq!(xs, [(0.1, Delivery::Reliable), (0.3, Delivery::Reliable)]);
+}
+
+/// A stylus tool change goes reliably and is not collapsed across tools, so the PC sees
+/// the new tool even when a move with the same event and buttons follows.
+#[test]
+fn a_pen_tool_change_goes_reliably_and_is_not_collapsed() {
+    let mut q = queue(&sunshine());
+    let t0 = Instant::now();
+    let pen = |q: &mut InputQueue, event, tool, buttons, x| {
+        q.send_pen(event, tool, buttons, x, 0.5, 0.5, 0., 0., 0, 0, pen::ROLL_UNKNOWN)
+    };
+    pen(&mut q, touch_event::DOWN, 1, 0, 0.1).unwrap();
+    pen(&mut q, touch_event::MOVE, 1, 0, 0.2).unwrap();
+    pen(&mut q, touch_event::MOVE, 1, 0, 0.3).unwrap();
+    pen(&mut q, touch_event::MOVE, 2, 0, 0.4).unwrap();
+    pen(&mut q, touch_event::MOVE, 2, 0, 0.5).unwrap();
+    let mut out = Vec::new();
+    q.poll(t0, false, &mut out);
+    q.poll(t0 + MOTION_BATCHING_INTERVAL, false, &mut out);
+    let sent: Vec<(u8, f32, Delivery)> = out
+        .iter()
+        .filter_map(|p| match decode(&p.data).unwrap() {
+            Input::Pen { tool, x, .. } => Some((tool, x, p.delivery)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (1, 0.1, Delivery::Reliable),
+            (1, 0.3, Delivery::Unreliable),
+            (2, 0.5, Delivery::Reliable),
+        ]
+    );
+}
+
+/// A tool change in the middle of a pen move batch is a barrier: the older tool's move
+/// leaves before it, not folded into the new tool's move.
+#[test]
+fn a_pen_tool_change_ends_the_older_tools_batch() {
+    let mut q = queue(&sunshine());
+    let t0 = Instant::now();
+    let pen = |q: &mut InputQueue, event, tool, x| {
+        q.send_pen(event, tool, 0, x, 0.5, 0.5, 0., 0., 0, 0, pen::ROLL_UNKNOWN)
+    };
+    pen(&mut q, touch_event::MOVE, 1, 0.1).unwrap();
+    pen(&mut q, touch_event::MOVE, 2, 0.2).unwrap();
+    pen(&mut q, touch_event::MOVE, 2, 0.3).unwrap();
+    let mut out = Vec::new();
+    q.poll(t0, false, &mut out);
+    q.poll(t0 + MOTION_BATCHING_INTERVAL, false, &mut out);
+    let tools: Vec<u8> = out
+        .iter()
+        .filter_map(|p| match decode(&p.data).unwrap() {
+            Input::Pen { tool, .. } => Some(tool),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools, [1, 2], "tool 1 leaves before tool 2's batch can collapse it");
+    assert_eq!(out.last().unwrap().delivery, Delivery::Reliable);
 }
 
 #[test]
@@ -441,4 +551,118 @@ fn controller_coalescing_does_not_overwrite_changed_active_mask() {
         })
         .collect();
     assert_eq!(masks, [(0, 0), (1, 10)]);
+}
+
+/// nightjar#395: A changed analog stick state must never overtake a same-controller
+/// trackpad UP (neither by coalescing into an earlier queued controller event nor by
+/// jumping ahead over Direct UDP while UP is queued or immediately after UP drains).
+#[test]
+fn controller_updates_stay_ordered_behind_same_slot_trackpad_release() {
+    use crate::control::driver::direct_input::DirectInputSender;
+    use std::net::UdpSocket;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    // 1. Batched ENet queue (no direct UDP): [Controller(4000), UP, Controller(6000)] must not
+    //    overwrite Controller(4000) ahead of UP.
+    let mut q = queue(&sunshine());
+    let t0 = Instant::now();
+    q.send_controller(0, 1, 0, 0, 0, (4000, 0), (0, 0)).unwrap();
+    q.send_controller_touch(0, touch_event::UP, 1, 1, 0.6, 0.5, 0.0)
+        .unwrap();
+    q.send_controller(0, 1, 0, 0, 0, (6000, 0), (0, 0)).unwrap();
+    let sent = take(&mut q, t0);
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert!(matches!(sent[0], Input::Controller { sticks: [4000, 0, 0, 0], .. }));
+    assert!(matches!(
+        sent[1],
+        Input::ControllerTouch { id: 0, event: touch_event::UP, touchpad: 1, .. }
+    ));
+    assert!(matches!(sent[2], Input::Controller { sticks: [6000, 0, 0, 0], .. }));
+
+    // 2. Direct UDP enabled: sending UP then Controller(6000) keeps Controller(6000) on
+    //    reliable ENet behind UP both when UP is still queued and even if poll() already
+    //    drained UP between the two calls (cross-thread Android JNI pattern).
+    let recv = UdpSocket::bind("127.0.0.1:0").unwrap();
+    recv.set_nonblocking(true).unwrap();
+    let send = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let direct = Arc::new(DirectInputSender::new(
+        [0x5Au8; 16],
+        send,
+        recv.local_addr().unwrap(),
+        Arc::new(AtomicBool::new(false)),
+    ));
+    let mut dq = queue(&sunshine());
+    dq.set_direct_input(Some(direct));
+    // Prime direct state with an initial non-zero left stick (queued on ENet, then drained).
+    dq.send_controller(0, 1, 0, 0, 0, (4000, 0), (0, 0)).unwrap();
+    let _ = take(&mut dq, t0);
+
+    // 2a. UP still queued when Controller(6000) arrives.
+    dq.send_controller_touch(0, touch_event::UP, 1, 1, 0.6, 0.5, 0.0)
+        .unwrap();
+    dq.send_controller(0, 1, 0, 0, 0, (6000, 0), (0, 0)).unwrap();
+    let mut udp_buf = [0u8; 128];
+    assert!(
+        recv.recv(&mut udp_buf).is_err(),
+        "Controller(6000) must not bypass queued UP over Direct UDP"
+    );
+    let sent = take(&mut dq, t0);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(matches!(
+        sent[0],
+        Input::ControllerTouch { id: 0, event: touch_event::UP, .. }
+    ));
+    assert!(matches!(sent[1], Input::Controller { sticks: [6000, 0, 0, 0], .. }));
+
+    // 2b. UP drains on poll() before Controller(7000) arrives: Controller(7000) still goes
+    //     on reliable ENet behind UP, then a subsequent Controller(8000) resumes Direct UDP.
+    dq.send_controller_touch(0, touch_event::UP, 1, 1, 0.6, 0.5, 0.0)
+        .unwrap();
+    let drained_up = take(&mut dq, t0);
+    assert_eq!(drained_up.len(), 1);
+    dq.send_controller(0, 1, 0, 0, 0, (7000, 0), (0, 0)).unwrap();
+    assert!(
+        recv.recv(&mut udp_buf).is_err(),
+        "Controller(7000) immediately after drained UP must stay on reliable ENet"
+    );
+    let after_up = take(&mut dq, t0);
+    assert!(matches!(
+        after_up.as_slice(),
+        [Input::Controller { sticks: [7000, 0, 0, 0], .. }]
+    ));
+    dq.send_controller(0, 1, 0, 0, 0, (8000, 0), (0, 0)).unwrap();
+    assert!(take(&mut dq, t0).is_empty());
+    // A successful loopback send can return before the datagram is readable on macOS.
+    // Wait only for this expected packet. Keep the absence checks nonblocking.
+    recv.set_nonblocking(false).unwrap();
+    recv.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    recv.recv_from(&mut udp_buf)
+        .expect("subsequent continuous stick update should resume Direct UDP");
+    recv.set_nonblocking(true).unwrap();
+
+    // 2c. Queued MOVE behind DOWN: once poll() drains DOWN -> Controller(4000) -> MOVE,
+    //     Controller(6000) must still go on reliable ENet rather than bypassing the drained
+    //     MOVE over Direct UDP.
+    dq.send_controller_touch(0, touch_event::DOWN, 1, 1, 0.4, 0.5, 0.5)
+        .unwrap();
+    dq.send_controller(0, 1, 0, 0, 0, (4000, 0), (0, 0)).unwrap();
+    dq.send_controller_touch(0, touch_event::MOVE, 1, 1, 0.6, 0.5, 0.5)
+        .unwrap();
+    let drained_move = take(&mut dq, t0);
+    assert_eq!(drained_move.len(), 3, "{drained_move:?}");
+    assert!(matches!(
+        drained_move[2],
+        Input::ControllerTouch { id: 0, event: touch_event::MOVE, .. }
+    ));
+    dq.send_controller(0, 1, 0, 0, 0, (6000, 0), (0, 0)).unwrap();
+    assert!(
+        recv.recv(&mut udp_buf).is_err(),
+        "Controller(6000) after a drained queued MOVE must stay on reliable ENet"
+    );
+    let after_move = take(&mut dq, t0);
+    assert!(matches!(
+        after_move.as_slice(),
+        [Input::Controller { sticks: [6000, 0, 0, 0], .. }]
+    ));
 }

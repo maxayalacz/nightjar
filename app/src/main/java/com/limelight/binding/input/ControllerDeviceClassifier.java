@@ -18,6 +18,7 @@ import com.limelight.binding.input.driver.AbstractController;
 import com.limelight.binding.input.driver.UsbDriverService;
 import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.nvstream.jni.NightjarInputJni;
+import com.limelight.preferences.ControllerMapLayers;
 import com.limelight.preferences.PreferenceConfiguration;
 
 import java.lang.reflect.InvocationTargetException;
@@ -112,6 +113,14 @@ final class ControllerDeviceClassifier {
      * stick or NES-style pad with only a hat and face buttons has no X/Y sticks and still counts;
      * a TV remote that advertises {@code SOURCE_GAMEPAD} without face buttons does not.
      */
+    /**
+     * Whether a device is a player's pad: a gamepad with sticks, or an external one without. Built-in or
+     * virtual devices that merely advertise gamepad keys (#29, #30) are not, until they send gamepad input.
+     */
+    static boolean isPlayerPad(InputDevice device) {
+        return device != null && isGamepadDevice(device) && (hasJoystickAxes(device) || isExternal(device));
+    }
+
     static boolean isGamepadDevice(InputDevice device) {
         return device != null && (hasJoystickAxes(device) || hasRealGamepadButtons(device));
     }
@@ -217,7 +226,8 @@ final class ControllerDeviceClassifier {
         InputManager im = (InputManager) context.getSystemService(Context.INPUT_SERVICE);
         for (int id : im.getInputDeviceIds()) {
             InputDevice dev = im.getInputDevice(id);
-            if (dev == null) {
+            // In split screen, the other side's pads are not this stream's.
+            if (dev == null || !ControllerHandler.padsOfThisProcess.test(id)) {
                 continue;
             }
             if (hasJoystickAxes(dev)) {
@@ -409,13 +419,70 @@ final class ControllerDeviceClassifier {
         return vibratorIds != null && vibratorIds.length >= 4;
     }
 
+    // A TV remote can advertise even a face button (#436). In separate-player mode wait
+    // for a gamepad press if a button-only device also has a remote's OK and TV controls.
+    // Once assigned, the same device's D-pad and presence belong to its controller.
+    boolean awaitingGamepadButton(InputDevice device) {
+        return handler.prefConfig.multiController && device != null && isRemoteCandidate(device)
+                && hasGamepadFaceButtons(device) && hasRemoteLayout(probeRemoteKeys(device));
+    }
+
+    private boolean isRemoteCandidate(InputDevice device) {
+        return hasRemoteShape(device)
+                && !handler.inputDeviceContexts.containsKeyInt(device.getId()) && isExternal(device);
+    }
+
+    /**
+     * Whether an external device is a TV remote by its keys, also one that advertises a gamepad's (nightjar#318, #436):
+     * for texts that name the input in the hand before any key was pressed.
+     */
+    static boolean looksLikeRemote(InputDevice device) {
+        return isRemoteControlDevice(device) || (hasRemoteShape(device) && hasGamepadFaceButtons(device)
+                && hasRemoteLayout(probeRemoteKeys(device)));
+    }
+
+    private static boolean hasRemoteShape(InputDevice device) {
+        return hasGamepadButtons(device) && device.supportsSource(InputDevice.SOURCE_DPAD)
+                && !hasJoystickAxes(device) && device.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC;
+    }
+
+    private static boolean[] probeRemoteKeys(InputDevice device) {
+        return device.hasKeys(KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_TV_INPUT,
+                KeyEvent.KEYCODE_TV_POWER, KeyEvent.KEYCODE_VOICE_ASSIST,
+                KeyEvent.KEYCODE_ASSIST, KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN);
+    }
+
+    private static boolean hasRemoteLayout(boolean[] keys) {
+        return keys[0] && (keys[1] || keys[2] || keys[3] || keys[4] || (keys[5] && keys[6]));
+    }
+
+    // Only capability flags go into the exported stream summary. A host screenshot shows
+    // emulated controllers, so it cannot tell which Android capabilities led to a slot.
+    void logControllerCandidate(InputDevice device) {
+        if (!handler.prefConfig.multiController || device == null || (!hasGamepadButtons(device)
+                && !device.supportsSource(InputDevice.SOURCE_JOYSTICK))) return;
+        boolean face = hasGamepadFaceButtons(device);
+        boolean[] keys = probeRemoteKeys(device);
+        LimeLog.info("Stream summary: Android input external=" + isExternal(device)
+                + " dpad=" + device.supportsSource(InputDevice.SOURCE_DPAD)
+                + " gamepad=" + hasGamepadButtons(device) + " sticks=" + hasJoystickAxes(device)
+                + " face=" + face + " center=" + keys[0] + " tv=" + (keys[1] || keys[2])
+                + " assist=" + (keys[3] || keys[4]) + " volume=" + (keys[5] && keys[6])
+                + " deferred=" + (isRemoteCandidate(device) && face && hasRemoteLayout(keys)));
+    }
+
+    private boolean countsAsExternalController(InputDevice device, boolean external) {
+        return !awaitingGamepadButton(device) && ControllerHandler.countsAsExternalController(external,
+                isGamepadDevice(device), isRemoteControlDevice(device), isAlphabeticKeyboard(device),
+                isHandheldControls(device));
+    }
+
     boolean hasExternalControllers() {
         for (ControllerHandler.InputDeviceContext context : handler.inputDeviceContexts.values()) {
             // A handheld's own pad is always there; counting it would keep the touch controls off for good. A remote
             // or an ordinary keyboard is not a controller either.
             InputDevice device = context.inputDevice;
-            if (device != null && ControllerHandler.countsAsExternalController(context.external, isGamepadDevice(device),
-                    isRemoteControlDevice(device), isAlphabeticKeyboard(device), isHandheldControls(device))) {
+            if (device != null && countsAsExternalController(device, context.external)) {
                 return true;
             }
         }
@@ -424,8 +491,7 @@ final class ControllerDeviceClassifier {
         if (handler.inputManager == null) return false;
         for (int id : handler.inputManager.getInputDeviceIds()) {
             InputDevice device = handler.inputManager.getInputDevice(id);
-            if (device != null && ControllerHandler.countsAsExternalController(isExternal(device), isGamepadDevice(device),
-                    isRemoteControlDevice(device), isAlphabeticKeyboard(device), isHandheldControls(device))) {
+            if (device != null && countsAsExternalController(device, isExternal(device))) {
                 return true;
             }
         }
@@ -447,8 +513,7 @@ final class ControllerDeviceClassifier {
                 if (device == null) continue;
                 ControllerHandler.InputDeviceContext context = handler.inputDeviceContexts.get(id);
                 boolean external = context != null ? context.external : isExternal(device);
-                if (!ControllerHandler.countsAsExternalController(external, isGamepadDevice(device),
-                        isRemoteControlDevice(device), isAlphabeticKeyboard(device), isHandheldControls(device))) continue;
+                if (!countsAsExternalController(device, external)) continue;
                 addModel(out, ControllerButtonMap.deviceKey(device.getVendorId(), device.getProductId(), device.getName()),
                         device.getName());
             }
@@ -543,6 +608,21 @@ final class ControllerDeviceClassifier {
         return ControllerHandler.looksLikeHandheldControls(device.getName(), device.getVendorId(), gamepads == 1, attachedUsb);
     }
 
+    /** What the controller plays with in the stream's PC and game. */
+    void loadMaps(ControllerHandler.UsbDeviceContext context) {
+        ControllerMapLayers.Maps maps = ControllerMapLayers.forStream(handler.activityContext, handler.mapScope,
+                ControllerButtonMap.deviceKey(context.vendorId, context.productId, null));
+        context.buttonMap = maps.buttons;
+        context.axisMap = maps.axes;
+    }
+
+    void loadMaps(ControllerHandler.InputDeviceContext context) {
+        ControllerMapLayers.Maps maps = ControllerMapLayers.forStream(handler.activityContext, handler.mapScope,
+                ControllerButtonMap.deviceKey(context.vendorId, context.productId, context.name));
+        context.buttonMap = maps.buttons;
+        context.axisMap = maps.axes;
+    }
+
     ControllerHandler.UsbDeviceContext createUsbDeviceContextForDevice(AbstractController device) {
         ControllerHandler.UsbDeviceContext context = handler.new UsbDeviceContext();
 
@@ -552,10 +632,7 @@ final class ControllerDeviceClassifier {
 
         context.vendorId = device.getVendorId();
         context.productId = device.getProductId();
-        context.buttonMap = ControllerButtonMap.load(handler.activityContext,
-                ControllerButtonMap.deviceKey(context.vendorId, context.productId, null));
-        context.axisMap = ControllerAxisMap.load(handler.activityContext,
-                ControllerButtonMap.deviceKey(context.vendorId, context.productId, null));
+        loadMaps(context);
         context.stickCalibration = GamepadStickCalibration.load(handler.activityContext,
                 context.vendorId, context.productId, null, null);
         context.gyroMapping = GyroMappingPreferences.transformerForModel(handler.activityContext,
@@ -586,10 +663,7 @@ final class ControllerDeviceClassifier {
         context.vendorId = dev.getVendorId();
         context.productId = dev.getProductId();
         context.joyCon = JoyConMapping.DeviceState.create(context.vendorId, context.productId, true);
-        context.buttonMap = ControllerButtonMap.load(handler.activityContext,
-                ControllerButtonMap.deviceKey(context.vendorId, context.productId, devName));
-        context.axisMap = ControllerAxisMap.load(handler.activityContext,
-                ControllerButtonMap.deviceKey(context.vendorId, context.productId, devName));
+        loadMaps(context);
         context.stickCalibration = GamepadStickCalibration.load(handler.activityContext,
                 context.vendorId, context.productId, devName, dev.getDescriptor());
 

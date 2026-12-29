@@ -501,7 +501,7 @@ public final class PortalBackgroundHelper {
                         ViewGroup layer0 = (ViewGroup) hc;
                         for (int k = 0; k < layer0.getChildCount(); k++) {
                             View c0 = layer0.getChildAt(k);
-                            if (!isBgView(c0, shaderView, handoffView) && !(c0 instanceof BackdropView)) {
+                            if (!isBgView(c0, shaderView, handoffView)) {
                                 result.add(c0);
                             }
                         }
@@ -560,7 +560,7 @@ public final class PortalBackgroundHelper {
     }
 
     private static void updateBackgroundChildren(View view, boolean showCoverBackdrop) {
-        if (view instanceof BackdropView) {
+        if (false) {
             if (showCoverBackdrop) {
                 view.setVisibility(View.VISIBLE);
                 view.setAlpha(0.55f);

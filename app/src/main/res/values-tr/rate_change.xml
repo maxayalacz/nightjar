@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="stream_rate_change">Bit hızını / kare hızını değiştir</string>
-    <string name="stream_rate_change_help">Bilgisayar çalışan yayını değiştirir. Olduğu gibi bırakılan değer korunur.</string>
+    <string name="stream_rate_change_help">Bit hızı ve kare hızı yalnızca bu oturum için geçerlidir. Olduğu gibi bırakılan değer korunur.</string>
     <string name="stream_rate_change_fps">Kare hızı (fps)</string>
     <string name="stream_rate_change_fps_invalid">10 ile 500 fps arasında bir kare hızı girin</string>
     <string name="stream_rate_change_nothing">Önce bit hızını veya kare hızını değiştirin</string>
@@ -21,9 +21,9 @@
     <string name="stream_rate_change_reason_encoder_failed">Bilgisayarın kodlayıcısı bu değerde çalışamadı, bu yüzden yayın olduğu gibi kaldı.</string>
     <string name="stream_rate_change_reason_superseded">Daha yeni bir değişiklik bunun yerini aldı.</string>
     <string name="stream_rate_change_reason_other">Bilgisayar bunu uygulayamadı.</string>
-    <string name="stream_rate_change_auto_stopped">Kayba dayalı bit hızı bu yayın için durduruldu: bilgisayar bir değişikliği reddetti. %1$s</string>
-    <string name="stream_rate_change_auto_not_sent">Kayba dayalı bit hızı bu yayın için durduruldu: bir değişiklik bilgisayara gönderilemedi.</string>
+    <string name="stream_rate_change_auto_stopped">Nightjar bu yayının bit hızını otomatik ayarlamayı durdurdu. %1$s</string>
+    <string name="stream_rate_change_auto_not_sent">Bit hızı değişikliği bilgisayara ulaşmadığı için bu yayında “Otomatik” seçeneği kapatıldı.</string>
     <string name="stream_rate_change_no_answer">Bilgisayar değişikliğe yanıt vermedi.</string>
-    <string name="stream_rate_change_auto_no_answer">Kayba dayalı bit hızı bu yayın için durduruldu: bilgisayar bir değişikliğe yanıt vermedi.</string>
-    <string name="summary_rate_change_bitrate">Kareler düşer düşmez bit hızını azaltır ve ağ rahatlayınca yükseltir; Uyarlanabilir bit hızı yerine çalışır. Bilgisayar desteği gerekir.</string>
+    <string name="stream_rate_change_auto_no_answer">Bilgisayar bit hızı değişikliğine yanıt vermediği için bu yayında “Otomatik” seçeneği kapatıldı.</string>
+    <string name="summary_rate_change_bitrate">“Otomatik” seçeneği, kare kaybında bit hızını düşürür ve bağlantı iyileşince yeniden artırır.</string>
 </resources>

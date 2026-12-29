@@ -181,7 +181,7 @@ pub enum Hardware {
     /// device), and on Windows without a Direct3D 11 renderer.
     Auto(*mut c_void, Option<u32>),
     Vaapi,
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
     VideoToolbox,
     /// FFmpeg's Vulkan video on the GPU renderer's own Vulkan device, this SDL GPU device (or
     /// null, which does not open), its pictures drawn without a copy to memory. Linux only.
@@ -189,7 +189,10 @@ pub enum Hardware {
     Vulkan(*mut c_void),
     /// NVDEC, with CUDA frames copied into the GPU renderer's Vulkan images (`map_to_vulkan`), else
     /// to memory for the presenter.
-    #[cfg_attr(any(target_os = "macos", target_os = "ios"), allow(dead_code))]
+    #[cfg_attr(
+        any(target_os = "macos", target_os = "ios", target_os = "tvos"),
+        allow(dead_code)
+    )]
     Cuda,
     /// The V4L2 memory-to-memory decoders of ARM handhelds and boards (H.264 and HEVC).
     V4l2m2m,
@@ -242,9 +245,14 @@ impl Hardware {
                 order
             }
             // Vulkan video is Linux's; Apple platforms decode with VideoToolbox.
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
             Self::Auto(..) => vec![Self::VideoToolbox],
-            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
+            #[cfg(not(any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "ios",
+                target_os = "tvos"
+            )))]
             Self::Auto(..) => vec![Self::Vaapi, Self::V4l2m2m, Self::Cuda],
             other => vec![other],
         }
@@ -288,7 +296,7 @@ impl Hardware {
             Self::D3d11(_) => "D3D11VA",
             Self::Auto(..) => "hardware",
             Self::Vaapi => "VAAPI",
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
             Self::VideoToolbox => "VideoToolbox",
             Self::Vulkan(_) => "Vulkan",
             Self::Cuda => "NVDEC",
@@ -297,28 +305,135 @@ impl Hardware {
     }
 }
 
+/// The identity lookups by render node, one per node for the whole process.
+#[cfg(target_os = "linux")]
+static IDENTITIES: std::sync::Mutex<
+    std::collections::BTreeMap<Option<u32>, std::sync::Arc<IdentityProbe>>,
+> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+#[cfg(target_os = "linux")]
+fn identity_probe(node: Option<u32>) -> std::sync::Arc<IdentityProbe> {
+    IDENTITIES.lock().unwrap_or_else(|e| e.into_inner()).entry(node).or_default().clone()
+}
+
+/// Whether the driver on `node` does not answer: it is asked first, or a lookup under way is
+/// waited for, for a bounded time. Opening VA-API would make the same call without a time limit,
+/// so a stream takes another backend until the answer is there.
+#[cfg(target_os = "linux")]
+pub(super) fn vaapi_unanswered(node: Option<u32>) -> bool {
+    let _ = vaapi_device(node);
+    identity_probe(node).unanswered()
+}
+
 /// The VA driver on render node `node` (FFmpeg's default device for none), or why VAAPI does not
 /// open there: AMD and Intel GPUs open, NVIDIA's driver does not without a VA driver of its own
 /// (Vulkan video is used then, `crate::vulkan_video`). Asked once per node; the `vaapi:` line
 /// goes to the log then.
 #[cfg(target_os = "linux")]
 pub fn vaapi_device(node: Option<u32>) -> Result<crate::linux_video::VaapiIdentity, String> {
-    type Known = Vec<(Option<u32>, Result<crate::linux_video::VaapiIdentity, String>)>;
-    static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(Vec::new());
-    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, identity)) = known.iter().find(|(asked, _)| *asked == node) {
-        return identity.clone();
-    }
-    let identity = crate::linux_video::vaapi_identity(node);
-    match &identity {
-        Ok(identity) => crate::linux_video::note(&identity.line()),
-        Err(error) => {
-            let node = node.map_or_else(|| "the default device".to_owned(), |minor| format!("renderD{minor}"));
-            crate::linux_video::note(&format!("vaapi: does not open on {node} ({error})"));
+    vaapi_device_with(node, true)
+}
+
+/// Like [`vaapi_device`], without writing the device's name to the log: for checks whose output
+/// a person may post publicly.
+#[cfg(target_os = "linux")]
+pub fn vaapi_device_quiet(node: Option<u32>) -> Result<crate::linux_video::VaapiIdentity, String> {
+    vaapi_device_with(node, false)
+}
+
+#[cfg(target_os = "linux")]
+fn vaapi_device_with(
+    node: Option<u32>,
+    log: bool,
+) -> Result<crate::linux_video::VaapiIdentity, String> {
+    // FFmpeg asks the same question after a native timeout. Never hold the cache
+    // lock across a driver call, or let fallback wait indefinitely for that call.
+    let probe = identity_probe(node);
+    probe.get(std::time::Duration::from_secs(2), move || {
+        let identity = crate::linux_video::vaapi_identity(node);
+        if log {
+            match &identity {
+                Ok(identity) => crate::linux_video::note(&identity.line()),
+                Err(error) => {
+                    let node = node.map_or_else(
+                        || "the default device".to_owned(),
+                        |minor| format!("renderD{minor}"),
+                    );
+                    crate::linux_video::note(&format!("vaapi: does not open on {node} ({error})"));
+                }
+            }
         }
+        identity
+    })
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct IdentityProbe {
+    start: std::sync::OnceLock<()>,
+    answer: std::sync::Arc<std::sync::OnceLock<Result<crate::linux_video::VaapiIdentity, String>>>,
+}
+
+#[cfg(target_os = "linux")]
+impl IdentityProbe {
+    /// No answer yet.
+    fn unanswered(&self) -> bool {
+        self.answer.get().is_none()
     }
-    known.push((node, identity.clone()));
-    identity
+
+    fn get(
+        &self,
+        timeout: std::time::Duration,
+        query: impl FnOnce() -> Result<crate::linux_video::VaapiIdentity, String> + Send + 'static,
+    ) -> Result<crate::linux_video::VaapiIdentity, String> {
+        // Only the first lookup waits. A slow driver can still publish its answer
+        // for later streams without blocking FFmpeg or spawning another worker.
+        self.start.get_or_init(|| {
+            let answer = self.answer.clone();
+            let (send, receive) = std::sync::mpsc::channel();
+            if let Err(error) =
+                std::thread::Builder::new().name("vaapi-identity".into()).spawn(move || {
+                    let _ = answer.set(query());
+                    let _ = send.send(());
+                })
+            {
+                let _ = self.answer.set(Err(error.to_string()));
+            } else {
+                let _ = receive.recv_timeout(timeout);
+            }
+        });
+        self.answer
+            .get()
+            .cloned()
+            .unwrap_or_else(|| Err("VA-API identity unavailable: probe timed out".into()))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn late_vaapi_identity_is_available_after_timeout() {
+    use std::time::Duration;
+    let probe = IdentityProbe::default();
+    let (release, blocked) = std::sync::mpsc::channel();
+    assert!(
+        probe
+            .get(Duration::ZERO, move || {
+                blocked.recv().unwrap();
+                Ok(crate::linux_video::VaapiIdentity {
+                    node: Some(128),
+                    vendor: "slow".into(),
+                    profiles: vec![],
+                })
+            })
+            .is_err()
+    );
+    assert!(probe.get(Duration::ZERO, || panic!("duplicate probe")).is_err());
+    assert!(probe.unanswered());
+    release.send(()).unwrap();
+    let _ = probe.answer.wait();
+    assert!(!probe.unanswered());
+    let identity = probe.get(Duration::ZERO, || panic!("duplicate probe")).unwrap();
+    assert_eq!(identity.vendor, "slow");
 }
 
 /// Opens the first backend of `order` that opens; `failed` hears about each one that did not, and
@@ -353,10 +468,18 @@ pub const EXTRA_HW_FRAMES: i32 = 6;
 /// (`skipped_picture`).
 pub const HELD_BEYOND_WAITING: usize = 3;
 
+/// The most pictures waiting to be shown that a pool gets surfaces for.
+const MAX_WAITING: usize = 64;
+
+/// The most textures a ring of decoded pictures grows to: one for every picture that may wait,
+/// the [`HELD_BEYOND_WAITING`] ones and the one being decoded. Pictures held for 50 ms and a full
+/// queue need 38 at 480 FPS and 63 at 1000.
+pub const MAX_RING_TEXTURES: usize = MAX_WAITING + HELD_BEYOND_WAITING + 1;
+
 /// The pool's surfaces beyond FFmpeg's minimum for `waiting` pictures waiting to be shown, plus
 /// the [`HELD_BEYOND_WAITING`] ones.
 pub fn pool_extra(waiting: usize) -> i32 {
-    (waiting.min(64) as i32 + HELD_BEYOND_WAITING as i32).max(EXTRA_HW_FRAMES)
+    (waiting.min(MAX_WAITING) as i32 + HELD_BEYOND_WAITING as i32).max(EXTRA_HW_FRAMES)
 }
 
 /// The device VAAPI opens on for `hardware` (`Pictures::vaapi_node`): the GPU renderer's render
@@ -417,4 +540,60 @@ pub(super) fn mapped_extra(hardware: Hardware, pictures: Pictures) -> i32 {
 #[cfg(any(unix, test))]
 pub(super) fn vaapi_node_path(minor: u32) -> std::ffi::CString {
     std::ffi::CString::new(format!("/dev/dri/renderD{minor}")).expect("no NUL in a path of digits")
+}
+
+/// Opens H.264 with VA-API before software, and says what was opened and why VA-API was not.
+#[cfg(all(test, target_os = "linux"))]
+fn open_vaapi_or_software(node: u32) -> (Option<Hardware>, Vec<(Hardware, String)>) {
+    let pictures = super::Pictures { vaapi_node: VaapiNode::Display(node), ..Default::default() };
+    let mut skipped = Vec::new();
+    let opened = super::VideoDecoder::open_any(
+        Codec::H264,
+        pictures,
+        vec![Hardware::Vaapi, Hardware::None],
+        false,
+        |backend, why| skipped.push((backend, why.to_owned())),
+    );
+    (opened.map(|decoder| decoder.hardware).ok(), skipped)
+}
+
+// One test, as both halves share the process's lookups.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn a_driver_that_has_not_answered_is_not_opened() {
+    use std::time::Duration;
+    let without_vaapi = (
+        Some(Hardware::None),
+        vec![(Hardware::Vaapi, "its driver has not answered yet".to_owned())],
+    );
+    // Nodes no other test asks about: the lookups are shared by the process.
+    let (slow, missing) = (u32::MAX, u32::MAX - 1);
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let (started, under_way) = std::sync::mpsc::channel();
+    let lookup = std::thread::spawn(move || {
+        identity_probe(Some(slow)).get(Duration::from_millis(200), move || {
+            started.send(()).unwrap();
+            let _ = blocked.recv();
+            Err("late".into())
+        })
+    });
+    // Its first caller is still waiting.
+    under_way.recv().unwrap();
+    assert_eq!(open_vaapi_or_software(slow), without_vaapi);
+    assert!(lookup.join().unwrap().is_err());
+    drop(release);
+
+    // The renderer's node fails to open, and the default device's driver is stalled.
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let _ = identity_probe(Some(missing)).get(Duration::from_secs(2), || Err("no device".into()));
+    let forget_default = || IDENTITIES.lock().unwrap_or_else(|e| e.into_inner()).remove(&None);
+    forget_default();
+    let _ = identity_probe(None).get(Duration::ZERO, move || {
+        let _ = blocked.recv();
+        Err("late".into())
+    });
+    let opened = open_vaapi_or_software(missing);
+    forget_default();
+    drop(release);
+    assert_eq!(opened, without_vaapi);
 }

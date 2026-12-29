@@ -312,7 +312,7 @@ public class AwayWakeTest {
         assertFalse(actions.isWaking());
         assertFalse(progress.isShowing());
         AlertDialog outcome = latestDialog();
-        assertEquals(string(R.string.wake_relay_offline, "NUC, Server", "Office"), message(outcome));
+        HostFailureDialog.check(outcome, string(R.string.wake_relay_offline, "NUC, Server", "Office"));
         assertEquals(string(R.string.pair_try_again), outcome.getButton(AlertDialog.BUTTON_POSITIVE).getText().toString());
 
         outcome.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
@@ -376,7 +376,7 @@ public class AwayWakeTest {
         assertFalse(progress.isShowing());
         assertEquals(Arrays.asList("sent pc", "ended pc", "sent pc", "ended pc"), events);
         AlertDialog outcome = latestDialog();
-        assertEquals(string(R.string.wake_relay_timed_out, "Office"), message(outcome));
+        HostFailureDialog.check(outcome, string(R.string.wake_relay_timed_out, "Office"));
 
         int before = sent.size();
         outcome.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
@@ -418,8 +418,8 @@ public class AwayWakeTest {
         // Without a relay, away: the hint follows.
         actions.destroy();
         wake(WakeRelayKeys.Kept.parse(""), false);
-        assertEquals(string(R.string.wol_no_mac) + "\n\n" + string(R.string.wake_relay_none, "Office"),
-                message(latestDialog()));
+        HostFailureDialog.check(latestDialog(), string(R.string.wol_no_mac) + "\n\n"
+                + string(R.string.wake_relay_none, "Office"));
     }
 
     @Test
@@ -433,8 +433,8 @@ public class AwayWakeTest {
 
         pass(TIMEOUT_MS + 1_000);
         assertEquals(Arrays.asList("sent pc", "ended pc"), events);
-        assertEquals(string(R.string.console_wake_timeout, "Office") + "\n\n"
-                + string(R.string.wake_relay_none, "Office"), message(latestDialog()));
+        HostFailureDialog.check(latestDialog(), string(R.string.console_wake_timeout, "Office") + "\n\n"
+                + string(R.string.wake_relay_none, "Office"));
         assertTrue(queued.isEmpty());
 
         // A PC that answers says so, without the hint.
@@ -451,8 +451,53 @@ public class AwayWakeTest {
         sendError = new IOException("no route");
         wake(WakeRelayKeys.Kept.parse(""), false);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
-        assertEquals(string(R.string.wol_fail) + "\n\n" + string(R.string.wake_relay_none, "Office"),
-                message(latestDialog()));
+        HostFailureDialog.check(latestDialog(), string(R.string.wol_fail) + "\n\n"
+                + string(R.string.wake_relay_none, "Office"));
+    }
+
+    @Test
+    public void aWakeKnownToComeFromAwaySaysAtOnceThatItRarelyArrivesAndStillTries() {
+        // As at the first poll of a PC with Play over the internet: away, and no advice yet.
+        pc.fromAway = true;
+        for (WakeRelayKeys.Kept kept : new WakeRelayKeys.Kept[] {WakeRelayKeys.Kept.parse(""), null}) {
+            sent.clear();
+            if (kept != null) new WakeRelayKeys(controller.get()).store("pc", null);
+            else new WakeRelayKeys(controller.get()).forget("pc");
+            wake(kept, false);
+            Shadows.shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("a routed home network looks the same: the packets still go out",
+                    Collections.singletonList("pc"), sent);
+            AlertDialog said = latestDialog();
+            HostFailureDialog.check(said, string(kept != null ? R.string.wake_relay_none : R.string.away_wake_unlikely, "Office"));
+            said.dismiss();
+            pass(TIMEOUT_MS + 1_000);
+            assertFalse(actions.isWaking());
+            assertTrue("said once", ShadowDialog.getLatestDialog() == said);
+            actions.destroy();
+        }
+        // No signal went out at all: that is said, with Try again.
+        sendError = new IOException("no route");
+        wake(null, false);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        HostFailureDialog.check(latestDialog(), string(R.string.wol_fail));
+        latestDialog().dismiss();
+        sendError = null;
+        actions.destroy();
+        // The same words are kept back at home, and once the PC answers.
+        wake(null, true);
+        assertFalse(actions.isShowingError());
+        assertNotNull(Away.wakeHint(controller.get(), pc));
+        pc.state = ComputerDetails.State.ONLINE;
+        assertNull(Away.wakeHint(controller.get(), pc));
+    }
+
+    @Test
+    public void aKeptRelayIsTheWayFromAwaySoNothingSpeaksAgainstTheWake() {
+        new WakeRelayKeys(controller.get()).store("pc", BUNDLE);
+        assertFalse("at home, or not known", Away.wakesThroughRelay(controller.get(), pc));
+        pc.fromAway = true;
+        assertTrue(Away.wakesThroughRelay(controller.get(), pc));
+        assertNull(Away.wakeHint(controller.get(), pc));
     }
 
     @Test
@@ -465,7 +510,7 @@ public class AwayWakeTest {
             assertNull("waking progress is silent now: the PC's card shows it", ShadowToast.getTextOfLatestToast());
             pass(TIMEOUT_MS + 1_000);
             assertEquals(Arrays.asList("sent pc", "ended pc"), events);
-            assertEquals("no hint", string(R.string.console_wake_timeout, "Office"), message(latestDialog()));
+            HostFailureDialog.check(latestDialog(), string(R.string.console_wake_timeout, "Office"));
         }
         assertTrue(queued.isEmpty());
 

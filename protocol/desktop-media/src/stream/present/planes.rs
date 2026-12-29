@@ -12,31 +12,17 @@ impl VideoTexture {
         renderer: *mut SDL_Renderer,
         setup: nightjar_core::session::VideoSetup,
     ) -> Option<[u32; 8]> {
-        let ten = setup.format & nightjar_core::sdp::VIDEO_FORMAT_MASK_10BIT != 0;
         let hdr = self.hdr_mode.unwrap_or(self.hdr_stream);
+        self.hdr_frame = hdr;
+        self.hlg_frame = false;
+        self.dolby_vision_frame = false;
         // SAFETY: The live renderer belongs to the presenting thread.
         let white_level = if hdr {
             unsafe { hdr_white_level(renderer) }
         } else {
             1.0
         };
-        // PyroWave's encoder/decoder always uses centre-sited 4:2:0 chroma (flag 16384).
-        let flags = u32::from(setup.color_range != 0)
-            | (u32::from(hdr) << 1)
-            | ((setup.color_space as u32) << 2)
-            | (u32::from(ten) << 4)
-            | (u32::from(setup.format & nightjar_core::sdp::VIDEO_FORMAT_MASK_YUV444 != 0) << 5)
-            | (1 << 14);
-        let parameters = [
-            setup.width as u32,
-            setup.height as u32,
-            setup.width as u32,
-            setup.height as u32,
-            0,
-            3,
-            flags,
-            white_level.to_bits(),
-        ];
+        let parameters = pyrowave_parameters(&setup, hdr, white_level);
         if self
             .pyrowave_format
             .is_some_and(|previous| previous != parameters)
@@ -140,31 +126,17 @@ impl VideoTexture {
         lease: &super::super::gpu_planes::Lease,
         fence_value: u64,
     ) -> bool {
-        let ten = setup.format & nightjar_core::sdp::VIDEO_FORMAT_MASK_10BIT != 0;
         let hdr = self.hdr_mode.unwrap_or(self.hdr_stream);
+        self.hdr_frame = hdr;
+        self.hlg_frame = false;
+        self.dolby_vision_frame = false;
         // SAFETY: The live renderer belongs to the presenting thread.
         let white_level = if hdr {
             unsafe { hdr_white_level(renderer) }
         } else {
             1.0
         };
-        // PyroWave's encoder/decoder always uses centre-sited 4:2:0 chroma (flag 16384).
-        let flags = u32::from(setup.color_range != 0)
-            | (u32::from(hdr) << 1)
-            | ((setup.color_space as u32) << 2)
-            | (u32::from(ten) << 4)
-            | (u32::from(setup.format & nightjar_core::sdp::VIDEO_FORMAT_MASK_YUV444 != 0) << 5)
-            | (1 << 14);
-        let parameters = [
-            setup.width as u32,
-            setup.height as u32,
-            setup.width as u32,
-            setup.height as u32,
-            0,
-            3,
-            flags,
-            white_level.to_bits(),
-        ];
+        let parameters = pyrowave_parameters(&setup, hdr, white_level);
         if self
             .pyrowave_format
             .is_some_and(|previous| previous != parameters)
@@ -379,7 +351,7 @@ impl VideoTexture {
     ) -> bool {
         let semi = (cfg!(target_os = "linux")
             || cfg!(target_os = "macos")
-            || cfg!(target_os = "ios"))
+            || cfg!(any(target_os = "ios", target_os = "tvos")))
             && matches!(info.kind, media::FRAME_NV12 | media::FRAME_P010);
         let Some(parameters) = self.planar_target(renderer, info, layout, white_level, semi) else {
             return false;
@@ -519,23 +491,12 @@ impl VideoTexture {
         white_level: f32,
         vulkan: bool,
     ) -> Option<[u32; 8]> {
-        let hdr = shows_hdr(self.hdr_mode, self.hdr_stream, info.color_trc);
-        // An HLG picture needs no HDR output: on an SDR one it is drawn for HLG's reference
-        // display and SDL's tone map brings it into SDR (`planar_hlg`).
+        let hdr = picture_hdr(self.hdr_mode, self.hdr_stream, info.color_trc);
+        // An HDR picture needs no HDR output: a stream whose display stops showing HDR plays on in
+        // SDR (`Streaming::present`). SDL's tone map brings an HDR10 picture into it from the peak
+        // the host said (`hdr_properties`), and an HLG one from HLG's reference display
+        // (`planar_hlg`).
         let hdr_output = crate::sdl::hdr_available(renderer);
-        if hdr && info.color_trc != TRC_HLG && !hdr_output {
-            self.destroy();
-            self.fail(
-                format!(
-                    "an HDR {}x{} picture needs HDR output, which the renderer {} does not offer",
-                    layout.width,
-                    layout.height,
-                    crate::sdl::renderer_name(renderer)
-                ),
-                "the display has no HDR output".into(),
-            );
-            return None;
-        }
         // SAFETY: The live renderer belongs to the presenting thread.
         let headroom = if hdr_output {
             unsafe {
@@ -608,8 +569,24 @@ impl VideoTexture {
             )
         };
         if planes_mode_mismatch(self.planes_mode, PlanesMode::Vulkan) {
+            // Drop `planes` before `vulkan` so every SDL render state referencing wrapped
+            // textures is destroyed before the sampled-only or previous Vulkan backing goes.
             self.planes = None;
             self.planes_mode = None;
+            self.vulkan = None;
+            self.planes_invalidated = true;
+        }
+        if self
+            .vulkan
+            .as_ref()
+            .is_some_and(|planes| !planes.has_copy_planes())
+        {
+            // Native Vulkan left a sampled-only backing; drop any pass referencing it first and
+            // recreate full copy-capable planes for packed 4:4:4 reconstruction.
+            self.planes = None;
+            self.planes_mode = None;
+            self.packed = None;
+            self.vulkan = None;
             self.planes_invalidated = true;
         }
         if self.vulkan.is_none() {
@@ -743,6 +720,19 @@ impl VideoTexture {
                 if coded.ten_bit { 10 } else { 8 }
             )
         };
+        if self
+            .vulkan
+            .as_ref()
+            .is_some_and(|planes| !planes.has_copy_planes())
+        {
+            // Native Vulkan left a sampled-only backing; drop any pass referencing it first and
+            // recreate full copy-capable planes for packed 4:4:4 reconstruction.
+            self.planes = None;
+            self.planes_mode = None;
+            self.packed = None;
+            self.vulkan = None;
+            self.planes_invalidated = true;
+        }
         if self.vulkan.is_none() {
             let device =
                 crate::sdl::renderer_pointer(renderer, SDL_PROP_RENDERER_GPU_DEVICE_POINTER);

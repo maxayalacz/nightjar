@@ -7,10 +7,13 @@ import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAudioRecord;
+import org.robolectric.util.ReflectionHelpers;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -49,6 +52,109 @@ public class MicrophoneCaptureTest {
         capture.stop();
         assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before) < 500);
         assertEquals(1, reports.get());
+    }
+
+    @Test public void localFailureErasesSamplesBeforeSlowRecorderCleanup() throws Exception {
+        CountDownLatch cleaning = new CountDownLatch(1);
+        CountDownLatch failed = new CountDownLatch(1);
+        Semaphore finishCleanup = new Semaphore(0);
+        MicRoute route = new MicRoute(RuntimeEnvironment.getApplication()) {
+            @Override public synchronized void watch(Runnable changed) {
+                if (changed == null) {
+                    cleaning.countDown();
+                    finishCleanup.acquireUninterruptibly();
+                }
+            }
+        };
+        ShadowAudioRecord.setSource(new ShadowAudioRecord.AudioRecordSource() {
+            @Override public int readInShortArray(short[] data, int offset, int size, boolean blocking) {
+                return AudioRecord.ERROR_DEAD_OBJECT;
+            }
+        });
+        LocalMicTest.Clip take = new LocalMicTest.Clip();
+        take.send(new short[]{123}, 1);
+        MicrophoneCapture capture = new MicrophoneCapture(take, false, MicProcessing.DEFAULT, route, null,
+                ignored -> failed.countDown());
+        try {
+            capture.start();
+            assertTrue("failure did not reach cleanup", cleaning.await(5, TimeUnit.SECONDS));
+            assertEquals("recording survived failure until callback", 0, take.pcm[0]);
+        } finally {
+            finishCleanup.release(2);
+            capture.stop();
+        }
+        assertTrue(failed.await(5, TimeUnit.SECONDS));
+    }
+
+    @Test public void lateRouteAfterTimedOutStopCannotStartOrRead() throws Exception {
+        CountDownLatch routing = new CountDownLatch(1);
+        Semaphore resume = new Semaphore(0);
+        AtomicInteger starts = new AtomicInteger(), reads = new AtomicInteger();
+        MicRoute route = new MicRoute(RuntimeEnvironment.getApplication()) {
+            Runnable notifyChange;
+            int queries;
+            @Override public synchronized void watch(Runnable changed) { notifyChange = changed; }
+            @Override public Resolution resolveCurrentInput() {
+                // Initial selection, initial application, then the route update inside the record loop.
+                if (++queries == 1) notifyChange.run();
+                if (queries == 3) {
+                    routing.countDown();
+                    resume.acquireUninterruptibly();
+                }
+                return new Resolution(0, 0, "", InputMode.AUTO, false, false, false, false);
+            }
+        };
+        ShadowAudioRecord.setSource(new ShadowAudioRecord.AudioRecordSource() {
+            @Override public int readInShortArray(short[] data, int offset, int size, boolean blocking) {
+                reads.incrementAndGet();
+                return size;
+            }
+        });
+        LocalMicTest.Clip take = new LocalMicTest.Clip();
+        MicrophoneCapture capture = new MicrophoneCapture(take, false, MicProcessing.DEFAULT, route, null);
+        capture.setCaptureStartListener(starts::incrementAndGet);
+        try {
+            capture.start();
+            assertTrue("route update was not reached", routing.await(5, TimeUnit.SECONDS));
+            Thread worker = ReflectionHelpers.getField(capture, "thread");
+            take.seal();
+            capture.stop();
+            assertTrue("route should outlive the join", worker.isAlive());
+            resume.release();
+            worker.join(3000);
+            assertFalse(worker.isAlive());
+            // The first notification announces the worker. A second would announce recorder startup.
+            assertEquals("late routing started recording after cancellation", 1, starts.get());
+            assertEquals("late routing caused a read", 0, reads.get());
+        } finally {
+            resume.release();
+            capture.stop();
+        }
+    }
+
+    @Test public void zeroByteReadsExpireWithoutAMainLooperTick() throws Exception {
+        CountDownLatch opened = new CountDownLatch(1);
+        AtomicInteger blockingReads = new AtomicInteger();
+        ShadowAudioRecord.setSource(new ShadowAudioRecord.AudioRecordSource() {
+            @Override public int readInShortArray(short[] data, int offset, int size, boolean blocking) {
+                if (blocking) blockingReads.incrementAndGet();
+                opened.countDown();
+                return 0;
+            }
+        });
+        LocalMicTest.Clip take = new LocalMicTest.Clip();
+        MicrophoneCapture capture = new MicrophoneCapture(take, false);
+        try {
+            capture.start();
+            assertTrue("no read attempted", opened.await(5, TimeUnit.SECONDS));
+            Thread worker = ReflectionHelpers.getField(capture, "thread");
+            worker.join(6250); // Keep the main looper stalled past the five-second consent window.
+            assertFalse("zero-byte recorder outlived consent", worker.isAlive());
+            assertEquals(0, blockingReads.get());
+            assertNull(ReflectionHelpers.getField(take, "active"));
+        } finally {
+            capture.stop();
+        }
     }
 
     @Test public void aStopIsNotAFailure() throws Exception {
@@ -121,6 +227,38 @@ public class MicrophoneCaptureTest {
     }
 
     /** Muting stops the recorder from the capture thread and unmuting starts it again. */
+    /** stop() no longer listens for headphones; a start that finds its thread still busy does again. */
+    @Test public void aStartAfterAStopThatTimedOutHearsOfHeadphonesAgain() throws Exception {
+        CountDownLatch reading = new CountDownLatch(1);
+        Semaphore releaseRead = new Semaphore(0);
+        ShadowAudioRecord.setSource(new ShadowAudioRecord.AudioRecordSource() {
+            @Override public int readInShortArray(short[] data, int offset, int size, boolean blocking) {
+                reading.countDown();
+                // As a driver that hangs: stop()'s interrupt doesn't end it.
+                releaseRead.acquireUninterruptibly();
+                return size;
+            }
+        });
+        AtomicReference<Runnable> watching = new AtomicReference<>();
+        MicRoute route = new MicRoute(RuntimeEnvironment.getApplication()) {
+            @Override public synchronized void watch(Runnable changed) { watching.set(changed); }
+        };
+        MicrophoneCapture capture = new MicrophoneCapture((pcm, samples) -> 0, false, MicProcessing.DEFAULT, route, null);
+        try {
+            capture.start();
+            assertTrue(reading.await(5, TimeUnit.SECONDS));
+            Thread first = ReflectionHelpers.getField(capture, "thread");
+            capture.stop();
+            assertNull(watching.get());
+            capture.start();
+            assertSame("the same thread goes on", first, ReflectionHelpers.getField(capture, "thread"));
+            assertNotNull(watching.get());
+        } finally {
+            releaseRead.release(1_000_000);
+            capture.stop();
+        }
+    }
+
     @Test public void mutingStopsTheRecorderAndUnmutingStartsItAgain() throws Exception {
         AtomicInteger frames = new AtomicInteger();
         ShadowAudioRecord.setSource(new ShadowAudioRecord.AudioRecordSource() {
@@ -182,7 +320,12 @@ public class MicrophoneCaptureTest {
             }
         });
         sleeper.start();
-        Thread.sleep(30);
+        // Wait until the capture thread enters wait() before muting.
+        long waitDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(1);
+        while (sleeper.getState() != Thread.State.TIMED_WAITING && sleeper.isAlive() && System.nanoTime() < waitDeadline) {
+            Thread.yield();
+        }
+        assertEquals(Thread.State.TIMED_WAITING, sleeper.getState());
         capture.setMuted(true);
         assertTrue("awaitZeroReadBackoff must wake immediately on mute/stop",
                 waited.await(1, java.util.concurrent.TimeUnit.SECONDS));

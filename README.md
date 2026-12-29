@@ -1,205 +1,338 @@
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/wordmark-dark.png">
+    <img src="docs/assets/readme/wordmark-light.png" width="221" alt="Nightjar">
+  </picture>
+</h1>
+<a id="download"></a>
 <p align="center">
-  <img src="docs/assets/banner.png" width="800" alt="Nightjar: low-latency game streaming from your PC">
+  <strong>Play your PC games, or work on your PC, from the screen in front of you.</strong><br>
+  A Moonlight client for Android, Windows, Linux, SteamOS, macOS, iOS, Apple TV and LG webOS.<br>
+  Free and open source (GPL-3.0). No Nightjar account, no ads, no tracking.
+</p>
+<p align="center">
+  <a href="https://github.com/RamazanKara/nightjar/releases/latest"><img src="docs/assets/readme/download.svg" width="204" height="44" alt="Download Nightjar"></a>
+  <a href="#host-compatibility"><img src="docs/assets/readme/badges.png" width="320" height="44" alt="Moonlight client · No account · GPL-3.0"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/RamazanKara/nightjar/releases/latest"><b>Windows · macOS · Linux</b></a> &nbsp;·&nbsp;
+  <a href="https://play.google.com/store/apps/details?id=com.butterpollo.client"><b>Google Play</b></a> ·
+  <a href="https://github.com/RamazanKara/nightjar/releases/latest/download/nightjar.apk">Android APK</a> ·
+  <a href="docs/steam-deck.md">Steam Deck</a> ·
+  <a href="docs/ios.md">iOS &amp; iPadOS</a> ·
+  <a href="docs/tvos.md">tvOS</a> ·
+  <a href="docs/webos.md">LG webOS</a>
+</p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/showcase-light.webp">
+    <img src="docs/assets/readme/showcase.webp" width="960" alt="Nightjar’s Home on a computer and on a phone. Racing Game is running, its art fills the screen, with a Resume button and the recently played games below.">
+  </picture><br>
+  <sub><b>DEMO</b> · Every picture on this page shows a sample library with original art, and simulated readings</sub>
+</p>
+<p align="center">
+  <a href="#new-in-81">New in 8.1</a> ·
+  <a href="#your-games-on-every-screen">Games</a> ·
+  <a href="#settings-and-controllers">Settings &amp; controllers</a> ·
+  <a href="#during-a-stream">During a stream</a> ·
+  <a href="#picture-and-latency">Picture &amp; latency</a> ·
+  <a href="#work-and-ai-agents">Work &amp; AI agents</a> ·
+  <a href="#get-started-in-three-steps">Get started</a> ·
+  <a href="#install">Install</a>
 </p>
 
-<h3 align="center">Every PC. Every game. Every screen.</h3>
+Your PC runs the game and sends its picture and sound to a phone, tablet, handheld, TV or another computer. Nightjar works with **Rubylight**, **Apollo**, **Vibepollo**, **Sunshine** and any other Moonlight-compatible PC. What only some hosts can do appears when your PC offers it, whichever host it is.
+
+## New in 8.1
+
+- **A new look on every device, and a red icon.** Home opens with the game you played last, its art fills the screen, and one button resumes or starts it. Every game has its own page. Touch, controller, keyboard and TV remote all work the same way.
+- **A clearer Control Center.** Eight sections with large tiles over the running game. What is on is red.
+- **Steadier buttons and sticks on poor Wi-Fi.** The next packet, a few milliseconds later, brings along what a lost one held. Needs Rubylight 8.1 on the PC.
+- **Shortcuts from your controller.** Give a keyboard shortcut a combo such as **Select + X**, and choose what sits in each place of the quick wheel.
+- **Magnifier.** A small window over the stream shows a minimap larger.
+- **Coming from Moonlight?** Nightjar on a computer can [take over its PCs](docs/pairing.md#from-moonlight), already paired.
+
+[Everything new](https://github.com/RamazanKara/nightjar/releases/latest)
+
+## Your games on every screen
+
+Home shows what is running and what you played last. Every game has a page with its stream settings, its controls and, where the PC sends them, ratings and playing times.
 
 <p align="center">
-  Stream your PC to a phone, handheld, TV or computer on one shared Rust streaming engine built for immediate response, Real VRR cadence, zero-latency cursor, Frame Warp 2 and true HDR.<br>
-  Free and open source. No accounts, no ads, no tracking.
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/desktop-game-light.webp">
+    <img src="docs/assets/readme/desktop-game.webp" width="920" alt="The page of a game on a computer, with its art across the window, the button to play it and the stream settings it will use.">
+  </picture>
 </p>
+
+- **One library for all your PCs and stores.** Resume or start a game from Home, wake a sleeping PC from **PCs** (or from away through a wake relay), or start from the PC widget on an Android home screen. **Create shortcut** puts a game on the Android home screen, the Windows desktop or in the Linux app menu. With a Rubylight PC, a cover changed on the PC reaches all your devices. A **backup** with a password takes settings, PCs and profiles to another device: between Android devices, or between Windows, Linux and Mac computers.
+- **Layouts for phones, tablets, foldables, handhelds, TVs and computers.** That includes camera cutouts (**Safe fit** and manual centering), 4K TVs (Android TV, Apple TV 4K, LG webOS), fold-aware screens on **iPhone Duo**, a Space of its own on macOS, the system tray and a guard for Windows input methods.
+- **Night, day, OLED black and high contrast.** Button hints follow the device you touched last: Xbox, PlayStation, Nintendo, keyboard or TV remote. With touch or a mouse there are none.
 
 <p align="center">
-  <a id="download" href="https://github.com/RamazanKara/nightjar/releases/latest"><img src="docs/assets/download.svg" width="260" height="52" alt="Download Nightjar"></a>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/desktop-pcs-light.webp">
+    <img src="docs/assets/readme/desktop-pcs.webp" width="920" alt="Four PCs: one runs a game and offers Resume, the others can be opened, woken up or paired.">
+  </picture>
 </p>
+<p align="center">
+  <img src="docs/assets/readme/handheld-home.webp" width="49%" alt="Home on an Android handheld with Racing Game running and a row of recently played games.">
+  <img src="docs/assets/readme/tv-home.webp" width="49%" alt="Home on Android TV, with the remote on Resume.">
+</p>
+
+- **Steam Deck and Linux without a desktop.** The signed Flatpak repository brings updates through Discover. Nightjar uses Gamescope's HDR and VRR, reads the Deck's gyro, trackpads and back grips directly through `hidraw` and has an opt-in VRR recovery for the BenQ GR10 dock. The **Decky Loader** plugin shows your PCs' games in the Quick Access menu, puts them into your Steam library and shows live numbers during a stream. It also runs straight on Linux **DRM/KMS** with HDR10, VRR and `evdev` input, with no desktop session.
+
+[Library &amp; Home guide](docs/console.md) · [Steam Deck &amp; Game Mode](docs/steam-deck.md) · [Launcher integrations](docs/FRONTENDS.md) · [Desktop shortcuts &amp; scaling](protocol/desktop/README.md#using-nightjar)
+
+## Settings and controllers
+
+Search finds a setting by everyday words too, such as "input lag" or "second monitor". **Essentials** holds what most people change. A setting applies to every PC and game until you give one PC, game or profile its own value. **Recommended** has presets if you'd rather not choose: **Native**, **Enthusiast**, **Smooth TV**, **Wi-Fi / Away** and **Battery saver**.
 
 <p align="center">
-  <a href="https://play.google.com/store/apps/details?id=com.butterpollo.client"><img src="https://img.shields.io/badge/Google_Play-Download-34A853?logo=google-play&logoColor=white" alt="Get it on Google Play"></a>
-  <a href="https://github.com/RamazanKara/nightjar/releases/latest"><img src="https://img.shields.io/github/v/release/RamazanKara/nightjar?label=release&color=f5b041" alt="Latest release"></a>
-  <a href="https://github.com/RamazanKara/nightjar/releases"><img src="https://img.shields.io/github/downloads/RamazanKara/nightjar/total?color=f5b041" alt="Total downloads"></a>
-  <a href="LICENSE.txt"><img src="https://img.shields.io/github/license/RamazanKara/nightjar?color=f5b041" alt="License: GPL-3.0"></a>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/desktop-settings-light.webp">
+    <img src="docs/assets/readme/desktop-settings.webp" width="920" alt="Settings on a computer, open at Essentials, with the sections on the left and a search.">
+  </picture>
 </p>
+
+- **Previews show what a picture setting does** before you start a game: SDR against HDR with its tone curve, frame pacing from **Ultra low latency** over **Low latency** and **Balanced** to **Smoothest video**, how the picture fills the screen (**Fit**, **Fill**, **Stretch**), and upscaling with **FSR 1**, **Snapdragon GSR (SGSR 1)**, **MetalFX** (macOS and iOS) or **Windows GPU AI enhancement**.
+- **Colors for your display.** Run the **HDR calibration** once per display, or load a **`.cube` 3D LUT** (up to 65³, one each for SDR and HDR10) and switch it on and off during a stream to compare.
+
+### Controller Studio
 
 <p align="center">
-  <b>Android</b> · <b>Android TV</b> · <b>Fire TV</b> · <b>iOS / iPadOS</b> · <b>Windows</b> · <b>Linux</b> · <b>macOS by @chakib-belgaid </b><br>
-  <sub>Works with Sunshine, Apollo, Vibepollo, Rubylight, NVIDIA GameStream and every other Moonlight-compatible host.</sub>
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/desktop-controls-light.webp">
+    <img src="docs/assets/readme/desktop-controls.webp" width="920" alt="Button remapping for a controller, with the controller test, the controller type the PC sees and the dead zones.">
+  </picture>
 </p>
 
-<div align="center">
+The controller test shows buttons, sticks and triggers as you move them. Set the inner and outer stick dead zones and the trigger dead zone, and test vibration.
 
-**[Install](#install)** · [What you get](#what-you-get) · [Get started](#get-started-in-three-steps) · [Documentation](docs/index.md) · [Releases](https://github.com/RamazanKara/nightjar/releases) · [Website](https://ramazankara.github.io/nightjar/)
+- **Gyro.** Aim by moving the controller or the device, all the time or only while you hold a button of your choice.
+- **Controllers.** Xbox, PlayStation DualSense, Nintendo Switch and Switch 2 Pro and Steam Deck, with a calibration wizard for the sticks and a choice per game of the controller the PC sees. **Steam Controller (2026)** works over USB and Bluetooth LE with both trackpads, back grips, stick touch, gyro and haptics, and two **Joy-Con (L+R)** pair as one controller.
+- **DualSense and haptics.** Adaptive triggers, lightbar, Edge paddles, waveform haptics and the controller's speaker over USB, and speaker and haptics over Bluetooth on Windows, Linux and macOS. On Android, **Audio-to-Haptics** makes vibration from the game's sound.
+- **Mouse.** **Local cursor** draws the PC's real cursor on your device at its own refresh rate, so the pointer doesn't wait for the video. That works on Android and on computers, also in **Captured** mouse mode and at Wayland's HiDPI scales. With a host that supports it, **Automatic mouse mode** switches between a captured mouse in games and a free pointer in menus and on the desktop. Computers also have **pointer lock**, native touchpad gestures and a controller mouse at **250 Hz**.
+- **Touch controls on Android.** Drag, resize, split and mirror the controls on a grid and save them as presets. Add touch zones for walking and looking around with optional **gyro aiming**, buttons that aim while you hold them, and keyboard or mouse buttons of your own. Layouts can be exported and imported as JSON. Handwriting with a stylus is kept apart from touch, with pressure and tilt, and **Android 16.1+** captures a physical keyboard.
 
-</div>
+[Controls &amp; Controller Studio guide](docs/controls.md) · [Settings precedence &amp; profiles](docs/settings.md#which-value-a-stream-uses)
+
+## During a stream
+
+The **Control Center** opens over the game with **Back** on Android, **Start+Select+LB+RB** on a controller or **Ctrl+Alt+Shift+Tab** on a keyboard. It has eight sections: **Quick**, **Picture**, **Audio**, **Clips**, **PC**, **Controller**, **Guests** and **Power**. **LT** and **RT** change the section, and one with nothing to offer for your stream is left out.
 
 <p align="center">
-  <a href="docs/assets/readme/nightjar-tour.mp4"><img src="docs/assets/readme/nightjar-tour.webp" width="880" alt="Nightjar with a controller: Home, its glass taking the colours of each focused cover, a game's page with Resume, then a stream with the Control Center and the on-screen controls (offline demo library and a sample scene)."></a><br>
-  <sub><b>Nightjar with a controller:</b> Home, a game's page, the Control Center and the on-screen controls. <a href="docs/assets/readme/nightjar-tour.mp4">Watch it as a video</a></sub>
+  <img src="docs/assets/readme/desktop-center.webp" width="77%" alt="The Control Center at the right edge of a stream, open at Picture, with its eight sections, the bitrate and the buttons Return to stream, Disconnect and Quit game.">
+  <img src="docs/assets/readme/phone-center.webp" width="21%" alt="The same Control Center on a phone, as a sheet from the bottom of the screen.">
 </p>
 
-## What you get
+- **Picture.** Change the bitrate, open the **magnifier** for a minimap, switch your `.cube` color LUT on and off, and jump between the PC's physical and virtual monitors (**Ctrl+Alt+Shift+F1** to **F12**) without disconnecting. Guests follow.
+- **Audio.** Set the stream's volume, switch microphones on Android, mute in the background, or let one game also play on the PC's speakers. With **Couch Party Audio** each guest has their own balance of game and voices, and voices can lower the game.
+- **Clips.** Take a screenshot without the overlay. Save the last moments with **Instant Replay**, or record, then browse, download, share and delete clips.
+- **PC.** Blank the PC's monitors with the **privacy curtain**, exchange clipboard text, images and files, and start an update of the host.
+- **Power.** Suspend and resume the game (**Quick Suspend**), also when your device goes to sleep, or put the PC to sleep, hibernate, restart or shut it down.
+- **Continue here** moves a running stream from one device to another, for example from the TV to your phone.
+- **Read as HDR10.** When a game such as Elden Ring looks washed out on a Rubylight PC, the Control Center says so and offers the fix, with Undo.
+- **USB devices** go through to the PC, without a password prompt on Windows (`usbipd-win`), on Linux (polkit) and, after one installation, on macOS.
 
-<table>
-  <tr>
-    <td width="33%" valign="top"><h4>One Rust engine across 6 platforms</h4>Shared streaming engine on Android, Android TV, Fire TV, Windows, Linux and macOS, with per-chip decoder flags, non-blocking hand-off and custom Vulkan drivers on Snapdragon Adreno and ARM Mali / MediaTek.<br><a href="#smooth-and-it-stays-in-the-game">Latency &amp; core</a></td>
-    <td width="33%" valign="top"><h4>Real VRR, Frame Warp 2 &amp; pacing</h4>Frames pace to your game’s own rhythm under VRR, Frame Warp 2 projects camera turns in 3D on the next refresh with crosshair lock, and desktop PyroWave races the beam.<br><a href="#smooth-and-it-stays-in-the-game">Smoothness</a></td>
-    <td width="33%" valign="top"><h4>Stays solid on real networks</h4>Bounded adaptive bitrate, loss-aware error correction, dropout recovery, network roaming and a Stream Doctor that names what stuttered (with Android 15/16 OEM 60 Hz unlock hints).<br><a href="#smooth-and-it-stays-in-the-game">Resilience</a></td>
-  </tr>
-  <tr>
-    <td valign="top"><h4>One library, synced across devices</h4>Every paired PC’s games on one Home with cover art, Continue playing, store shelves, Host Hub Sync for per-game profiles and covers, and Away Wake on Android and desktop.<br><a href="#one-library-for-every-pc">The library</a></td>
-    <td valign="top"><h4>Obsidian Ruby 7.0 on every screen</h4>Smoked obsidian panels, pure-white TV focus rings, Auto UI scaling and controller, remote, touch or mouse control across phones, handhelds, TVs, Windows, Linux (KMS &amp; Steam Deck) and macOS Own Space.<br><a href="#at-home-on-every-screen">Screens</a></td>
-    <td valign="top"><h4>Simple first, deep when needed</h4>Recommended rows that only touch their own setting, advanced options folded behind More rows, separate Controller and Mouse / Touch sections, visual previews, presets and 15 languages.<br><a href="#simple-first-every-setting-when-you-want-it">Settings</a></td>
-  </tr>
-  <tr>
-    <td valign="top"><h4>Every format, plus Couch Party Audio</h4>H.264, HEVC, AV1 and GPU PyroWave (Apple silicon included), HDR10, HDR10+, Dolby Vision, HLG, 4:4:4, FSR/SGSR/MetalFX, 7.1.4 sound, per-game PC speaker routing and Couch Party Audio mixing.<br><a href="#the-picture-and-sound-your-setup-can-play">Picture and sound</a></td>
-    <td valign="top"><h4>Zero-latency cursor, pads, touch &amp; pen</h4>Client-side cursor even in desktop Captured mouse mode, up to 16 controllers, Steam Controller (2026) direct HID, DualSense USB/BT audio &amp; haptics, mobile FPS touch zones, custom KBM buttons and stick outer dead zone.<br><a href="#every-controller-touch-and-pen">Controls</a></td>
-    <td valign="top"><h4>4-tab Control Center &amp; live sharing</h4>Quick, Picture, Audio and Controls &amp; PC drawer with live bitrate, Couch Party Audio, one-tap host updates, Quick Suspend, Instant Replay, Continue here, guests, clipboard, files and automatic USB forwarding.<br><a href="#tune-it-while-you-play">Tune &amp; share</a></td>
-  </tr>
-</table>
-
-Nightjar speaks the Moonlight protocol, so it works with the host you already run, and every host gets the complete Rust engine: hardware decoding tuned per chip, HDR10, surround sound, every controller, touch, mouse and keyboard, recovery and diagnostics. It unlocks richer extensions strictly from the capabilities each PC’s host advertises, never from the host’s name.
-
-## A closer look
-
-### One library for every PC
-
-Home gathers the games of every paired PC, with cover art, **Continue playing**, flexible sorting (by title, last played or play time) and grouping (including installed games apart from unowned/uninstalled entries), and a page for each game showing its store, the PC it runs on, whether it is running and the exact settings the stream will use. The glass takes the colours of the cover in focus. On a TV, each store gets its own shelf, and on the desktop Home opens on a stage with the lit cover of the game to continue. Pick a game on a sleeping PC and Nightjar wakes the PC and starts it; with a supporting PC, the game's cover stays over the stream until the game is in front.
-
-With a host that offers **Host Hub Sync** (Rubylight 7.0 and later), per-game launch profiles, SHA-256 ETag cover art and PC override summaries sync across your Android and desktop devices, stay cached locally for offline browsing, reconcile concurrent edits automatically and prompt clearly if two devices edit the same profile differently. Store shelves, Steam collections, Playnite categories, play time and the richer game pages come from the host's native library API; with any other Moonlight host, Home shows the PC’s app list. Games from any host also launch from Android TV’s home screen, Beacon, ES-DE, Daijisho, Pegasus and the desktop command line, which takes moonlight-qt’s `stream` options too, so launchers such as MoonDeck keep working.
-
-<table>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/readme/tv-home.webp" alt="Home on a TV: Racing Game in focus, the background in its cover's sunset colours, a Continue playing row and the Recently played row below (demo library)"><br><sub><b>Home.</b> Your games first, in the colours of the cover in focus.</sub></td>
-<td width="50%" valign="top"><img src="docs/assets/readme/tv-game.webp" alt="A game's page on a TV, lit by the cover's sunset colours: Racing Game running on Living-room PC, with Resume, Add to favourites and Quit game, and the stream settings it will use (demo library)"><br><sub><b>A page for every game.</b> Its store, the PC it runs on, whether it is running, and the exact settings the stream will use.</sub></td>
-</tr>
-</table>
-
-### At home on every screen
-
-Nightjar 7.0 introduces the **Obsidian Ruby** interface across every form factor: smoked obsidian panels, pure-white TV focus rings, folded settings and isolated Quit game controls. Every screen works with a controller or a TV remote as well as touch, mouse and keyboard. On a handheld, Home, the library and the Control Center follow the controller, with the button for each action on screen. On a phone held upright, a game's page is a sheet under its cover. Android adds picture-in-picture, rotation, foldables, and **Safe fit** and **Picture position** to keep the picture clear of a camera cutout.
-
-The desktop app runs natively on Windows (x86-64 and ARM64, using DXGI DirectFlip and waitable swapchains), Linux (Wayland DMA-BUF explicit syncobj, direct DRM/KMS without a desktop session, and Steam Deck Game Mode under gamescope) and macOS (Apple Silicon and Intel, with the **Own Space** window mode so three-finger swipes, Mission Control, `Cmd+Tab` and screen-sharing apps such as Discord work like any other macOS Space, while **Borderless** stays the default to span around MacBook notches).
-
-<table>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/readme/handheld-home.webp" alt="Home on a handheld: Racing Game running with Resume and Favourite, a Continue playing list and the Recently played row under a glass top bar with controller button hints (demo library)"><br><sub><b>Made for handhelds.</b> Every action has its button on screen.</sub></td>
-<td width="50%" valign="top"><img src="docs/assets/readme/desktop-home.webp" alt="Nightjar on the desktop: Home with Racing Game in progress, Resume and Quit game, and a row of cover art per store, under a top bar with Home, PCs, Settings and Help (demo library)"><br><sub><b>On the desktop too.</b> Windows, Linux and macOS, with a row per store on Home. <a href="protocol/desktop/README.md#using-nightjar">More of the desktop app</a></sub></td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/readme/handheld-light.webp" alt="The same Home in the Alabaster light theme: Racing Game with Resume and Favourite on a bright cover-lit backdrop (demo library)"><br><sub><b>Light, dark or OLED black.</b> Or whatever the system uses.</sub></td>
-<td width="50%" valign="top"><img src="docs/assets/readme/desktop-all-games.webp" alt="All games on the desktop: a grid of covers with filters for Installed, Games and each store (demo library)"><br><sub><b>Every store in one place.</b> Steam, Epic Games, GOG, EA app, Ubisoft Connect, Battle.net and Xbox, filtered with one press.</sub></td>
-</tr>
-</table>
+### Quick wheel and PC keyboard
 
 <p align="center">
-  <img src="docs/assets/readme/phone-home.webp" width="270" alt="Home on a phone held upright: a card that says once what the automatic settings use with this PC, then Racing Game's cover with Resume above the tab bar (demo library)">
-  &nbsp;&nbsp;
-  <img src="docs/assets/readme/phone-game.webp" width="270" alt="A game's page on a phone held upright: the cover on its own colours and a sheet below it with Resume, Add to favourites, Quit game and the stream settings (demo library)"><br>
-  <sub><b>On a phone.</b> Home says once what the automatic settings use; a game's page is a sheet under its cover.</sub>
+  <img src="docs/assets/readme/desktop-radial-wheel.webp" width="49%" alt="The quick wheel over a stream with eight actions. Screenshot is selected.">
+  <img src="docs/assets/readme/desktop-pc-keyboard.webp" width="49%" alt="The PC keyboard over a stream, with Shift held, Ctrl locked and the controller's button hints below the keys.">
 </p>
 
-### Simple first, every setting when you want it
+- **Quick wheel.** Turn on **Hold Start radial wheel** in the controller settings (off by default). Then hold **Start** and flick to **Control Center**, **Mouse**, **Keyboard**, **Stats**, **Screenshot**, **Save clip**, **Mute mic** or **Disconnect**, which you can cancel for two seconds. Or put your own in any place: Alt+Tab, a saved shortcut, a Control Center tile.
+- **PC keyboard.** All six rows with `Esc`, `F1` to `F12`, arrows and `Del`, `Home`, `End`, `PgUp` and `PgDn`, or a **Compact** layout with larger keys. Tap `Shift`, `Ctrl`, `Alt` or `Win` once to hold it for the next key, twice to lock it. It works with a controller, a TV remote, a mouse or touch.
 
-Settings open on **Recommended**: **Stream smoothness**, **Picture quality**, the screen and **HDR**, each on Auto, with **Back to recommended** to reset at any time. Picking a Recommended row updates only its own option instead of resetting your custom bitrate, resolution, frame rate or codec. **Console mode** opens Nightjar straight into Home, and the desktop & TV launcher scales text and controls to your display by default (`Auto`, or `Ctrl+0` to reset). **Controller** and **Touch & keyboard** (or **Mouse & keyboard** on desktop) now have their own top-level sections, with **Stick outer dead zone (0–50%)** and **Trigger dead zone** right beside **Stick dead zone** and a live saturation preview in Controller Studio. Audio and App follow, and rarely changed options fold cleanly behind each section's **More settings** row across Android and desktop while search still finds every setting, alongside presets (**Native**, **Smooth TV**, **Wi-Fi / Away**, **Battery saver**), inline help and visual preview cards for Frame pacing, HDR, Upscaling and Video size.
+[Control Center guide](docs/controls.md#the-control-center) · [Clipboard, files &amp; USB device forwarding](docs/sharing.md)
 
-Phones, TVs and computers share one settings layout, and **Interface layout** (Automatic, TV or Handheld) in every Android build gives a handheld the TV screens or a TV the touch ones. Desktop users can scroll the launcher directly by dragging a touchscreen and pick **Window** mode (`Fullscreen`, `Borderless`, `Windowed`, or macOS `Own Space`). Settings can differ per PC and per game, with profiles that switch by network (mobile data, home Wi-Fi or other Wi-Fi) or follow the screen you play on. Nightjar comes in 15 languages, with high contrast, reduced motion and screen reader support.
+## Picture and latency
 
-<table>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/readme/desktop-settings.webp" alt="Settings on the desktop, on the Recommended page: visual preview cards for HDR, pacing and upscaling above Stream smoothness, Picture quality, HDR and Console mode (demo data)"><br><sub><b>Visual settings previews.</b> See what HDR, frame pacing and upscaling choices do right on Recommended.</sub></td>
-<td width="50%" valign="top"><img src="docs/assets/readme/desktop-controls.webp" alt="Controls settings on the desktop: the visual Controller Studio hardware diagram and stick deadzone response curve above button layout, rumble, gyro and touchpad options (demo data)"><br><sub><b>Controller Studio.</b> Visual hardware diagram and live stick deadzone curve for Xbox, PlayStation, Nintendo and Steam Deck pads.</sub></td>
-</tr>
-</table>
+The same Rust streaming engine runs in every version of Nightjar.
 
-### Smooth, and it stays in the game
+| | What Nightjar does |
+| --- | --- |
+| **Decoding** | macOS and iOS decode with **VideoToolbox + Metal** (ProMotion `CADisplayLink`), without FFmpeg. **Native decoders** defaults to **Automatic**. On Linux it uses VA-API for unpacked 8-bit 4:2:0 when the GPU passes a clip check. On Windows it uses FFmpeg. **On** tries native decoders including D3D12VA without the check. **Off** uses FFmpeg only. Android adds low-latency settings per chip, and on request a **Vulkan front buffer** (MediaCodec and PyroWave), **Android 16+ ARR pacing** and a **Decoder CPU warm-up**. |
+| **Input** | Sticks, gyro, mouse and touchpad travel over a **Direct-UDP** path of their own, so they never wait behind resent packets. |
+| **Frame Warp 2** | Turns the last frame with your mouse, right stick or gyro for the very next refresh of the screen. It uses an exact **3×3 rotational homography** with scanout-lead prediction, keeps the crosshair in the middle and fills the edges in HDR too ([Frame Warp](docs/protocol/frame-warp.md)). |
+| **HDR and color** | Hardware **H.264**, **HEVC** and **AV1** with **HDR10**, **HDR10+**, **HLG**, **Dolby Vision**, **10-bit SDR color** and **YUV 4:4:4** (*Sharper colored text*), HDR calibration in three steps and a **`.cube` 3D LUT** per display ([Video &amp; latency](docs/video-and-latency.md)). |
+| **PyroWave** | A wavelet codec for very fast networks, up to **8 Gbps** with early decode and **4:4:4 HDR**. The GPU decodes it with **Vulkan** on Windows, Linux and Android (with custom **Adreno** and **Mali/MediaTek PanVK** drivers) and with **Metal** on Apple Silicon ([PyroWave decode](docs/pyrowave-decode.md)). |
+| **VRR and pacing** | **[Real VRR](docs/real-vrr.md)** follows the game's own rhythm on VRR displays, on Adaptive-Sync displays of a Mac and on Android 16 ARR screens. **Display Phase Lock** aligns the PC's capture with your screen, **Fractional V-Sync** keeps 60 fps even on 120, 180 and 240 Hz, and Linux shows frames through **Wayland DMA-BUF explicit sync** or **DRM/KMS**. |
+| **Network and sound** | **GF(2<sup>16</sup>) SIMD error correction**, **Keep Wi-Fi awake** on both sides, automatic recovery and roaming between IPv4 and IPv6, and **7.1.4, Hi-Res PCM and Dolby passthrough**. |
+| **When it stutters** | Stream statistics in four sizes (*Micro*, *Compact*, *Statistics*, *Debug*) that you can drag anywhere, and **Stream Doctor**, which names the likely cause and offers fixes you can undo ([Stream health](docs/stream-health.md)). |
 
-Every Nightjar client runs the same Rust streaming engine (`nightjar-core`) with **Decoder priority for receiving** on by default, non-blocking decode input hand-off (a momentary decoder hiccup never stalls the receive path), and automatic per-chip low-latency probing tuned for Snapdragon, MediaTek, Exynos, Tensor, Tegra and Amlogic decoders. Frames pace to your display's refresh rate, including direct VideoToolbox + Metal presentation on macOS with ProMotion and `CADisplayLink` phase-lock vblank timing (macOS 14+). Hosts that support phase lock receive latch reports so frames arrive right before scanout, and Android TVs automatically detect dead frame callbacks or compositor stutter (`CompositorWatch`) and engage the imperceptible keepalive to recover.
+[Performance measurements](docs/measurements.md) · [Android Rust vs C engine comparison](docs/PARITY-MATRIX.md#october-23-rust-engine-against-the-c-engine-on-android-b8) · [Automatic recovery](docs/recovery-and-quality.md)
 
-- **Stays in the game.** The bitrate adapts automatically when the network is busy, following loss, round-trip variation and decode headroom, while error correction scales to measured loss with supporting hosts. An interrupted stream recovers into the running game, holds through up to a minute of network silence, follows your phone across network changes on supporting hosts, and surfaces OEM-specific 60 Hz unlock hints in [Stream Doctor](docs/stream-health.md) when an Android 15 or 16 phone clamps high-refresh streams.
-- **Real VRR,** on by default with Variable refresh rate: on a G-Sync, FreeSync, HDMI VRR or Android adaptive screen, frames land on the game's own rhythm instead of the network's. Fixed high-refresh screens can hold an even cadence with Fractional V-Sync. [How it works](docs/real-vrr.md)
-- **Frame Warp 2,** with a supporting PC (Rubylight 6.5 and later; 3D projection in 7.0.1): projects mouse, right-stick and gyro camera turns through a full 3D rotational homography with scanout-lead prediction, joint stick+gyro learning, central crosshair lock so your reticle stays pinned, and HDR-safe edge fades. [How it works](docs/protocol/frame-warp.md)
+<a id="games-and-work"></a>
 
-**Measured on real hardware** ([measurements](docs/measurements.md) · [Rust engine record](docs/PARITY-MATRIX.md#october-23-rust-engine-against-the-c-engine-on-android-b8)):
+## Work and AI agents
 
-- **6.92 ms median end-to-end picture age** (0.92 ms decode, 0.12 ms assembly) at HEVC 1080p60 40 Mbps over 5 GHz Wi-Fi on Android, **0 dropped frames** at 1% and 5% injected packet loss, and a flat 154 MB memory footprint across a 30-minute soak.
-- **Real VRR** cuts off-rhythm frames (>1 ms off game timing) from **10.2–19.4% to 2.5–3.1%** on a clean local link (1080p120 uneven cadence across PyroWave, HEVC and AV1, adding 1.3–1.5 ms median) and cuts Windows 240 Hz VRR tearing on uneven cadence from **34.3% to 0.2%** (120 fps **1.9% to 0.0%**, HEVC over Wi-Fi).
-- **Balanced phase-lock** on 120 Hz Android cuts off-cadence display intervals from **7.73% to 0.10%** at 120 fps; the **zero-dot TV keepalive** lifts Android TV rendered callbacks from **0% to 97.7%** at 4K60.
-- **PyroWave** GPU decode handles **4K120 at 1.4 Gbps in 2.6–2.7 ms** (0 dropped frames), and **beam racing** puts the middle row on screen **1.4 ms sooner** at 1080p60 on a 240 Hz VRR display (5.32 to 3.93 ms median mid-row age).
+### Work: a Windows desktop of your own
 
-### The picture and sound your setup can play
+**Workstation Mode** opens a separate, isolated Windows desktop on the PC while someone else plays there. When your PC offers it, **Work** appears beside **Games**. Nightjar remembers your last view for each PC and starts nothing on its own.
 
-H.264, HEVC and AV1 run on the hardware decoder, alongside GPU-accelerated PyroWave on Windows, Linux, Android and Apple silicon Macs (through KosmicKrisp). Linux decodes through VA-API, Vulkan Video, V4L2 M2M (including Steam Deck and ARM handhelds) or NVDEC, and can render straight to DRM/KMS without a desktop session. On arm64 Android devices, custom Vulkan GPU driver ZIPs work on both **Snapdragon Adreno** and **ARM Mali / MediaTek** (PanVK/Mesa) for PyroWave and the Vulkan video renderer (H.264, HEVC and AV1) with automatic system-driver fallback. HDR10 works with any HDR-capable host; HDR10+, HLG and Dolby Vision light up where the PC, decoder and display support them, and sharper colored text (4:4:4) checks hardware support up front before starting. Upscaling uses AMD FSR 1 or Snapdragon GSR on Android, MetalFX on macOS, or GPU video enhancement on Windows.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/desktop-work-light.webp">
+    <img src="docs/assets/readme/desktop-work.webp" width="920" alt="Work on Studio PC with an active workstation, saved workspaces to restore and the choice between the full desktop and app windows.">
+  </picture>
+</p>
 
-Sound comes in stereo, 5.1, 7.1 and 7.1.4, or as PCM, Dolby Digital or Dolby Digital Plus passed through to a receiver, soundbar or TV. With a supporting host (Rubylight 7.0 and later), **Couch Party Audio** lets every player balance game and voice volume, set voice ducking (Off, Subtle -6 dB, Clear -12 dB), adjust per-guest volume, mute and stereo pan, and lets the session owner mirror game sound to the PC's speakers while default solo streams bypass the mixer with zero added delay. **Play audio on the PC too** can also be overridden per game, per profile or per PC on both Android and desktop so specific apps or desktop streams keep PC speakers or AV receivers active. The microphone has echo cancellation on every platform, plus noise suppression, gain and one-tap mute on Android.
+- **Access is separate from games.** Work uses mutual TLS 1.3 and its own permission for each device; pairing for games grants none. You set it up in the [Rubylight console](https://github.com/RamazanKara/Rubylight/blob/main/docs/workstation-mode.md) on Windows Pro or Enterprise (Rubylight 8.0 or newer).
+- **App windows or the full desktop,** on computers and on Android. Keyboard and pointer stay with Work until you release them (**Ctrl+Alt+Shift+R**). The toolbar holds clipboard, files, audio, recording and viewers, and each needs your permission.
+- **Leave and come back.** Your apps stay open when you disconnect. At the PC, **Emergency disconnect** ends every connection. A browser can connect at `/work/` too, with **Diagnostics** built in. *(Host session-isolated WebAuthn security key forwarding stays off until physical-key testing completes.)*
 
-### Every controller, touch and pen
+### Let an AI agent help, and take over any time
 
-Up to 16 controllers, with mapping per model, **Stick outer dead zone (0–50%)**, **Trigger dead zone** and live visual response curves in Controller Studio. Sunshine-based PCs add DualSense adaptive triggers, motion and touchpads; on Android, Nightjar's built-in drivers cover DualSense (with lightbar and waveform haptics), Xbox, Switch Pro and direct HID / Bluetooth LE for the physical **Steam Controller (2026)** over USB, Bluetooth LE and its wireless puck (also supported natively on desktop: dual capacitive trackpads, grip and stick touch, gyro, haptics, settings and firmware attributes, yielding cleanly when forwarded over USB). On Windows and Linux a DualSense plays its speaker and haptics over Bluetooth too.
+An AI assistant that speaks MCP can look at and control **Nightjar on a computer** or a **Rubylight PC** through the separate **`rubylight-mcp`** server. It is off by default, and you always come first.
 
-A **zero-latency client-side cursor (`0x5542`)** draws the host's own cursor locally at your display's refresh rate on Android (Local cursor) and desktop Nightjar, including a synced host cursor sprite overlay in desktop **Captured** mouse mode so pointers never lag behind a video round trip. Touch works as a trackpad, directly, as multi-touch or with a local cursor, with pinch zoom; pens send pressure and tilt; and laptop touchpads send native touchpad gestures to PCs that take them.
+<p align="center">
+  <img src="docs/assets/readme/desktop-mcp-active.webp" width="920" alt="A stream with a teal border and the bar AI AGENT ACTIVE, with Pause, Take over and the agent's last actions, over a demo game.">
+</p>
 
-- **Sculpted on-screen controller & mobile FPS touch zones.** A dark-metal on-screen controller with double-ring analog sockets, ruby press glow and an in-stream layout editor (grid snapping, Undo, mirror lock, per-control Touch area, Xbox/PlayStation/Nintendo glyphs, per-orientation and per-controller layouts, and a pointer touchpad). Add **mobile FPS touch zones** (floating WASD with push-to-sprint, floating analog sticks, stealth camera look with tap clicks) and **custom keyboard/mouse buttons** (keys, chords, mouse clicks and scroll wheel with Hold, Toggle and Aim-while-holding modes), or start from built-in FPS (Keyboard & mouse), FPS (Gamepad) and quick split-screen presets. Controls auto-hide when a physical controller connects and can also act as their own player.
-- **A real PC keyboard.** Esc, F1 to F12, arrows and sticky modifiers, by touch, controller or TV remote, and a soft keyboard that opens when a text field on the PC takes focus.
-- **Your own hotkeys.** Every stream hotkey can be changed or turned off, your keyboard shortcuts become Control Center cards, and controller chords open the Control Center.
-- **Input-only.** An **Input-only** stream sends controls and feedback without the video, to any PC.
+- **You approve every session.** Nightjar on a computer listens only while `mcp_computer_use_enabled` is on (or with `--enable-mcp-bridge`) and asks with **Approve session** and **Deny** before it accepts any input.
+- **Your hand wins.** Touch the mouse, keyboard or controller and the agent pauses (for `5000 ms` by default), every key and button it holds is released, and the border turns from **teal** to **amber**. **`Ctrl+Alt+Esc`** stops the agent from anywhere; only you can allow it again, on this device. Nightjar on a computer and on Android show the same border and the agent's last five actions.
+- **A program of its own.** `rubylight-mcp` adds nothing to Nightjar. It offers 9 `computer-use` tools over stdio; **`--dev`** adds 8 diagnostic tools for isolated tests (`dev_process`, `dev_telemetry`, `dev_logs`, `dev_config`, `dev_fault_inject`, `dev_watchdogs`, `dev_wait_for_state`, `dev_assert_frame`).
 
-<table>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/readme/stream-controls.webp" alt="A stream with the Modern on-screen controls: two sticks, a D-pad, A B X Y, shoulder buttons and triggers over the game (demo stream)"><br><sub><b>On-screen controls.</b> Sticks, D-pad, buttons and triggers where you put them.</sub></td>
-<td width="50%" valign="top"><img src="docs/assets/readme/stream-keyboard.webp" alt="A stream with Nightjar's PC keyboard open: Esc, F1 to F12, arrows, navigation keys and modifiers, with G focused for a controller (demo stream)"><br><sub><b>The PC keyboard.</b> Every key of a desktop keyboard, by touch or controller.</sub></td>
-</tr>
-</table>
+To let an assistant only find out why a stream stutters, without seeing or controlling anything, use [AI troubleshooting](https://github.com/RamazanKara/Rubylight/blob/main/docs/ai-troubleshooting.md) (off by default).
 
-### Tune it while you play
+<details>
+<summary>Set up <code>rubylight-mcp</code> from source</summary>
 
-The **[Control Center](docs/controls.md#the-control-center)** opens over the stream as a focused 4-tab drawer (**Quick**, **Picture**, **Audio**, **Controls & PC**) with a live telemetry header, live bitrate controls and LB/RB or trigger tab switching. It docks at the side, or rises as a sheet on a phone held upright, with Return to stream, Disconnect and Quit game always anchored below. It changes bitrate and frame rate during a stream on hosts that accept it, and lets you switch captured monitors live (`Ctrl+Alt+Shift+F1`–`F12`) without disconnecting. With a supporting host there is much more: **Couch Party Audio**, **one-tap host updates**, the PC's Radeon or NVIDIA graphics settings, per-game frame generation on the PC, **Suspend game** to pause the game on the PC, **Save clip** for the last moments of the stream, **Continue here** to move a running game to the device in your hands, **Stream here too**, a second screen for dual-screen devices, **Microphone only**, and the PC's power controls.
+From a [Rubylight repository](https://github.com/RamazanKara/Rubylight) checkout, build and stage `rubylight-mcp` with `python3 tools/mcp.py build`, then point your MCP client at `tools/mcp.py` (or run `python3 tools/mcp.py print-config` for an absolute staged binary path):
 
-With Apollo, Vibepollo and Rubylight, clipboard text travels to the PC. With a supporting PC, the clipboard syncs both ways with images, and files, shared folders and USB devices plugged into your device reach the PC. On Windows, devices already shared in `usbipd-win` offer an **Automatic** toggle and forward at stream start or plug-in with no administrator prompt (even while another driver holds them); on Linux, automatic USB forwarding uses non-interactive polkit rules without a password prompt.
+```json
+{
+  "mcpServers": {
+    "rubylight": {
+      "command": "python3",
+      "args": ["tools/mcp.py", "run", "--target", "auto"]
+    }
+  }
+}
+```
 
-A performance overlay in three levels of detail shows the network and decoding, and the PC's CPU, GPU and video encoder readings from a host that sends them. The [Stream Doctor](docs/stream-health.md) names what made the stream stutter with the number behind it and offers fixes for this stream that one tap undoes, and an input latency test, a decoder benchmark that runs without a PC, frame timings as CSV, a network speed test and redacted problem reports help find the rest.
+</details>
 
-<table>
-<tr>
-<td width="50%" valign="top"><img src="docs/assets/readme/control-center.webp" alt="Nightjar's Control Center over a running game showing Quick cards for keyboard, PC keyboard, overlay and touch mode, plus Return to stream, Disconnect and Quit game (demo stream)"><br><sub><b>The Control Center.</b> Everyday stream controls, live bitrate, picture, audio and PC options in a focused 4-tab drawer, with Disconnect and Quit game always in reach.</sub></td>
-<td width="50%" valign="top"><img src="docs/assets/readme/stream-stats.webp" alt="A stream with the Statistics overlay: resolution, codec, frame rate, bitrate, round trip, decode time and the PC's CPU and GPU readings (demo stream with scripted readings)"><br><sub><b>Know why a stream stuttered.</b> The overlay, from one line to every stage.</sub></td>
-</tr>
-</table>
+[MCP Computer Use guide](https://github.com/RamazanKara/Rubylight/blob/main/docs/mcp-computer-use.md) · [`.mcp.json`](https://github.com/RamazanKara/Rubylight/blob/main/.mcp.json)
 
-### Play together, and away from home
+## Get started in three steps
 
-- **Join as a guest.** On a PC that offers guests, **Join** on a game another device plays asks that device to let you in: the same picture and sound, your own controller, and the keyboard and mouse only if the player grants them.
-- **Invite a friend over the internet.** **Guests** in the Control Center makes a one-time link, `rubylight://invite`, for one friend. Their Nightjar opens it, or takes it pasted under **Add PC**, and joins as a guest without a PIN or port forwarding once you let them in.
-- **Take a co-op seat.** Take a free player slot in a PC's split-screen co-op session, or return to your own.
-- **Play away from home.** **Play away from home** in a PC's settings walks you through connecting this device and the PC over a private VPN such as Tailscale, then tests the PC from where you are. Nightjar also tries the PC's IPv6 address and a forwarded port, and with a supporting PC, a direct path both sides punch through their routers, without port forwarding. [Play away from home](docs/remote-setup.md)
-- **Wake it from away.** With a supporting PC, both Android and desktop Nightjar can wake a sleeping PC from outside your home network through an enrolled LAN wake relay, with live status, Cancel and Retry. Any always-on computer at home can serve as that relay using desktop Nightjar's **Act as a LAN wake relay** toggle under **Settings → Streaming** or the headless `nightjar wake-relay` CLI. [Wake the PC from away](docs/remote-setup.md#wake-the-pc-from-away)
+1. **Prepare the PC.** Nightjar works with **Rubylight**, **Apollo**, **Vibepollo**, **Sunshine**, NVIDIA GameStream and other [Moonlight-compatible hosts](#host-compatibility). Need a host? Try [Rubylight](https://github.com/RamazanKara/Rubylight) on Windows or [Sunshine](https://github.com/LizardByte/Sunshine).
+2. **Pair on the same network.** [Install Nightjar](#install), select your PC and enter the PIN in the host's pairing page — or with Rubylight scan a **QR code** (Android, iPhone, iPad) or paste a **pairing link** (computer). Coming from Moonlight on the same computer? [Bring its PCs along](docs/pairing.md#from-moonlight), already paired.
+3. **Launch and play.** Pick any game or **Desktop**. Open the **Control Center** with **Back** on Android, **Start+Select+LB+RB** on a controller or **Ctrl+Alt+Shift+Tab** on a computer (or hold **Start** for the quick wheel, once you turn it on). By default, **Disconnect** leaves the game running; **Quit game** closes it on the PC.
 
-### Private by design
+[Quick start](docs/quick-start.md) · [Pairing and permissions](docs/pairing.md) · [Play together &amp; away from home](docs/remote-setup.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 
-No accounts, advertising or analytics, and nothing sent to its developers. Video, audio, input, clipboard and files travel only between your device and your PC. Licensed under the GPL-3.0 and developed in the open.
+### Easy to miss
 
-<sub>The pictures and the film on this page use Nightjar's offline demo with a sample library and an original test animation; the readings shown in them are scripted, not measured.</sub>
+Paths are for Android. On Windows, Linux and macOS, **Touch &amp; keyboard** is called **Mouse &amp; keyboard**.
 
-The [feature overview](docs/features.md) lists everything, with a link to each guide, and [each release](https://github.com/RamazanKara/nightjar/releases) says what changed.
+- **The PC takes your screen's shape.** Nightjar asks for this screen's own resolution by default. A PC with virtual displays (Rubylight on Windows 11 23H2 or later, Apollo, Vibepollo) makes one to match, ultrawide too.
+- **Copy on one side, paste on the other.** **Settings → Touch &amp; keyboard → More settings → Clipboard sync**, off by default. The PC must offer it and allow it for this device.
+- **Aim with your phone.** **Settings → Controller → More settings → Use device motion sensors**, off by default, for a controller without a gyro. Android, iPhone and iPad.
+- **Talk in voice chat.** **Settings → Audio → Microphone forwarding**, off by default. A Rubylight PC needs Steam installed.
+- **A controller only, no picture.** Start the PC's **Remote Input** or **Input-only** entry; on Rubylight turn on **Remote Input app entry** first. On a PC without one, such as Sunshine, turn on **Settings → Streaming → More settings → Input-only on any PC**, then pick **Input-only** in a game's menu. A small video stream still runs.
+- **Start without opening Nightjar.** **Create shortcut** in a game's menu (Android, Windows, Linux), or the **Nightjar PC** widget with wake, library and launch buttons on Android.
+- **Small targets with a controller.** **Settings → Controller → More settings → Step-based controller mouse**: in controller mouse mode, hold **X** to move in fixed steps.
+- **Less banding in skies and gradients.** **Settings → Video → More settings → 10-bit SDR color**, for streams without HDR.
+- **See a minimap better.** **Magnifier** in the Control Center's **Picture** section. On Android turn on **Render through Vulkan** first. To zoom the whole picture with two fingers: **Settings → Touch &amp; keyboard → More settings → Pinch to zoom**, off by default.
+- **Turn these on at a Rubylight PC.** Launch curtain, instant replay and Quick Suspend are off until you [enable them there](https://github.com/RamazanKara/Rubylight/blob/main/docs/features.md#turned-off-until-you-need-them).
+- **Using MoonDeck on a Steam Deck?** See [MoonDeck](docs/steam-deck.md#moondeck).
+
+## Install
+
+Grab the package for your screen from the [latest release](https://github.com/RamazanKara/nightjar/releases/latest) (checksums in `SHA256SUMS-<version>.txt`, for Apple devices in `SHA256SUMS-<version>-apple.txt`). Check [system requirements](#requirements) before installing.
+
+| Device | Installation |
+| --- | --- |
+| Android phones, tablets &amp; handhelds | Install from [Google Play](https://play.google.com/store/apps/details?id=com.butterpollo.client) or download [nightjar.apk](https://github.com/RamazanKara/nightjar/releases/latest/download/nightjar.apk). |
+| Android TV &amp; Fire TV | Install via Google Play where available, or enter **3815143** in AFTVnews' [Downloader](https://www.aftvnews.com/downloader/). |
+| Windows (`x86_64` &amp; `arm64`) | Run the per-user setup executable (no admin required) or extract the portable ZIP. |
+| macOS (Apple Silicon &amp; Intel) | Run `brew install --cask ramazankara/tap/nightjar`, or open the universal DMG and drag **Nightjar** to Applications. Then [allow it on first launch](protocol/desktop/README.md#install). |
+| Linux (`x86_64` &amp; `aarch64`) | Install from the Flatpak repo (`flatpak install --user --from https://ramazankara.github.io/nightjar/flatpak/nightjar.flatpakref`), `.deb`, `.rpm`, AppImage or `.tar.gz`. |
+| Steam Deck &amp; SteamOS | Follow the [Flatpak, Game Mode &amp; Decky Loader guide](docs/steam-deck.md). |
+| iPhone &amp; iPad | [Sideload the iOS IPA](docs/ios.md) (`nightjar-ios-<version>-arm64.ipa`) with AltStore, SideStore, Sideloadly or Xcode. |
+| Apple TV 4K | [Re-sign and install the tvOS IPA](docs/tvos.md) (`nightjar-tvos-<version>-arm64.ipa`, when the release includes it) with an Apple TV provisioning profile. |
+| LG TV (webOS 4+) | Follow the [LG webOS guide](docs/webos.md) for Homebrew Channel or Developer Mode. |
+
+<details>
+<summary>Desktop package names and Linux install commands</summary>
+
+Replace `<version>` with the release version from your download:
+
+- **Windows** — `nightjar-desktop-<version>-windows-x86_64-setup.exe` or `nightjar-desktop-<version>-windows-arm64-setup.exe`
+- **macOS** — `nightjar-desktop-<version>-macos-universal.dmg`
+- **Debian / Ubuntu** — `sudo apt install ./nightjar-desktop-<version>-linux-x86_64.deb`
+- **Fedora** — `sudo dnf install ./nightjar-desktop-<version>-linux-x86_64.rpm`
+- **Flatpak** — `flatpak install --user ./nightjar-desktop-<version>-x86_64.flatpak`
+- **AppImage / archive** — `chmod +x` the AppImage and run it, or extract `.tar.gz` and run `./nightjar`.
+
+</details>
+
+<details>
+<summary>Signing, automatic updates &amp; Obtainium</summary>
+
+Release APKs are signed with the Nightjar release key (SHA-256 `312ed322c7c29d1aec4fae4a3979ebcb557af44d821d7f4746c0968548eb630b`). Google Play builds update through Play; sideloaded Android builds check GitHub and prompt before installing. For [Obtainium](https://github.com/ImranR98/Obtainium), add `https://github.com/RamazanKara/nightjar`.
+
+On computers, Nightjar checks for updates once per launch and keeps your settings and paired PCs. Installed from the `.deb` or `.rpm`, it names the command that updates it. iPhone, iPad and Apple TV say when a new version is out. See the [desktop installation guide](protocol/desktop/README.md#installing) for uninstall, signing and config locations.
+
+</details>
+
+## Host compatibility
+
+Nightjar speaks standard Moonlight discovery, PIN pairing, Wake-on-LAN, app lists, video, audio, input, recovery and diagnostics with **any** compatible PC. Extras appear when the host offers them.
+
+| Host capability | Provided by | What Nightjar offers with it |
+| --- | --- | --- |
+| Sunshine protocol extensions | [Sunshine](https://github.com/LizardByte/Sunshine) and forks | DualSense adaptive triggers &amp; lightbar, controller motion &amp; touchpads, native touch and pen |
+| Virtual displays &amp; permissions | [Apollo](https://github.com/ClassicOldSong/Apollo), [Vibepollo](https://github.com/Nonary/Vibepollo), Rubylight | One-time PIN pairing, per-device permissions, virtual display at client resolution &amp; fractional refresh, clipboard transfer and server commands |
+| Rubylight Native API (3.0+) | [Rubylight](https://rubylight.de/) 3.0+ | Unified multi-store Home library, Session &amp; graphics page, QR pairing, clipboard sync, file transfers, shared folders &amp; USB forwarding, co-op sessions, HDR10+, HLG &amp; Dolby Vision, 7.1.4 &amp; audio passthrough, live bitrate/FPS changes, host telemetry |
+| Rubylight 6.5+ extensions | Rubylight 6.5+ | Frame Warp 2, Quick Suspend, Instant Replay (Stream DVR) &amp; DVR Clips Browser, Launch Curtain, host-side Stream Doctor, away wake relay, video encoder load |
+| Rubylight 7.0 / 7.0.1 extensions | Rubylight 7.0+ | **Local cursor &amp; automatic mouse mode** (`0x5542`), **Direct-UDP input**, **GF(2<sup>16</sup>) FEC**, Couch Party Audio (`0x554C`), Host Hub Sync (covers, settings the PC has set), Frame Warp 2 3D rotational homography &amp; crosshair lock, per-game PC speaker routing &amp; emulated controller overrides, live monitor switching (`Ctrl+Alt+Shift+F1`–`F12`), Hibernate PC, one-tap host updates |
+| Rubylight 8.0 extensions | Rubylight 8.0+ | **Workstation Mode** (isolated Windows sessions over `rubylight-work/1` mutual TLS 1.3 on Windows Pro/Enterprise, per-device Work grants, detach/resume, emergency disconnect, `/work/` web client), **Live Privacy Curtain**, `Workstation` stream preset, bidirectional **Keep Wi-Fi awake**, and opt-in **MCP Remote Computer Use** via standalone `rubylight-mcp` |
+
+Error correction, host-side automatic bitrate, PyroWave and Dolby passthrough also work with any non-Rubylight host that advertises them. When a host lacks a capability, Nightjar hides the option or explains the required host setting/permission. See the full [host feature support matrix](docs/PARITY-MATRIX.md).
+
+## Requirements
+
+| Platform | Requirement |
+| --- | --- |
+| Android, Android TV, Fire TV | Android 7.1+. PyroWave needs 64-bit Android 10+ with Vulkan 1.1. Audio passthrough needs Android 10+; 7.1.4 needs Android 12L+ and a 12-channel output. |
+| Windows | Windows 10 or 11 (`x86_64` or `arm64` native builds). HDR requires an HDR display with Windows HDR enabled. PyroWave GPU decoding needs Vulkan 1.3. |
+| Linux &amp; SteamOS | `x86_64` or `aarch64` with glibc 2.35+ (Ubuntu 22.04, Debian 12, Fedora 36+, SteamOS). Hardware decode via VA-API (including native 8-bit H.264/HEVC VA-API), Vulkan Video, V4L2 M2M or NVDEC. |
+| macOS | macOS 13+ on Apple Silicon or Intel (VideoToolbox + Metal + MetalFX + ProMotion + Own Space). PyroWave defaults to CPU; choose **GPU** in Settings on Apple Silicon for native [Metal decoding](docs/pyrowave-decode.md). |
+| iOS &amp; iPadOS | iOS / iPadOS 16+ (`arm64`), built with the iOS 27.1 SDK for **iPhone Duo** full-screen and half-open layouts while preserving iOS 16+ support. |
+| Apple TV | Apple TV 4K with tvOS 17+. |
+| LG TV | webOS 5+. On webOS 4 (TVs from 2018 and 2019) [H.264 and stereo sound](docs/webos.md#tvs-with-webos-4). |
+| PC | Any Moonlight-compatible streaming host. |
+
+Run the built-in decoder benchmark to measure your own hardware, or browse community-submitted [device results](docs/devices.md#devices).
+
+## Documentation
+
+Explore the [Nightjar website](https://rubylight.de/nightjar/) or jump straight to a guide in the [documentation index](docs/index.md):
+
+| Topic | Guides |
+| --- | --- |
+| Setup | [Quick start](docs/quick-start.md), [pairing &amp; permissions](docs/pairing.md), [play away from home](docs/remote-setup.md) |
+| Daily use | [Home &amp; session menu](docs/console.md), [Control Center](docs/controls.md#the-control-center), [controls &amp; Controller Studio](docs/controls.md), [clipboard, files &amp; USB](docs/sharing.md), [MCP Computer Use](https://github.com/RamazanKara/Rubylight/blob/main/docs/mcp-computer-use.md) |
+| Tuning | [Video &amp; latency](docs/video-and-latency.md), [Real VRR](docs/real-vrr.md), [PyroWave decode](docs/pyrowave-decode.md), [recovery &amp; automatic quality](docs/recovery-and-quality.md), [settings reference](docs/settings.md) |
+| Diagnostics | [Troubleshooting](docs/TROUBLESHOOTING.md), [Stream Doctor &amp; health](docs/stream-health.md), [FAQ](docs/faq.md) |
+| Platforms | [Desktop (Windows / Linux / macOS)](protocol/desktop/README.md), [Android &amp; desktop parity](docs/CLIENT-PARITY.md), [Steam Deck](docs/steam-deck.md), [iOS](docs/ios.md), [tvOS](docs/tvos.md), [LG webOS](docs/webos.md) |
 
 ## What players are saying
 
-<table width="100%">
-  <tr>
-    <td width="50%" align="center" valign="top"><p><em>“The inclusion of support for high polling mice and keyboard, the smoothness of the VRR, the reduced latency overall; I'm absolutely floored by how good it's turned out!”</em></p><p><sub><strong>— /u/flyingk</strong></sub></p></td>
-    <td width="50%" align="center" valign="top"><p><em>“Nightjar is currently my favourite Android client. I really love its modern, clean UI. It feels great to use!”</em></p><p><sub><strong>— daniel7277</strong></sub></p></td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top"><p><em>“The integrated library, session controls, and host-aware options make it feel like a complete console experience.”</em></p><p><sub><strong>— tylerlane</strong></sub></p></td>
-    <td width="50%" align="center" valign="top"><p><em>“thank you for creating such a beautiful, clean Android client.”</em></p><p><sub><strong>— rishisinghawadhiya</strong></sub></p></td>
-  </tr>
-  <tr>
-    <td width="50%" align="center" valign="top"><p><em>“I really like your modern on-screen controller design.”</em></p><p><sub><strong>— magicwand9099</strong></sub></p></td>
-    <td width="50%" align="center" valign="top"><p><em>“the vrr works wonders”</em></p><p><sub><strong>— u/Potential_Sorbet1809</strong></sub></p></td>
-  </tr>
-</table>
-
 <details>
-<summary><strong>More feedback from players</strong></summary>
+<summary>Read feedback from players</summary>
 
+- *“The inclusion of support for high polling mice and keyboard, the smoothness of the VRR, the reduced latency overall; I'm absolutely floored by how good it's turned out!”* — **/u/flyingk**
+- *“Nightjar is currently my favourite Android client. I really love its modern, clean UI. It feels great to use!”* — **daniel7277**
+- *“The integrated library, session controls, and host-aware options make it feel like a complete console experience.”* — **tylerlane**
+- *“thank you for creating such a beautiful, clean Android client.”* — **rishisinghawadhiya**
+- *“I really like your modern on-screen controller design.”* — **magicwand9099**
+- *“the vrr works wonders”* — **u/Potential_Sorbet1809**
 - *“Played for about 30 minutes, worked great, no issues.”* — **elkinjosetm**
 - *“I believe Nightjar is currently the superior client for Android.”* — **jun182**
 - *“It looks absolutely beautiful”* — **daniel7277**
@@ -212,104 +345,50 @@ The [feature overview](docs/features.md) lists everything, with a link to each g
 
 </details>
 
-## Install
-
-Download from the [latest release](https://github.com/RamazanKara/nightjar/releases/latest). Every release publishes the SHA-256 of each file in `SHA256SUMS-<version>.txt`.
-
-| Platform | Package | How to install |
-| --- | --- | --- |
-| Android phones, tablets and handhelds | [Google Play](https://play.google.com/store/apps/details?id=com.butterpollo.client) or [`nightjar.apk`](https://github.com/RamazanKara/nightjar/releases/latest/download/nightjar.apk) | Install from [Google Play](https://play.google.com/store/apps/details?id=com.butterpollo.client), or open the APK from GitHub Releases and allow installation. For APK updates through [Obtainium](https://github.com/ImranR98/Obtainium), add `https://github.com/RamazanKara/nightjar`. |
-| Android TV and Fire TV | [Google Play](https://play.google.com/store/apps/details?id=com.butterpollo.client) or [`nightjar.apk`](https://github.com/RamazanKara/nightjar/releases/latest/download/nightjar.apk) | Install from [Google Play](https://play.google.com/store/apps/details?id=com.butterpollo.client) on Android TV, or install AFTVnews' [Downloader](https://www.aftvnews.com/downloader/) from the TV's app store, enter the code **`3815143`** and install the APK it downloads. The code always points to the latest release. |
-| macOS 13 or later | `nightjar-desktop-<version>-macos-universal.dmg` (Apple Silicon & Intel) | Open the `.dmg`, drag `Nightjar.app` to Applications and [allow it to open](protocol/desktop/README.md#install) on first start. |
-| iOS and iPadOS 16 or later | `Nightjar-<version>-ios-arm64.ipa` | Sideload the `.ipa` with AltStore, SideStore, Sideloadly or Xcode; see [Nightjar on iOS and iPadOS](docs/ios.md). |
-| Windows 10 and 11 | `nightjar-desktop-<version>-windows-x86_64-setup.exe`, or `…-windows-arm64-setup.exe` on ARM64 PCs such as Snapdragon X laptops | Run the installer. It installs for the current user without administrator rights and updates in place, keeping settings and paired PCs. The `.zip` contains the same files and runs without installation. |
-| Debian, Ubuntu | `nightjar-desktop-<version>-linux-x86_64.deb` | `sudo apt install ./nightjar-desktop-<version>-linux-x86_64.deb` |
-| Fedora | `nightjar-desktop-<version>-linux-x86_64.rpm` | `sudo dnf install ./nightjar-desktop-<version>-linux-x86_64.rpm` |
-| Other Linux distributions | `.AppImage` or `.tar.gz` | Make the AppImage executable and run it, or unpack the archive and run `./nightjar`. |
-| Steam Deck and other Linux handhelds | `nightjar-desktop-<version>-x86_64.flatpak` | Install it with `flatpak install --user`; [Steam Deck](docs/steam-deck.md) covers Game Mode and HDR. |
-| Linux on ARM handhelds and boards | The same packages and the Flatpak, with `aarch64` in the name | As above. |
-
-Release APKs are signed with the Nightjar release key (certificate SHA-256 `312ed322c7c29d1aec4fae4a3979ebcb557af44d821d7f4746c0968548eb630b`), so every later release installs over the previous one. Outside Google Play, the Android app checks GitHub for new releases and asks before installing one. The Windows installer and the AppImage check once per launch and update with one click, keeping settings and paired PCs; a portable Windows copy links to the release page.
-
-Nightjar has its own application ID and pairs separately, so it installs beside other Moonlight clients without affecting them. [Installing the desktop client](protocol/desktop/README.md#installing) covers removal, signing and the location of settings.
-
-## Get started in three steps
-
-1. **Set up the PC.** Install a Moonlight-compatible host on it, such as [Sunshine](https://github.com/LizardByte/Sunshine), [Apollo](https://github.com/ClassicOldSong/Apollo), [Vibepollo](https://github.com/Nonary/Vibepollo) or [Rubylight](https://github.com/RamazanKara/Rubylight).
-2. **Pair.** Open Nightjar on the same network. It lists the PCs it finds; otherwise choose **Add PC** and enter the PC's address. Select the PC and enter the PIN that Nightjar shows in the host's web UI, or with a Rubylight PC choose **Scan QR code** and scan the code its console shows. If the host grants permissions per device, allow this device to list, view and launch apps, and the input types you use.
-3. **Play.** Pick a game.
-
-The [quick start](docs/quick-start.md) and [pairing guide](docs/pairing.md) cover each step, including one-time PINs and Wake-on-LAN. To play outside your home network, see [Play away from home](docs/remote-setup.md).
-
-## Host compatibility
-
-Discovery, PIN pairing, Wake-on-LAN, the app library, H.264, HEVC and AV1, HDR10, surround sound, all input types, stream recovery and diagnostics work with every Moonlight-compatible host. Further features depend on what the host reports:
-
-| Host capability | Provided by | What Nightjar adds |
-| --- | --- | --- |
-| Sunshine protocol extensions | Sunshine and hosts built on it | DualSense adaptive triggers and lightbar, controller motion and touchpads, native touch and pen |
-| Device permissions and virtual displays | Apollo, Vibepollo, Rubylight | One-time PIN pairing, per-device permissions, a virtual display at the device's resolution, fractional refresh rates, clipboard transfer and server commands |
-| Rubylight native API and stream extensions | [Rubylight](https://ramazankara.github.io/Rubylight/) 3.0 and later | Home with games from every store, the Session and graphics page with Radeon settings, QR pairing, clipboard sync, files, shared folders and USB forwarding, co-op sessions, HDR10+, HLG and Dolby Vision, 7.1.4 and audio passthrough, bitrate and frame-rate changes during a stream, host hardware readings |
-| Rubylight 6.5 extensions | Rubylight 6.5 and later | Frame Warp 2, Quick Suspend, Instant Replay (Stream DVR), the launch curtain, the PC's side of the Stream Doctor, waking the PC from away through a wake relay, the PC's video encoder load |
-| Rubylight 7.0 / 7.0.1 extensions | Rubylight 7.0 and later | Couch Party Audio (`0x554C`), Host Hub Sync (per-game profiles, ETag covers, override summaries), zero-latency cursor position sync (`0x5542`), Frame Warp 2 3D rotational projection and crosshair lock, per-game PC speaker routing (`play_audio_on_pc`), live monitor switching (`Ctrl+Alt+Shift+F1`–`F12`), one-tap host updates |
-
-The **Error correction** setting and host-side automatic bitrate also work with Sunshine-based PCs that support them, PyroWave works with any host that offers it, and Dolby passthrough on Android also comes from other PCs that offer it. When a PC's host lacks a feature, Nightjar hides it or names the host setting or permission it requires. [Host feature support](docs/PARITY-MATRIX.md) lists every capability and the hosts known to provide it.
-
-## Requirements
-
-| Platform | Requirement |
-| --- | --- |
-| Android, Android TV, Fire TV | Android 7.1 or newer. PyroWave needs 64-bit Android 10 or newer with Vulkan 1.1. Audio passthrough needs Android 10 or newer; 7.1.4 needs Android 12L or newer and a 12-channel output. |
-| macOS | macOS 13 or later, on Apple Silicon or Intel. |
-| iOS, iPadOS | iOS or iPadOS 16 or later, on iPhone or iPad (arm64). |
-| Windows | Windows 10 or 11, x86-64 or ARM64 (a native build for each). HDR needs an HDR display with HDR turned on in Windows. PyroWave GPU decoding needs Vulkan 1.3. |
-| Linux | x86-64 with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36 or later; aarch64 packages for ARM handhelds and boards. Hardware decoding through VA-API (including the native VA-API decoder for 8-bit H.264/HEVC), Vulkan video, V4L2 M2M or NVDEC. |
-| PC | A Moonlight-compatible host. The host's own requirements apply. |
-
-Use the built-in decoder benchmark to measure your own device; community-submitted results live in [device results](docs/devices.md#devices).
-
-## Documentation
-
-The [documentation index](docs/index.md) lists every page. The most used:
-
-| Topic | Pages |
-| --- | --- |
-| Setup | [Quick start](docs/quick-start.md), [pairing and permissions](docs/pairing.md), [play away from home](docs/remote-setup.md) |
-| Daily use | [Home and the session menu](docs/console.md), [the Control Center](docs/controls.md#the-control-center), [controls](docs/controls.md), [clipboard, files and USB devices](docs/sharing.md) |
-| Tuning | [Video and latency](docs/video-and-latency.md), [recovery and automatic quality](docs/recovery-and-quality.md), [settings reference](docs/settings.md) |
-| Problems | [Troubleshooting](docs/TROUBLESHOOTING.md), [stream health](docs/stream-health.md), [FAQ](docs/faq.md) |
-| Desktop | [Nightjar for macOS, Windows and Linux](protocol/desktop/README.md), [Android and desktop compared](docs/CLIENT-PARITY.md) |
-
 ## Building from source
 
-The [macOS guide](protocol/desktop/README.md#macos) covers installing the release download, running the Rust client and packaging Nightjar.app yourself.
+The shared Rust streaming engine and desktop client live in the Cargo workspace under [`protocol/`](protocol). The Android app builds with Gradle + JDK 21 alongside the Android NDK and Rust.
 
-The Android app builds with Gradle and JDK 21; its native code needs the Android NDK and Rust. The streaming engine and the desktop client are a Cargo workspace under [`protocol/`](protocol), shared by both apps.
-
-- [Building Nightjar](docs/building.md): toolchains, tests, signing, the release workflow and the documentation checks.
-- [Building the desktop client](protocol/desktop/README.md#building): Windows and Linux builds and packaging.
+- [Building Nightjar](docs/building.md): toolchains, tests, signing, release workflow and documentation checks.
+- [Building the desktop client](protocol/desktop/README.md#building): Windows, Linux and [macOS](protocol/desktop/README.md#macos) builds and packaging.
 
 ## Contributing
 
-Report bugs and request features in the [issue tracker](https://github.com/RamazanKara/nightjar/issues/new/choose). [Device results](docs/devices.md) explains how to submit your device's benchmark, and [translations](docs/TRANSLATIONS.md#help-translate) explains how to correct or add a language. Nightjar ships in 15 languages on Android, Windows, Linux and macOS.
+Report bugs and request features in the [issue tracker](https://github.com/RamazanKara/nightjar/issues/new/choose). Submit hardware benchmarks in [device results](docs/devices.md) or improve any of Nightjar's **15 languages** in [translations](docs/TRANSLATIONS.md#help-translate). Optional support for ongoing development is also welcome via [Buy Me a Coffee](https://buymeacoffee.com/RamazanKara).
 
 ## Privacy
 
-Video, audio, input, clipboard contents and files travel only between your device and your PC. Nightjar contacts GitHub to check for updates (the Google Play build updates through Play instead) and Moonlight's STUN server (`stun.moonlight-stream.org`) to learn the network's public address, so it can tell whether the PC is reachable from outside. On Android it also uses Moonlight's connection-test server (`android.conntest.moonlight-stream.org`) to diagnose connection failures. Problem reports stay on the device until you share them. The [privacy policy](docs/PRIVACY.md) has the details.
+Video, audio, input, clipboard contents and files travel directly between your device and your PC — except that when you explicitly enable opt-in **MCP Computer Use**, connected local MCP clients receive screen captures and clipboard contents from your session and may forward them to the external AI provider you choose to use. Nightjar contacts GitHub to check for updates (the Google Play build updates through Play instead) and Moonlight's STUN server (`stun.moonlight-stream.org`) to learn the network's public address, so it can tell whether the PC is reachable from outside. To find a PC away from home, **Play over the internet** also asks `stun.cloudflare.com` and the Mainline DHT, a public peer-to-peer directory. On Android it also uses Moonlight's connection-test server (`android.conntest.moonlight-stream.org`) to diagnose connection failures. Problem reports stay on the device until you share them. The [privacy policy](docs/PRIVACY.md) has the details.
 
 ## License and credits
 
 Nightjar is licensed under the [GNU General Public License v3.0](LICENSE.txt). Everyone who helped, with their GitHub names, is in [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
-Nightjar is a fork of [Moonlight Android](https://github.com/moonlight-stream/moonlight-android) by Cameron Gutman, Diego Waxemberg, Aaron Neyer, Andrew Hennessy and contributors, and was previously published as Butterpollo and as Rubylight Android ([rename history](docs/RENAME.md)). It incorporates work from these GPL-3.0 projects:
+**Pull request contributors** — thank you to everyone whose pull requests have been merged into Nightjar:
+- **Wan Arif** ([@zerofltexx](https://github.com/zerofltexx)) for Apple TV (tvOS) support ([Rubylight#284](https://github.com/RamazanKara/Rubylight/pull/284)), **Cliwen21** ([@cliwen21](https://github.com/cliwen21)) for iPhone Duo screens and fold-aware layouts ([Rubylight#295](https://github.com/RamazanKara/Rubylight/pull/295)), **Karan Misra** ([@kidoman](https://github.com/kidoman)) for Apple CI runner retries and release verification ([Rubylight#300](https://github.com/RamazanKara/Rubylight/pull/300)), and **harleybong** ([@harleybong](https://github.com/harleybong)) for webOS packaging, quit handling, build optimization, defaults, polling, and cover-blur memory improvements ([#388](https://github.com/RamazanKara/nightjar/pull/388)–[#393](https://github.com/RamazanKara/nightjar/pull/393)) and separate pairings for two hosts on one PC ([#406](https://github.com/RamazanKara/nightjar/pull/406)), and **ouryuk** ([@ouryuk](https://github.com/ouryuk)) for direct HEVC display on the Raspberry Pi 5 ([Rubylight#323](https://github.com/RamazanKara/Rubylight/pull/323)).
+- Thanks to [@chakib-belgaid](https://github.com/chakib-belgaid) for macOS support.
+- Also thank you to [@umbertomarotta](https://github.com/umbertomarotta), [@griff12](https://github.com/griff12), [@justin-delano](https://github.com/justin-delano), [@madesho](https://github.com/madesho), [@kobimx](https://github.com/kobimx), [@fpanizza1](https://github.com/fpanizza1), [@MarcAlmirallBertran](https://github.com/MarcAlmirallBertran), [@Sapd](https://github.com/Sapd), [@karsyboy](https://github.com/karsyboy), [@sparky3387](https://github.com/sparky3387), [@jtsorlinis](https://github.com/jtsorlinis), [@bclarke123](https://github.com/bclarke123), [@NanashiGIT](https://github.com/NanashiGIT), [@JordanBourgault](https://github.com/JordanBourgault), [@n8jadams](https://github.com/n8jadams), [@jevonlipsey](https://github.com/jevonlipsey), [@buldezir](https://github.com/buldezir), and [@mayankvijay123](https://github.com/mayankvijay123) for their merged pull requests.
 
+Nightjar is a fork of [Moonlight Android](https://github.com/moonlight-stream/moonlight-android) by Cameron Gutman, Diego Waxemberg, Aaron Neyer, Andrew Hennessy and contributors, and was previously published as Butterpollo and as Rubylight Android ([rename history](docs/RENAME.md)).
+
+[License](LICENSE.txt) · [License and credits](docs/index.md#license-and-credits) · [Decoder notices](protocol/desktop/assets/NOTICE-DECODERS.txt) · [Privacy](docs/PRIVACY.md)
+
+<details>
+<summary><strong>Upstream ports &amp; third-party credits</strong></summary>
+
+Nightjar incorporates work from these projects:
+
+- [rav1d](https://github.com/memorysafety/rav1d) by VideoLAN, the dav1d authors and Internet Security Research Group, for software AV1 decoding. Nightjar's [BSD-licensed copy](protocol/vendor/rav1d/COPYING) narrows the portable CDEF filter's row borrows at the left edge and keeps its C names private on iPhone, iPad and Apple TV (2026-12-22).
 - [moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c), the protocol library Nightjar's Rust engine was ported from and the project Nightjar began as, and [moonlight-qt](https://github.com/moonlight-stream/moonlight-qt) by Cameron Gutman and contributors, for the desktop client's keyboard and controller tables, decoder setup, default bitrate curve, drawing straight to the display through DRM/KMS on Linux and the display's native resolution on macOS, and Moonlight's FFmpeg patch for HEVC 4:4:4 hardware decoding on Windows ([moonlight-qt-deps](https://github.com/moonlight-stream/moonlight-qt-deps))
 - [Artemis Android](https://github.com/ClassicOldSong/moonlight-android) by ClassicOldSong, for Apollo extension behavior, decoder setup and the touchpad gestures (tap to click, two-finger scroll, tap-and-drag), which Umberto Marotta ported
 - [Moonlight V+](https://github.com/qiin2333/moonlight-vplus) by qiin2333, for soft-keyboard, stylus handwriting isolation, Android 16.1+ keyboard capture, Nintendo Joy-Con L+R pairing, encrypted backup/SAF sync workflow, home-screen widget and embedded host WebUI concepts, decoder and controller handling, the GL renderer probe, inspiration for the Hold-Start radial quick wheel, draggable 4-style performance HUD and analog stick calibration wizard, the passive USB waveform haptics companion architecture for Razer Kishi Sensa HD and waveform-to-rumble fallback (`binding/input/haptics/`), audio-to-haptics UX inspiration, and in-stream microphone input switcher inspiration (#727), alongside [Moonlight V+ PC](https://github.com/qiin2333/moonlight-qt), for controller button hints, the desktop client's D3D11 draw pass, AI enhancement, touchpad input, Linux USB forwarding, crash dumps, update check, macOS DualSense Bluetooth HID research and the Universal macOS `.dmg` packaging flow
 - [AlkaidLab/moonlight-audio-haptics](https://github.com/AlkaidLab/moonlight-audio-haptics) (Apache-2.0), as architectural inspiration for Nightjar Android's client-side audio-to-haptics scene modes and output-target routing (implemented independently in Rust/Java), and [PeaSyo](https://github.com/Geocld/PeaSyo) (AGPL-3.0), for documenting the Razer Kishi HID-PCM wire-format facts used by `KishiPcmEncoder.java` and `KishiUsbHapticsSink.java`
+- [tb322fc-linux](https://github.com/h0cheung/tb322fc-linux) by h0cheung and [Consolize](https://github.com/andradereyes/Consolize) by Diego Andrade Reyes (both GPL-3.0), [g8-lab](https://github.com/s1mptom/g8-lab) by s1mptom (MIT), [padsquire](https://github.com/Magniswerfer/padsquire) by Magniswerfer (AGPL-3.0) and the [G9 Control documentation](https://github.com/JRobertoMA/g9-control-center) by JRobertoMA (CC BY-SA 4.0), for documenting the GameSir rumble command used by `GameSirHidRumbleSink.java` (facts only)
+- [rumblebridge](https://github.com/Mokomis/rumblebridge) by Mokomis and [HapticBridge](https://github.com/Xuhk12426/HapticBridge) (both MIT), [moonlight-vplus-r](https://github.com/peterHPY/moonlight-vplus-r) by peterHPY and [DELOS](https://github.com/DELOS-STREAM/DELOS-android) (both GPL-3.0), for documenting the Razer Kishi vibration frames used by `KishiFrames.java` and `KishiFrameHapticsSink.java`; `frequencyIndex` there is adapted from DELOS
 - [Moonlight X](https://github.com/MoreOrLessSoftware/moonlight-android/tree/mlsoft-x) by MoreOrLessSoftware, for Exynos and Tensor decoder settings and the Vulkan renderer
+- [Moonlight iOS/tvOS](https://github.com/moonlight-stream/moonlight-ios) by Cameron Gutman and contributors (GPL-3.0), for the Apple TV controller selection rule
 - [jvanderv42's Nightjar fork](https://github.com/jvanderv42/nightjar), for the per-controller gyroscope mapping (axes, inversion, sensitivity and the Flydigi preset) and the in-stream motion readings
-- [moonlight-noir](https://github.com/derflacco/moonlight-android) by derflacco, for decoder low-latency settings and the Android CPU warm-up profiles
+- [moonlight-noir](https://github.com/derflacco/moonlight-android) by derflacco, for decoder low-latency settings, opt-in MediaTek Boost preset keys, opt-in immediate frame release, opt-in Fast V-Sync cooperative pacing (`NanoPacer.java`), and the Android CPU warm-up profiles
 - Nonary's moonlight-qt fork, the reference for the desktop client's VRR pacing and D3D11VA rendering, and the source of the Windows VRR sync switch `blank` (`stream/present/{pacer,vrr}.rs` and `stream/render/pacing.rs`), the macOS refresh range (`client/protocol/desktop-media/src/mac_display.rs`, commit 19758e5e6), and SteamOS/Flatpak Gamescope WSI host-layer preference, Steam Input controller identity, Steam Performance Overlay VRR advisory detection, and opt-in BenQ GR10 dock VRR recovery (`packaging/linux/flatpak/`, `stream/steamos_vrr/`)
 - [Punktfunk](https://git.unom.io/unom/punktfunk) (MIT / Apache-2.0), as an architectural reference for Nightjar's native SteamOS Decky Loader plugin (`client/decky/`)
 - [Nonary/moonlight-common-c](https://github.com/Nonary/moonlight-common-c), for the DualSense waveform protocol and the controller speaker PCM format, and Nonary's moonlight-qt fork by Chase Payne at commit b72d0c2, for the DualSense speaker over Bluetooth (`client/protocol/desktop-media/src/dualsense_bt_audio.rs`), built on mrFunkill's [decky-dualsense-wired](https://github.com/mrFunkill/decky-dualsense-wired) research
@@ -318,5 +397,7 @@ Nightjar is a fork of [Moonlight Android](https://github.com/moonlight-stream/mo
 The desktop and iOS builds include [cros-codecs](https://github.com/chromeos/cros-codecs), [OpenH264](https://github.com/ralfbiedert/openh264-rust) and [rav1d](https://github.com/memorysafety/rav1d). Their [decoder notices](protocol/desktop/assets/NOTICE-DECODERS.txt) ship with each build, alongside the license for [libde265](https://github.com/strukturag/libde265).
 
 The bundled third-party components (PyroWave, Granite, volk, KosmicKrisp from Mesa, the Khronos Vulkan loader, SPIRV-Tools, SPIRV-Headers, libadrenotools, AMD FSR 1, Qualcomm SGSR 1, SDL, FFmpeg, the Figtree font and others) keep their own licenses. [License and credits](docs/index.md#license-and-credits) names each contribution and the notices to retain when redistributing.
+
+</details>
 
 <sub>Thank you to everyone who opened pull requests, reported bugs, requested features and tested builds; you are all in [CONTRIBUTORS.md](CONTRIBUTORS.md).</sub>

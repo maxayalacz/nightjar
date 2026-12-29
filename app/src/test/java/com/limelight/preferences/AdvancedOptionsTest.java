@@ -13,7 +13,6 @@ import android.widget.TextView;
 
 import androidx.appcompat.app.AlertDialog;
 
-import com.google.android.material.appbar.MaterialToolbar;
 import com.limelight.R;
 import com.limelight.binding.video.PyroWaveDecoderRenderer;
 
@@ -42,14 +41,15 @@ import static com.limelight.preferences.SettingsStructureTest.shown;
 import static org.junit.Assert.*;
 
 @RunWith(org.robolectric.RobolectricTestRunner.class)
-@Config(sdk = 28, qualifiers = "en", application = Application.class,
+@Config(sdk = 34, qualifiers = "en", application = Application.class,
         shadows = com.limelight.PcViewLifecycleTest.NoNativeMoonBridge.class,
         instrumentedPackages = {"com.limelight.nvstream.jni", "com.limelight.binding.video"})
 public class AdvancedOptionsTest {
     private static final String LEGACY_UNLOCK = "developer_options";
     /** The controls Advanced shows with its More row open. */
     private static final String[] ADVANCED_CONTROLS = {
-            "checkbox_phone_performance_hints", "list_hevc_low_latency_mode", "checkbox_vulkan_render"
+            "video_format", "sharp_color", "checkbox_phone_performance_hints", "checkbox_vulkan_render",
+            "list_direct_to_screen", "list_low_latency_release_mode"
     };
 
     private static SharedPreferences prefs() {
@@ -116,7 +116,6 @@ public class AdvancedOptionsTest {
     }
 
     @Test
-    @Config(sdk = 34)
     public void decoderWarmupStartsOffAndIsIndependentOfPerformanceHints() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             StreamSettings screen = controller.get();
@@ -136,6 +135,41 @@ public class AdvancedOptionsTest {
     }
 
     @Test
+    public void av1LowLatencyFlagsShowNextToHevcsOnlyWithAnAv1Decoder() {
+        prefs().edit().putBoolean(SettingRules.SHOW_DEBUG, true).commit();
+        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            StreamSettings screen = controller.get();
+            StreamSettings.SettingsFragment advanced = open(screen, "advanced");
+            // The fragment finds hidden rows too; the screen has only those that show.
+            assertNull(advanced.getPreferenceScreen().findPreference("list_av1_low_latency_mode"));
+            screen.hasAv1Decoder = true;
+            assertTrue(StreamSettingsRowBindings.showKnownPcRows(advanced));
+            advanced.placeRows();
+            ListPreference av1 = (ListPreference) advanced.getPreferenceScreen().findPreference("list_av1_low_latency_mode");
+            ListPreference hevc = (ListPreference) advanced.findPreference("list_hevc_low_latency_mode");
+            assertNotNull(av1);
+            assertArrayEquals(hevc.getEntryValues(), av1.getEntryValues());
+            av1.setValue("off");
+            assertEquals(PreferenceConfiguration.AV1_LOW_LATENCY_OFF, PreferenceConfiguration.readPreferences(screen).av1LowLatencyMode);
+        }
+    }
+
+    /** Android before 10 has neither the renderer nor the hints: their rows are not shown, nor found by search. */
+    @Test
+    @Config(sdk = 28)
+    public void rowsThisAndroidCanNeverUseAreLeftOut() {
+        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            StreamSettings.SettingsFragment advanced = open(controller.get(), "advanced");
+            for (String key : new String[] {"checkbox_phone_performance_hints", "checkbox_vulkan_render",
+                    "list_direct_to_screen"}) {
+                assertNull(key, advanced.getPreferenceScreen().findPreference(key));
+                assertNull(key, search(controller.get(), "Vulkan").getPreferenceScreen().findPreference(key));
+            }
+        }
+    }
+
+    @Test
+    @Config(sdk = 28)
     public void warmupIsHiddenWithoutThermalStatusSupport() {
         try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
             assertNull(open(controller.get(), "advanced").findPreference("list_decoder_cpu_warmup"));
@@ -148,12 +182,12 @@ public class AdvancedOptionsTest {
             StreamSettings screen = controller.get();
             assertNotNull(open(screen, "developer").findPreference("checkbox_vulkan_render"));
             assertEquals(screen.getString(R.string.settings_section_advanced),
-                    ((MaterialToolbar) screen.findViewById(R.id.settings_toolbar)).getTitle().toString());
+                    screen.getTitle().toString());
             controller.recreate();
             screen = controller.get();
             settle(screen);
             assertEquals(screen.getString(R.string.settings_section_advanced),
-                    ((MaterialToolbar) screen.findViewById(R.id.settings_toolbar)).getTitle().toString());
+                    screen.getTitle().toString());
             assertNotNull(((StreamSettings.SettingsFragment) shown(screen)).findPreference("checkbox_phone_performance_hints"));
         }
     }
@@ -174,7 +208,7 @@ public class AdvancedOptionsTest {
             StreamSettings screen = controller.get();
             settle(screen);
             assertEquals(screen.getString(R.string.settings_section_advanced),
-                    ((MaterialToolbar) screen.findViewById(R.id.settings_toolbar)).getTitle().toString());
+                    screen.getTitle().toString());
             StreamSettings.SettingsFragment restored = (StreamSettings.SettingsFragment) shown(screen);
             PreferenceScreen advanced = restored.getPreferenceScreen();
             Preference more = advanced.findPreference("more_advanced");
@@ -223,7 +257,7 @@ public class AdvancedOptionsTest {
             assertEquals("Debug", screen.getString(StreamSettings.sectionTitle("debug")));
             // The overview says what each holds now that input settings left Advanced.
             assertEquals("Troubleshooting and diagnostics", root(screen).findPreference("debug").getSummary().toString());
-            assertEquals("Decoding, compatibility, and artwork", root(screen).findPreference("advanced").getSummary().toString());
+            assertEquals("Video codec, decoding and compatibility", root(screen).findPreference("advanced").getSummary().toString());
             PreferenceScreen debugRows = open(screen, "debug").getPreferenceScreen();
             assertEquals(DEBUG_MAIN, SettingsStructureTest.keys((PreferenceGroup) debugRows.findPreference("category_debug")));
             assertNull(debugRows.findPreference("category_debug_pyrowave"));

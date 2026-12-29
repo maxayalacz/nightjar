@@ -1,5 +1,6 @@
 // VulkanRenderer device probing, Vulkan instance/device/resource initialization and shaders.
 // Adapted from MoreOrLessSoftware/moonlight-android (see SOURCE).
+// Modified 2026-12-28 for RamazanKara/Rubylight to report gaps in presentation feedback.
 
 #include "vulkan_renderer_internal.h"
 #include "shaders_spv.h"
@@ -82,6 +83,25 @@ const uint32_t* warpFragShaderCode(size_t* sizeBytes) {
     return kVideoWarpFragSpv;
 }
 
+const uint32_t* lutFragShaderCode(size_t* sizeBytes) {
+    *sizeBytes = sizeof(kVideoLutFragSpv);
+    return kVideoLutFragSpv;
+}
+
+const uint32_t* warpLutFragShaderCode(size_t* sizeBytes) {
+    *sizeBytes = sizeof(kVideoWarpLutFragSpv);
+    return kVideoWarpLutFragSpv;
+}
+
+const uint32_t* genFragShaderCode(bool warp, bool lut, size_t* sizeBytes) {
+    if (warp) {
+        *sizeBytes = lut ? sizeof(kVideoWarpGenLutFragSpv) : sizeof(kVideoWarpGenFragSpv);
+        return lut ? kVideoWarpGenLutFragSpv : kVideoWarpGenFragSpv;
+    }
+    *sizeBytes = lut ? sizeof(kVideoGenLutFragSpv) : sizeof(kVideoGenFragSpv);
+    return lut ? kVideoGenLutFragSpv : kVideoGenFragSpv;
+}
+
 bool VulkanRenderer::ConversionKey::operator==(const ConversionKey& other) const {
     return externalFormat == other.externalFormat && format == other.format && ycbcr == other.ycbcr &&
            model == other.model && range == other.range &&
@@ -141,18 +161,38 @@ VkInstance VulkanRenderer::createVkInstance(VkApi& vk, bool* hasColorspaceExt, I
     return instance;
 }
 
-void VulkanRenderer::prepareDevice(uint32_t queueFamily, bool hdrMetadata, bool displayTiming, DeviceSetup& setup) {
-    setup.queue.queueFamilyIndex = queueFamily;
+VkResult VulkanRenderer::tryCreateDevice(bool highPriority, VkDevice& device) {
+    // Rebuild both the extension list and feature chains for each attempt.
+    auto& setup = deviceSetup_;
+    setup.queue.queueFamilyIndex = queueFamily_;
     setup.queue.queueCount = 1;
     setup.queue.pQueuePriorities = &setup.priority;
 
     setup.extensions.assign(std::begin(kRequiredDeviceExtensions), std::end(kRequiredDeviceExtensions));
-    if (hdrMetadata) {
+    if (hasHdrMetadataExt_) {
         setup.extensions.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
     }
     // When frames actually reach the screen, for pacer traces
-    if (displayTiming) {
+    if (hasDisplayTimingExt_) {
         setup.extensions.push_back(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+    }
+    if (hasSharedPresentExt_) {
+        setup.extensions.push_back(VK_KHR_SHARED_PRESENTABLE_IMAGE_EXTENSION_NAME);
+    }
+    if (hasSyncFdImport_) {
+        setup.extensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+    }
+    setup.ycbcr.pNext = nullptr;
+    if (setup.compression.enabled) {
+        setup.extensions.push_back(VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME);
+        setup.extensions.push_back(VK_EXT_IMAGE_COMPRESSION_CONTROL_SWAPCHAIN_EXTENSION_NAME);
+        setup.ycbcr.pNext = setup.compression.chain(nullptr);
+    }
+    setup.queue.pNext = nullptr;
+    if (highPriority) {
+        setup.globalPriority.globalPriority = VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR;
+        setup.queue.pNext = &setup.globalPriority;
+        setup.extensions.push_back(globalPriorityExt_);
     }
 
     setup.ycbcr.samplerYcbcrConversion = VK_TRUE;
@@ -161,6 +201,7 @@ void VulkanRenderer::prepareDevice(uint32_t queueFamily, bool hdrMetadata, bool 
     setup.info.pQueueCreateInfos = &setup.queue;
     setup.info.enabledExtensionCount = static_cast<uint32_t>(setup.extensions.size());
     setup.info.ppEnabledExtensionNames = setup.extensions.data();
+    return vk_.vkCreateDevice(physicalDevice_, &setup.info, nullptr, &device);
 }
 
 bool VulkanRenderer::probe(const std::string& customHooksDir,
@@ -274,14 +315,9 @@ VulkanRenderer::VulkanRenderer(const NdkApi* ndk, const RendererConfig& config)
              config.displayRefreshHz > 1.0f ? static_cast<int64_t>(1e9 / config.displayRefreshHz) : 16'666'667,
              static_cast<JitterBuffer>(config.jitterBuffer)) {
     char value[PROP_VALUE_MAX] = {};
-    // The setting asks for a front buffer aligned to the scan; to force a mode either way,
-    // adb shell setprop debug.moonlight.front_buffer 0 (off), 1 (drawn on arrival, tearing) or 2.
-    // The setting only takes it for host frame timing, which paces the front buffer's draws, and
-    // lowest latency, which shows frames on arrival anyway. The other modes pick a frame at each
-    // vsync, which a front buffer would bypass by drawing every frame as it arrives.
-    const bool frontBufferMode = pacer_.mode() == PacingMode::HostTimed || pacer_.mode() == PacingMode::MinLatency;
-    frontBufferRequested_ = config.frontBuffer && frontBufferMode;
-    frontBufferAligned_ = frontBufferRequested_;
+    // The opt-in draws on arrival. The diagnostic override also supports aligning
+    // to the scan: 0 off, 1 on arrival, 2 aligned.
+    frontBufferRequested_ = config.frontBuffer && pacer_.mode() == PacingMode::MinLatency;
     if (__system_property_get("debug.moonlight.front_buffer", value) > 0) {
         frontBufferRequested_ = atoi(value) != 0;
         frontBufferAligned_ = atoi(value) == 2;
@@ -339,6 +375,7 @@ bool VulkanRenderer::init(ANativeWindow* output) {
     if (warpApi_) {
         ALOGI("Frame Warp: drawn by the Vulkan renderer");
     }
+    createFrameGen();
 
     // Performance hints for the render threads (PerfHint), set up before any of them start. On
     // unless turned off with adb shell setprop debug.moonlight.perf_hint 0; the target each
@@ -415,7 +452,7 @@ bool VulkanRenderer::init(ANativeWindow* output) {
             vk_.vkDestroyQueryPool && vk_.vkGetQueryPoolResults && vk_.vkCmdResetQueryPool && vk_.vkCmdWriteTimestamp) {
         VkQueryPoolCreateInfo queryInfo {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        queryInfo.queryCount = kTimestampsPerFrame * kFramesInFlight;
+        queryInfo.queryCount = kTimestampsPerFrame * static_cast<uint32_t>(framesInFlight_);
         gpuTiming_ = vk_.vkCreateQueryPool(device_, &queryInfo, nullptr, &timestampPool_) == VK_SUCCESS;
     }
 
@@ -489,13 +526,20 @@ bool VulkanRenderer::pickDevice() {
                         std::any_of(instanceSetup_.extensions.begin(), instanceSetup_.extensions.end(), [](const char* name) {
                             return strcmp(name, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME) == 0;
                         });
+                if (hasSharedPresentExt_ &&
+                        hasExtension(extensions, VK_EXT_IMAGE_COMPRESSION_CONTROL_EXTENSION_NAME) &&
+                        hasExtension(extensions, VK_EXT_IMAGE_COMPRESSION_CONTROL_SWAPCHAIN_EXTENSION_NAME)) {
+                    deviceSetup_.compression.query(vk_.vkGetPhysicalDeviceFeatures2, device);
+                }
                 // On unless adb shell setprop debug.nightjar.vk_sync_fd 0 (A/B runs): the GPU waits
                 // on the decoder's sync fd, which measured better on our devices than the CPU wait.
                 char syncFdWait[PROP_VALUE_MAX] = {};
                 __system_property_get("debug.nightjar.vk_sync_fd", syncFdWait);
                 if (strcmp(syncFdWait, "0") != 0) {
                     hasSyncFdImport_ = hasExtension(extensions, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) &&
-                            syncFdImportable(device);
+                            (syncFdFeatures(device) & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT) != 0;
+                    hasSyncFdExport_ = hasSyncFdImport_ &&
+                            (syncFdFeatures(device) & VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT) != 0;
                     if (!hasSyncFdImport_) {
                         ALOGW("GPU wait for the decoder unavailable: the device can't import sync fds; "
                               "the image reader thread waits for the decoder");
@@ -511,6 +555,10 @@ bool VulkanRenderer::pickDevice() {
                 timestampValidBits_ = families[i].timestampValidBits;
                 timestampPeriodNs_ = props.limits.timestampPeriod;
                 vendorId_ = props.vendorID;
+                driverId_ = std::to_string(props.vendorID) + ':' + std::to_string(props.deviceID) + ' ' +
+                        std::to_string(props.driverVersion);
+                maxViewport_ = static_cast<float>(std::min(props.limits.maxViewportDimensions[0],
+                                                           props.limits.maxViewportDimensions[1]));
                 ALOGI("Using %s (Vulkan %u.%u.%u)%s, queue family %u", props.deviceName,
                       VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
                       VK_API_VERSION_PATCH(props.apiVersion),
@@ -529,20 +577,8 @@ bool VulkanRenderer::pickDevice() {
 }
 
 bool VulkanRenderer::createDevice() {
-    prepareDevice(queueFamily_, hasHdrMetadataExt_, hasDisplayTimingExt_, deviceSetup_);
-    // Before the global priority extension, which is taken off the end if refused
-    if (hasSharedPresentExt_) {
-        deviceSetup_.extensions.push_back(VK_KHR_SHARED_PRESENTABLE_IMAGE_EXTENSION_NAME);
-        deviceSetup_.info.enabledExtensionCount = static_cast<uint32_t>(deviceSetup_.extensions.size());
-        deviceSetup_.info.ppEnabledExtensionNames = deviceSetup_.extensions.data();
-    }
-    else if (frontBufferRequested_) {
+    if (frontBufferRequested_ && !hasSharedPresentExt_) {
         ALOGW("Front buffer asked for, but the device has no shared presentable images");
-    }
-    if (hasSyncFdImport_) {
-        deviceSetup_.extensions.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
-        deviceSetup_.info.enabledExtensionCount = static_cast<uint32_t>(deviceSetup_.extensions.size());
-        deviceSetup_.info.ppEnabledExtensionNames = deviceSetup_.extensions.data();
     }
 
     // Our queues at high global priority, so the GPU runs a render (one small draw, due at a
@@ -552,27 +588,29 @@ bool VulkanRenderer::createDevice() {
     char priorityMode[PROP_VALUE_MAX] = {};
     __system_property_get("debug.moonlight.gpu_priority", priorityMode);
     const bool tryHighPriority = globalPriorityExt_ && strcmp(priorityMode, "default") != 0;
-    if (tryHighPriority) {
-        deviceSetup_.globalPriority.globalPriority = VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR;
-        deviceSetup_.queue.pNext = &deviceSetup_.globalPriority;
-        deviceSetup_.extensions.push_back(globalPriorityExt_);
-        deviceSetup_.info.enabledExtensionCount = static_cast<uint32_t>(deviceSetup_.extensions.size());
-        deviceSetup_.info.ppEnabledExtensionNames = deviceSetup_.extensions.data();
-    }
-
     VkDevice device = VK_NULL_HANDLE;
-    VkResult result = vk_.vkCreateDevice(physicalDevice_, &deviceSetup_.info, nullptr, &device);
-    highPriorityQueue_ = tryHighPriority && result == VK_SUCCESS;
-    if (tryHighPriority && result != VK_SUCCESS) {
-        ALOGI("High priority GPU queue refused (%d), using the default", result);
-        deviceSetup_.queue.pNext = nullptr;
-        deviceSetup_.extensions.pop_back();
-        deviceSetup_.info.enabledExtensionCount = static_cast<uint32_t>(deviceSetup_.extensions.size());
-        deviceSetup_.info.ppEnabledExtensionNames = deviceSetup_.extensions.data();
-        result = vk_.vkCreateDevice(physicalDevice_, &deviceSetup_.info, nullptr, &device);
+    const auto createWithPriority = [&] {
+        VkResult result = tryCreateDevice(tryHighPriority, device);
+        highPriorityQueue_ = tryHighPriority && result == VK_SUCCESS;
+        if (tryHighPriority && result != VK_SUCCESS) {
+            ALOGI("High priority GPU queue refused (%d), trying the default", result);
+            result = tryCreateDevice(false, device);
+        }
+        return result;
+    };
+    VkResult result = createWithPriority();
+    if (result != VK_SUCCESS && deviceSetup_.compression.enabled) {
+        ALOGW("Device refused front buffer compression control (%d), retrying without it", result);
+        deviceSetup_.compression.enabled = false;
+        result = createWithPriority();
     }
-    else if (highPriorityQueue_) {
+    if (highPriorityQueue_) {
         ALOGI("High priority GPU queue (%s)", globalPriorityExt_);
+    }
+    if (result != VK_SUCCESS && hasSharedPresentExt_) {
+        ALOGW("Device refused shared presentation (%d), retrying without it", result);
+        hasSharedPresentExt_ = false;
+        result = tryCreateDevice(false, device);
     }
     if (result != VK_SUCCESS) {
         ALOGE("vkCreateDevice failed: %d", result);
@@ -587,6 +625,10 @@ bool VulkanRenderer::createDevice() {
         return false;
     }
     device_ = device;
+    if (hasSharedPresentExt_ && !vk_.vkGetSwapchainStatusKHR) {
+        ALOGW("Cannot check shared swapchain status, using normal presentation");
+        hasSharedPresentExt_ = false;
+    }
     if (!vk_.vkSetHdrMetadataEXT) {
         hasHdrMetadataExt_ = false;
     }
@@ -604,6 +646,7 @@ bool VulkanRenderer::createDevice() {
 }
 
 bool VulkanRenderer::createFrameResources() {
+    if (config_.frameGen) framesInFlight_ = kMaxFramesInFlight;
     VkCommandPoolCreateInfo poolInfo {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     poolInfo.queueFamilyIndex = queueFamily_;
@@ -614,12 +657,12 @@ bool VulkanRenderer::createFrameResources() {
     VkCommandBufferAllocateInfo allocInfo {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     allocInfo.commandPool = commandPool_;
     allocInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    allocInfo.commandBufferCount = kFramesInFlight;
+    allocInfo.commandBufferCount = static_cast<uint32_t>(framesInFlight_);
     if (vk_.vkAllocateCommandBuffers(device_, &allocInfo, commandBuffers_) != VK_SUCCESS) {
         return false;
     }
 
-    for (int i = 0; i < kFramesInFlight; i++) {
+    for (int i = 0; i < framesInFlight_; i++) {
         VkFenceCreateInfo fenceInfo {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         VkSemaphoreCreateInfo semInfo {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
@@ -632,17 +675,17 @@ bool VulkanRenderer::createFrameResources() {
     return true;
 }
 
-bool VulkanRenderer::syncFdImportable(VkPhysicalDevice device) const {
+VkExternalSemaphoreFeatureFlags VulkanRenderer::syncFdFeatures(VkPhysicalDevice device) const {
     auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceExternalSemaphoreProperties>(
             vk_.vkGetInstanceProcAddr(instance_, "vkGetPhysicalDeviceExternalSemaphoreProperties"));
     if (!properties) {
-        return false;
+        return 0;
     }
     VkPhysicalDeviceExternalSemaphoreInfo info {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO};
     info.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
     VkExternalSemaphoreProperties result {VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES};
     properties(device, &info, &result);
-    return (result.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT) != 0;
+    return result.externalSemaphoreFeatures;
 }
 
 bool VulkanRenderer::waitForDecoder(VideoFrame& frame, int slot, bool* gpuWait) {
@@ -705,6 +748,7 @@ void VulkanRenderer::reportPresent(int64_t hostPtsNs, int64_t queuedNs, int64_t 
     presentReports_.push_back({hostPtsNs, queuedNs, presentNs});
     while (presentReports_.size() > kMaxPresentReports) {
         presentReports_.pop_front();
+        presentReportsLost_ = true;
     }
 }
 

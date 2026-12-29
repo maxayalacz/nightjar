@@ -36,6 +36,20 @@ public class StreamMessagesTest {
     }
 
     @Test
+    public void aFollowingNoticeCountsOnlyWhenItsTurnArrivesAfterTheLastAlert() {
+        StreamMessages messages = new StreamMessages(context);
+        int[] deliveries = {0};
+        messages.alert("Metered", Toast.LENGTH_LONG);
+        messages.follow("PyroWave → HEVC", () -> deliveries[0]++);
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(500));
+        messages.alert("Input blocked", Toast.LENGTH_LONG);
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(StreamMessages.LONG_MS - 400));
+        assertEquals(0, deliveries[0]);
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(500));
+        assertEquals(1, deliveries[0]);
+    }
+
+    @Test
     public void aStreamStartShowsOneMessageAndTheRestWaitInTheStatusLine() {
         StreamMessages messages = new StreamMessages(context);
         start(messages);
@@ -252,5 +266,22 @@ public class StreamMessagesTest {
         assertFalse("Clearing what is not shown is no change", messages.status("refresh", ""));
         assertTrue(messages.status("hdr", ""));
         assertEquals(Arrays.asList("External display: frames are shown as soon as they arrive."), messages.notes());
+    }
+
+    @Test
+    public void suppressedNoticesStayInStatusLineWithoutToastingOrClaimingHostNotices() {
+        ShadowToast.reset();
+        StreamMessages messages = new StreamMessages(context, () -> true);
+        messages.notice("pc-suppressed", HostNotices.Notice.HDR_UNAVAILABLE, "No HDR.");
+        messages.countedNotice("Profile applied.");
+        assertEquals("non-fatal notices never toast while suppressed", 0, ShadowToast.shownToastCount());
+        assertEquals(Arrays.asList("No HDR.", "Profile applied."), messages.notes());
+        assertTrue("HostNotices is not burned while suppressed",
+                HostNotices.claim(context, "pc-suppressed", HostNotices.Notice.HDR_UNAVAILABLE));
+
+        // Fatal/blocking alerts still show even while automatic notices are suppressed.
+        messages.alertForce("Connection lost.", Toast.LENGTH_LONG);
+        assertEquals(1, ShadowToast.shownToastCount());
+        assertEquals("Connection lost.", ShadowToast.getTextOfLatestToast());
     }
 }

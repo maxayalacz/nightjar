@@ -62,7 +62,7 @@ final class GameStreamLoops {
         if (game.connecting && game.foreground && !game.isFinishing() && game.streamRecovery.isRecoveryAttempt()) {
             game.displayedFailureDialog = true;
             game.streamConnection.stopConnection();
-            if (game.spinner != null) { game.spinner.dismiss(); game.spinner = null; }
+            game.streamConnection.dismissConnecting();
             game.streamRecovery.showReconnectDialog(R.string.conn_terminated_title,
                     game.getString(R.string.stream_recovery_exhausted));
         }
@@ -117,6 +117,7 @@ final class GameStreamLoops {
                     " ms; the stream goes on from " + game.streamStartBitrateKbps + " kbps");
             game.adaptation.streamBitrateKnown(game.rateChanges, 0);
         }
+        if (!expired.isEmpty()) game.menuActions.refreshBitrate();
         game.adaptation.scheduleRateChangeExpiry();
     }
 
@@ -129,13 +130,8 @@ final class GameStreamLoops {
             game.decoderRenderer.resetDecodeTiming();
         } else if (game.pendingQualityTarget != null) {
             game.decoderRenderer.resetDecodeTiming();
-            int[] shown = game.decoderRenderer.getStreamSize();
-            if (shown[0] == game.pendingQualityTarget.width && shown[1] == game.pendingQualityTarget.height) {
-                game.pendingQualityTarget = null;
-            } else if (now - game.qualityRequestSentAt >= 10000) {
-                game.adaptation.stopAdaptiveQualityWithError();
-                return;
-            }
+            game.adaptation.quality.checkConfirmation(now);
+            if (game.adaptiveQuality == null) return;
         } else {
             long rtt = MoonBridge.getEstimatedRttInfo();
             AdaptiveQualityController.Target target = game.adaptiveQuality.sample(now,
@@ -203,14 +199,17 @@ final class GameStreamLoops {
                 }
             }
             @Override public void onDisplayChanged(int displayId) {
+                if (game.modernController != null) game.modernController.refreshGyro();
                 game.videoOutput.invalidateHdrCapabilitiesCache(displayId);
                 Display display = game.videoOutput.getVideoDisplay();
                 if (display.getDisplayId() == displayId) game.streamConnection.noteVideoDisplay(display, false);
                 if (game.conn != null && display.getDisplayId() == displayId) {
-                    game.videoOutput.updateInputPollingRate();
                     // Also fires when a foldable moves the stream to its other screen.
                     game.videoOutput.reportDisplayCaps();
                     game.videoOutput.onDisplayModesChanged();
+                    if (game.decoderRenderer != null) {
+                        game.decoderRenderer.onOutputDisplayChanged(display);
+                    }
                 }
             }
         };
@@ -251,8 +250,11 @@ final class GameStreamLoops {
                 }
                 UsbDriverService.UsbDriverBinder binder = (UsbDriverService.UsbDriverBinder) iBinder;
                 game.usbDriverBinder = binder;
+                binder.setAutoForwarding(game.prefConfig.usbAutoForwarding);
                 binder.setListener(game.controllerHandler);
                 binder.setStateListener(game);
+                binder.pauseRumble(game.isInPictureInPictureMode() || game.background.held());
+                if (game.xboxRumbleQuestion.allowed()) binder.takeForRumble(game.xboxRumbleQuestion);
                 binder.start();
             }
 

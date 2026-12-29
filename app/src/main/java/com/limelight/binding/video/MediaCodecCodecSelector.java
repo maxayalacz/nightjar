@@ -1,5 +1,6 @@
 package com.limelight.binding.video;
 
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import android.app.Activity;
@@ -47,6 +48,8 @@ final class MediaCodecCodecSelector {
     // False once Sharper colored text started without native 4:4:4: it said why, once per PC, so the
     // stream does not say it again.
     volatile boolean native444Picked = true;
+    // Why it started without any 4:4:4, for the problem report; null with it, or when nobody asked.
+    volatile String without444;
 
     // Why the last prepareVideoFormats left out PyroWave chosen in the settings, or 0
     volatile int pyroWaveDropReason;
@@ -64,6 +67,9 @@ final class MediaCodecCodecSelector {
     private Boolean cachedPyroWaveSupported;
     private PreferenceConfiguration.FormatOption cachedPyroWaveFormat;
 
+    /** The line of {@link MediaCodecCapabilities#describePartialFrames} for this stream's decoders. */
+    String partialFrames = "";
+
     MediaCodecCodecSelector(MediaCodecDecoderRenderer renderer) {
         this.r = renderer;
     }
@@ -74,11 +80,11 @@ final class MediaCodecCodecSelector {
               PerfOverlayListener perfListener, Display outputDisplay) {
         r.context = activity;
         r.telemetry.thermalMonitor = new ThermalMonitor(activity);
+        r.telemetry.powerMonitor = new PowerMonitor(activity);
         r.activity = activity;
         r.prefs = prefs;
         r.frameLatencyStats.setDisplayQueueWatch(r.framePresenter.displayQueue);
-        r.outputHasArrSupport = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
-                outputDisplay.hasArrSupport();
+        r.outputHasArrSupport = DisplayFrameRatePolicy.arrDisplay(outputDisplay);
         r.crashListener = crashListener;
         r.consecutiveCrashCount = consecutiveCrashCount;
         r.glRenderer = glRenderer;
@@ -144,8 +150,9 @@ final class MediaCodecCodecSelector {
         boolean androidLowLatency = !MediaCodecHelper.hasLowLatencyCorruptingDecoder();
         int hevcLowLatencyMode = prefs.hevcLowLatency();
         if (r.hevcDecoder != null) {
+            boolean asked = asksHevcLowLatency(r.hevcDecoder);
             r.refFrameInvalidationHevc = MediaCodecHelper.decoderSupportsRefFrameInvalidationHevc(r.hevcDecoder,
-                    androidLowLatency, true, hevcLowLatencyMode);
+                    asked && androidLowLatency, asked, hevcLowLatencyMode);
             hevcOptimalSlicesPerFrame = MediaCodecHelper.getDecoderOptimalSlicesPerFrame(r.hevcDecoder.getName());
 
             if (r.refFrameInvalidationHevc) {
@@ -170,14 +177,17 @@ final class MediaCodecCodecSelector {
         // Use the larger of the two slices per frame preferences
         optimalSlicesPerFrame = (byte) Math.max(avcOptimalSlicesPerFrame, hevcOptimalSlicesPerFrame);
         LimeLog.info("Requesting " + optimalSlicesPerFrame + " slices per frame");
+        partialFrames = MediaCodecCapabilities.describePartialFrames(r.avcDecoder, r.hevcDecoder, r.av1Decoder);
+        LimeLog.info(partialFrames);
 
         // A 10-bit SDR stream may run on other decoders, so the same values are worked out for
         // them and getCapabilities(format) reports those of the decoder that will run the format.
         r.refFrameInvalidationHevc10 = r.refFrameInvalidationHevc;
         optimalSlicesPerFrame10 = optimalSlicesPerFrame;
         if (r.hevcDecoder10 != null && r.hevcDecoder10 != r.hevcDecoder) {
+            boolean asked = asksHevcLowLatency(r.hevcDecoder10);
             r.refFrameInvalidationHevc10 = MediaCodecHelper.decoderSupportsRefFrameInvalidationHevc(r.hevcDecoder10,
-                    androidLowLatency, true, hevcLowLatencyMode);
+                    asked && androidLowLatency, asked, hevcLowLatencyMode);
             optimalSlicesPerFrame10 = (byte) Math.max(avcOptimalSlicesPerFrame,
                     MediaCodecHelper.getDecoderOptimalSlicesPerFrame(r.hevcDecoder10.getName()));
             if (!r.refFrameInvalidationHevc10 &&
@@ -209,6 +219,13 @@ final class MediaCodecCodecSelector {
         // Only that stream gives it up, in getCapabilities: the base codec's own decoder may have no flag.
         dolbyVisionCorrupts = runsCorruptingLowLatency(r.dolbyVisionDecoder, HdrFormatPolicy.MIME_DOLBY_VISION);
         dolbyVisionAv1Corrupts = runsCorruptingLowLatency(r.dolbyVisionAv1Decoder, HdrFormatPolicy.MIME_DOLBY_VISION);
+    }
+
+    // A decoder started without any low-latency key after a hang may hold several reference frames back, as
+    // with the HEVC setting on Off: only one known to take RFI without the keys keeps it.
+    private boolean asksHevcLowLatency(MediaCodecInfo decoder) {
+        List<String> hung = VendorKeyHangs.recorded(r.context, VendorKeyHangs.key(decoder.getName(), "video/hevc"));
+        return hung == null || !hung.contains(VendorKeyHangs.ANDROID_FLAG);
     }
 
     private MediaCodecInfo tenBitHevcDecoder() {
@@ -257,9 +274,7 @@ final class MediaCodecCodecSelector {
 
     // Automatic: leave out codecs this phone measurably decodes slower than another (DecoderBenchmark).
     private void skipMeasuredSlowerCodecs(PreferenceConfiguration prefs, boolean requestedHdr) {
-        long[] us = {DecoderBenchmark.result(r.context, r.avcDecoder, "video/avc"),
-                DecoderBenchmark.result(r.context, r.hevcDecoder, "video/hevc"),
-                DecoderBenchmark.result(r.context, r.av1Decoder, "video/av01")};
+        long[] us = DecoderBenchmark.times(r.context, r.avcDecoder, r.hevcDecoder, r.av1Decoder);
         boolean[] skip = DecoderBenchmark.slower(us, requestedHdr);
         // 4:4:4 and over-4K streams need HEVC whatever its speed.
         boolean needsHevc = prefs.enableYuv444 || prefs.width > 4096 || prefs.height > 4096;
@@ -546,15 +561,29 @@ final class MediaCodecCodecSelector {
         return Sdr10Policy.assumeHdr((r.getActiveVideoFormat() & MoonBridge.VIDEO_FORMAT_MASK_10BIT) != 0, sdr10);
     }
 
+    /** Whether a setting has the picture drawn moved, which brings the Vulkan renderer unasked. */
+    private static boolean drawsMovedPictures(PreferenceConfiguration prefs, boolean frameWarpListed) {
+        return (prefs.frameWarp || prefs.motionCover) && frameWarpListed || prefs.generatesFrames(false);
+    }
+
     static boolean vulkanPresents(PreferenceConfiguration prefs, boolean frameWarpListed) {
+        return vulkanPresents(prefs, frameWarpListed, false);
+    }
+
+    static boolean vulkanPresents(PreferenceConfiguration prefs, boolean frameWarpListed, boolean colorLut) {
         return VideoRendererChoice.choose(prefs.vulkanRender, false, Build.VERSION.SDK_INT,
                 VulkanRendererBridge::isSupported, false, prefs.upscalingMode,
-                prefs.frameWarp && frameWarpListed,
-                true).renderer == VideoRendererChoice.Renderer.VULKAN;
+                drawsMovedPictures(prefs, frameWarpListed),
+                true, colorLut).renderer == VideoRendererChoice.Renderer.VULKAN;
     }
 
     static HdrFormatPolicy.DrawnSurface vulkanSurface(PreferenceConfiguration prefs, boolean frameWarpListed) {
-        if (!vulkanPresents(prefs, frameWarpListed)) return HdrFormatPolicy.DrawnSurface.NONE;
+        return vulkanSurface(prefs, frameWarpListed, false);
+    }
+
+    static HdrFormatPolicy.DrawnSurface vulkanSurface(PreferenceConfiguration prefs, boolean frameWarpListed,
+                                                      boolean colorLut) {
+        if (!vulkanPresents(prefs, frameWarpListed, colorLut)) return HdrFormatPolicy.DrawnSurface.NONE;
         return VulkanRendererBridge.drawsHlg() ? HdrFormatPolicy.DrawnSurface.PQ_HLG :
                 HdrFormatPolicy.DrawnSurface.PQ_ONLY;
     }
@@ -573,6 +602,25 @@ final class MediaCodecCodecSelector {
         hostHdrFormats = HdrFormatPolicy.masked(hostHdrFormats, r.prefs.hdrFormat);
         if (hostHdrFormats == 0) return 0;
         int[] displayTypes = HdrPolicy.displayHdrTypes(r.outputDisplay);
+        // With "Full color range" on, Dolby Vision 8.1 stays full range from a PC that offers it
+        // (hdrFormatRequest), then 8.1 alone where the stream will be HEVC Main10: a forced AV1 still
+        // offers HEVC as a fallback, but the PC sends AV1, which cannot carry 8.1. Elsewhere a Dolby
+        // Vision stream asks for limited range (sdp, getPreferredColorRange) and the host codes it so
+        // with its RPUs (nightjar#193).
+        boolean fullRangeDolbyVision = r.prefs.fullRange && r.dolbyVisionDecoder != null &&
+                (videoFormats & MoonBridge.VIDEO_FORMAT_H265_MAIN10) != 0 &&
+                (r.prefs.videoFormat == PreferenceConfiguration.FormatOption.AUTO ||
+                        (videoFormats & MoonBridge.VIDEO_FORMAT_MASK_AV1) == 0) &&
+                (hostHdrFormats & HdrFormatPolicy.DV_81) != 0 &&
+                (hostHdrFormats & HdrFormatPolicy.DV_81_FULL_RANGE) != 0;
+        int dolbyVisionDecoders = fullRangeDolbyVision ? HdrFormatPolicy.DV_81 :
+                (r.dolbyVisionDecoder != null ? HdrFormatPolicy.DOLBY_VISION_HEVC : 0) |
+                        (r.dolbyVisionAv1Decoder != null ? HdrFormatPolicy.DOLBY_VISION_AV1 : 0);
+        // Only let an enabled HDR10 LUT pull HDR10 PQ onto Vulkan when direct output would pick
+        // HDR10 PQ (never strip Dolby Vision or HLG).
+        int directPick = HdrFormatPolicy.pick(hostHdrFormats, displayTypes, dolbyVisionDecoders,
+                videoFormats, HdrFormatPolicy.DrawnSurface.NONE);
+        boolean hdr10Lut = directPick == 0 && MediaCodecColorLut.hasEnabledHdr10Lut(r.context, r.outputDisplay);
         // Packed full chroma draws a BT.2020/PQ surface, the Vulkan renderer PQ or HLG where this
         // display's window takes HLG, PyroWave PQ or HLG where the host offers HLG on it and the
         // window takes it (HdrFormatPolicy).
@@ -594,11 +642,12 @@ final class MediaCodecCodecSelector {
                         pyroWaveHlgWindow);
             }
             pyroWave = true;
-        } else if (vulkanPresents(r.prefs, frameWarpListed)) {
-            // Without "Render through Vulkan", only Frame Warp brings the Vulkan renderer.
-            r.vulkanHelper.vulkanForFrameWarp = !r.prefs.vulkanRender;
-            drawer = r.vulkanHelper.vulkanForFrameWarp ? "the Vulkan renderer for Frame Warp" : "the Vulkan renderer";
-            surface = vulkanSurface(r.prefs, frameWarpListed);
+        } else if (vulkanPresents(r.prefs, frameWarpListed, hdr10Lut)) {
+            // Without "Render through Vulkan", Frame Warp, frame generation or an HDR10 color LUT brings the Vulkan renderer.
+            r.vulkanHelper.vulkanForFrameWarp = !r.prefs.vulkanRender &&
+                    drawsMovedPictures(r.prefs, frameWarpListed);
+            drawer = r.vulkanHelper.vulkanForFrameWarp ? "the Vulkan renderer for moved pictures" : "the Vulkan renderer";
+            surface = vulkanSurface(r.prefs, frameWarpListed, hdr10Lut);
             if (HdrFormatPolicy.vulkanNeedsHlgProbe(hostHdrFormats, displayTypes, surface)) {
                 HdrFormatPolicy.HlgWindow window = displayHlgWindow();
                 surface = HdrFormatPolicy.vulkanSurface(surface, window);
@@ -606,20 +655,6 @@ final class MediaCodecCodecSelector {
             }
             vulkan = true;
         }
-        // With "Full color range" on, Dolby Vision 8.1 stays full range from a PC that offers it
-        // (hdrFormatRequest), then 8.1 alone where the stream will be HEVC Main10: a forced AV1 still
-        // offers HEVC as a fallback, but the PC sends AV1, which cannot carry 8.1. Elsewhere a Dolby
-        // Vision stream asks for limited range (sdp, getPreferredColorRange) and the host codes it so
-        // with its RPUs (nightjar#193).
-        boolean fullRangeDolbyVision = r.prefs.fullRange && r.dolbyVisionDecoder != null &&
-                (videoFormats & MoonBridge.VIDEO_FORMAT_H265_MAIN10) != 0 &&
-                (r.prefs.videoFormat == PreferenceConfiguration.FormatOption.AUTO ||
-                        (videoFormats & MoonBridge.VIDEO_FORMAT_MASK_AV1) == 0) &&
-                (hostHdrFormats & HdrFormatPolicy.DV_81) != 0 &&
-                (hostHdrFormats & HdrFormatPolicy.DV_81_FULL_RANGE) != 0;
-        int dolbyVisionDecoders = fullRangeDolbyVision ? HdrFormatPolicy.DV_81 :
-                (r.dolbyVisionDecoder != null ? HdrFormatPolicy.DOLBY_VISION_HEVC : 0) |
-                        (r.dolbyVisionAv1Decoder != null ? HdrFormatPolicy.DOLBY_VISION_AV1 : 0);
         int format = HdrFormatPolicy.pick(hostHdrFormats, displayTypes, dolbyVisionDecoders, videoFormats, surface);
         // Game says these once per PC (takeVulkanHdrLimit, takePyroWaveHdrLimit).
         if (vulkan) {
@@ -674,11 +709,13 @@ final class MediaCodecCodecSelector {
     }
 
     void setAnnouncedHdrFormat(int format) {
-        r.announcedHdrFormat = format & ~HdrFormatPolicy.DV_81_FULL_RANGE;
+        r.announcedHdrFormat = format & ~(HdrFormatPolicy.DV_81_FULL_RANGE | HdrFormatPolicy.PACKED_HDR10_PLUS);
+        r.packedHdr10Plus = (format & HdrFormatPolicy.PACKED_HDR10_PLUS) != 0;
         r.dolbyVisionFullRange = (format & HdrFormatPolicy.DV_81_FULL_RANGE) != 0;
         r.dolbyVisionFailed = false;
         if (format != 0) LimeLog.info("HDR format announced: " + HdrFormatPolicy.name(r.announcedHdrFormat) +
-                (r.dolbyVisionFullRange ? " full range" : ""));
+                (r.dolbyVisionFullRange ? " full range" : "") +
+                (r.packedHdr10Plus ? ", HDR10+ with packed 4:4:4" : ""));
     }
 
     MediaCodecInfo dolbyVisionDecoderForStream() {

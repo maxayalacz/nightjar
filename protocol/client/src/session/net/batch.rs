@@ -8,7 +8,7 @@ use std::net::UdpSocket;
 use super::mmsg::{self, gro};
 #[cfg(windows)]
 use super::uro;
-use super::{failure, Failure};
+use super::{Failure, failure};
 
 /// Datagrams one [`BatchReceiver::receive`] takes at most.
 /// Sized to 64 so a full 64 KiB Windows URO / Linux GRO coalesced read (~46 × 1392 B datagrams)
@@ -19,13 +19,12 @@ pub const RECEIVE_BATCH: usize = 64;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 const WHOLE_DATAGRAM: usize = 65536;
 
-/// Receives every datagram already queued on a media socket with one system call, so a high
-/// packet rate does not pay a call per datagram: `recvmmsg` with `MSG_WAITFORONE` on Linux and
-/// Android, which waits (up to the socket's poll timeout) for the first datagram only and
-/// returns at once with whatever else is queued. On Windows, UDP receive coalescing
-/// (`UDP_RECV_MAX_COALESCED_SIZE`): the stack hands over consecutive datagrams of one sender
-/// in one buffer, which `WSARecvMsg` reads with their size (`UDP_COALESCED_INFO`), and the
-/// receiver splits it again. Where the kernel refuses `recvmmsg` or the system refuses
+/// Takes bursts of queued media datagrams in one system call. Linux and Android use
+/// `recvmmsg` with `MSG_WAITFORONE`, which waits for the first datagram only. On Linux,
+/// consecutive isolated datagrams use `recvmsg` to avoid probing an empty queue.
+/// On Windows, UDP receive coalescing (`UDP_RECV_MAX_COALESCED_SIZE`) hands over consecutive
+/// datagrams of one sender in one buffer. `WSARecvMsg` reads their size (`UDP_COALESCED_INFO`)
+/// and the receiver splits them. Where the kernel refuses `recvmmsg` or the system refuses
 /// coalescing (older Windows versions), one datagram per receive as `receive`; where the
 /// adapter does not coalesce, each read is one datagram all the same. (Windows' Registered I/O takes batches too, but its sockets
 /// refuse the plain sends and the clone the video socket needs.)
@@ -40,7 +39,7 @@ pub struct BatchReceiver {
     /// datagram to the next: the slot, or a coalesced read's datagram size.
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     base: usize,
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    /// Physical slot spacing for Linux/Android, or the current segment size elsewhere.
     stride: usize,
     /// Linux and Android: the datagrams of the last receive, each a span of `buffer` (see
     /// [`push_segments`]). A message of UDP_GRO segments is several of them.
@@ -65,6 +64,13 @@ pub struct BatchReceiver {
     gro_refused: Option<io::Error>,
     #[cfg(any(target_os = "linux", target_os = "android"))]
     batch: Option<mmsg::Batch>,
+    /// A writable slot borrow requires fresh kernel pointers before the next read.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    rebind_slots: bool,
+    /// The last nonblocking read had to wait for media. Already-queued lone
+    /// packets, like bursts, should keep taking the direct receive path.
+    #[cfg(target_os = "linux")]
+    pub(super) polled: bool,
     #[cfg(windows)]
     pub(super) coalesce: Option<uro::Coalesce>,
     /// The datagrams of the last coalesced read that the receives so far have not taken.
@@ -121,11 +127,15 @@ impl BatchReceiver {
             } else {
                 max_datagram.max(1).next_multiple_of(64)
             };
-            let mut buffer = vec![0u8; slot * RECEIVE_BATCH];
+            // Avoid mapping all 64 coalesced slot headers to the same cache set.
+            // Keep the padding outside the kernel iovec and the reported datagram.
+            let stride = slot + if coalescing { 128 } else { 0 };
+            let mut buffer = vec![0u8; stride * RECEIVE_BATCH];
             // Points into `buffer`'s allocation, which is never resized and outlives it here.
-            let batch = mmsg::Batch::new(&mut buffer, slot);
+            let batch = mmsg::Batch::new(&mut buffer, slot, stride);
             Self {
                 slot,
+                stride,
                 buffer,
                 spans: Vec::with_capacity(RECEIVE_BATCH),
                 arrivals: Vec::with_capacity(RECEIVE_BATCH),
@@ -138,6 +148,9 @@ impl BatchReceiver {
                 gro_fd,
                 gro_refused: refused,
                 batch: (probed && batches).then_some(batch),
+                rebind_slots: false,
+                #[cfg(target_os = "linux")]
+                polled: false,
                 fallback,
             }
         }
@@ -188,14 +201,21 @@ impl BatchReceiver {
         false
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn isolated(&self, socket: &UdpSocket) -> bool {
+        self.batch
+            .as_ref()
+            .is_some_and(|batch| batch.isolated(socket))
+    }
+
     /// Why receives stopped taking batches, once: the kernel refused `recvmmsg`, or the system
     /// refused coalescing on the socket or the roam's new one.
     pub fn take_fallback(&mut self) -> Option<io::Error> {
         self.fallback.take()
     }
 
-    /// Waits up to the socket's poll timeout for a datagram and takes it with every other one
-    /// already queued, up to [`RECEIVE_BATCH`]: their count, 0 on the timeout. ICMP
+    /// Waits up to the socket's poll timeout for a datagram. Takes up to [`RECEIVE_BATCH`]
+    /// queued messages and returns the datagram count, 0 on the timeout. ICMP
     /// port-unreachable reports are skipped as in `receive`.
     pub fn receive(&mut self, socket: &UdpSocket) -> io::Result<usize> {
         #[cfg(windows)]
@@ -224,7 +244,13 @@ impl BatchReceiver {
                     }
                 }
             }
-            match batch.receive(socket) {
+            if std::mem::take(&mut self.rebind_slots) {
+                batch.rebind(&mut self.buffer, self.stride);
+            }
+            // SAFETY: this receiver owns the fixed allocation for the life
+            // of the batch. datagram_mut forces the rebind above and the
+            // exclusive receiver borrow excludes outstanding datagrams.
+            match unsafe { batch.receive(socket) } {
                 Ok(count) => {
                     self.spans.clear();
                     self.arrivals.clear();
@@ -234,16 +260,21 @@ impl BatchReceiver {
                         mmsg::Batch::realtime_now_ns().map(|real| (real, super::super::now_us()));
                     let mut stamped = 0;
                     for i in 0..count {
-                        let segment = batch.gro(i);
+                        let (segment, stamp) = batch.gro_and_stamp(i);
+                        #[cfg(target_os = "linux")]
+                        if i == 0 {
+                            let lone = count == 1 && segment.is_none();
+                            batch.observe(lone, stamp, clocks.map(|(real, _)| real));
+                        }
                         let total = batch.length(i);
                         let arrival = clocks
-                            .zip(batch.stamp_ns(i))
+                            .zip(stamp)
                             .map(|((real, local), ns)| arrival_us(ns, real, local));
                         stamped += usize::from(arrival.is_some());
                         let before = self.spans.len();
                         push_segments(
                             &mut self.spans,
-                            i * self.slot,
+                            i * self.stride,
                             self.slot,
                             self.cut,
                             total,
@@ -333,8 +364,12 @@ impl BatchReceiver {
                     Ok((total, segment)) => {
                         self.pending = Segments::new(total, segment);
                         if coalesce.on() && self.pending.segment() > self.max_datagram {
-                            self.fallback =
-                                Some(unsized_read(coalesce.turn_off(), total, segment, self.max_datagram));
+                            self.fallback = Some(unsized_read(
+                                coalesce.turn_off(),
+                                total,
+                                segment,
+                                self.max_datagram,
+                            ));
                         }
                         break;
                     }
@@ -350,18 +385,32 @@ impl BatchReceiver {
         Ok(Some(count))
     }
 
-    /// Datagram `index` of the last receive, cut to the slot.
-    pub fn datagram(&self, index: usize) -> &[u8] {
+    fn range(&self, index: usize) -> std::ops::Range<usize> {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         return {
             let span = self.spans[index];
-            &self.buffer[span.start..span.start + span.kept]
+            span.start..span.start + span.kept
         };
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
             let start = self.base + index * self.stride;
-            &self.buffer[start..start + self.lengths[index].min(self.stride)]
+            start..start + self.lengths[index].min(self.stride)
         }
+    }
+
+    /// Datagram `index` of the last receive, cut to the slot.
+    pub fn datagram(&self, index: usize) -> &[u8] {
+        &self.buffer[self.range(index)]
+    }
+
+    /// Exclusive access to exactly one kept datagram, never adjacent GRO/URO segments.
+    pub(crate) fn datagram_mut(&mut self, index: usize) -> &mut [u8] {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            self.rebind_slots = true;
+        }
+        let range = self.range(index);
+        &mut self.buffer[range]
     }
 
     /// When datagram `index` of the last receive arrived, in microseconds on the clock of
@@ -459,40 +508,46 @@ impl Segments {
     }
 }
 
-/// The data of the control message at `level` and `kind` among the control messages in
-/// `control`: a `cmsghdr` (`WSACMSGHDR` on Windows, the same layout) of `cmsg_len`, `cmsg_level`
-/// and `cmsg_type`, then the data at the next natural alignment, then padding to the header
-/// alignment. The data runs to the message's `cmsg_len`. None without one, or when the messages
-/// run past the buffer.
+/// Walk native `cmsghdr` or `WSACMSGHDR` records in order, stopping at a malformed
+/// length. As before, only records with at least one full integer carry useful data.
 #[cfg(any(windows, target_os = "linux", target_os = "android", test))]
-fn cmsg_data(control: &[u8], level: i32, kind: i32) -> Option<&[u8]> {
+fn control_messages(control: &[u8]) -> impl Iterator<Item = (i32, i32, &[u8])> {
     const WORD: usize = std::mem::size_of::<usize>();
-    // The header, and the data's alignment after it.
     const HEADER: usize = WORD + 8;
     const DATA: usize = HEADER.next_multiple_of(WORD);
-    let word = |at: usize| usize::from_ne_bytes(control[at..at + WORD].try_into().unwrap());
-    let int = |at: usize| i32::from_ne_bytes(control[at..at + 4].try_into().unwrap());
     let mut at = 0;
-    while at + HEADER <= control.len() {
-        let length = word(at);
-        if length < HEADER || length > control.len() - at {
-            return None;
+    std::iter::from_fn(move || {
+        while at + HEADER <= control.len() {
+            let start = at;
+            let length = usize::from_ne_bytes(control[start..start + WORD].try_into().unwrap());
+            if length < HEADER || length > control.len() - start {
+                return None;
+            }
+            at += length.next_multiple_of(WORD);
+            if length >= DATA + 4 {
+                let int = |i| i32::from_ne_bytes(control[i..i + 4].try_into().unwrap());
+                return Some((
+                    int(start + WORD),
+                    int(start + WORD + 4),
+                    &control[start + DATA..start + length],
+                ));
+            }
         }
-        if int(at + WORD) == level && int(at + WORD + 4) == kind && length >= DATA + 4 {
-            return Some(&control[at + DATA..at + length]);
-        }
-        // The next header, at the header alignment.
-        at += length.next_multiple_of(WORD);
-    }
-    None
+        None
+    })
 }
 
-/// The first int of the control message at `level` and `kind` (see [`cmsg_data`]). None without
-/// one, or with one shorter than an int.
 #[cfg(any(windows, target_os = "linux", target_os = "android", test))]
+fn segment_size(data: &[u8]) -> usize {
+    u32::from_ne_bytes(data[..4].try_into().unwrap()) as usize
+}
+
+/// The first integer of the requested control message.
+#[cfg(any(windows, test))]
 pub(super) fn cmsg_int(control: &[u8], level: i32, kind: i32) -> Option<usize> {
-    let value = cmsg_data(control, level, kind)?.get(..4)?;
-    Some(u32::from_ne_bytes(value.try_into().unwrap()) as usize)
+    control_messages(control)
+        .find(|&(l, k, _)| (l, k) == (level, kind))
+        .map(|(_, _, data)| segment_size(data))
 }
 
 /// `SOL_SOCKET` and `SO_TIMESTAMPNS` (which also names its control message, `SCM_TIMESTAMPNS`),
@@ -502,12 +557,28 @@ pub(super) const SOL_SOCKET: i32 = 1;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) const SO_TIMESTAMPNS: i32 = 35;
 
+/// Read each type's first record in one pass, independent of ancillary order.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) fn gro_and_stamp(control: &[u8]) -> (Option<usize>, Option<u64>) {
+    let (mut segment, mut stamp) = (None, None);
+    for (level, kind, data) in control_messages(control) {
+        match (level, kind) {
+            (gro::SOL_UDP, gro::UDP_GRO) if segment.is_none() => segment = Some(segment_size(data)),
+            (SOL_SOCKET, SO_TIMESTAMPNS) if stamp.is_none() => stamp = Some(data),
+            _ => {}
+        }
+        if segment.is_some() && stamp.is_some() {
+            break;
+        }
+    }
+    (segment, stamp.and_then(timestamp_ns))
+}
+
 /// The kernel's receive time of a datagram, in nanoseconds on `CLOCK_REALTIME`, from its
 /// `SCM_TIMESTAMPNS` control message (a `timespec`). None without one, or before the epoch.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub(super) fn cmsg_timestamp_ns(control: &[u8]) -> Option<u64> {
+fn timestamp_ns(data: &[u8]) -> Option<u64> {
     const SEC: usize = std::mem::size_of::<std::os::raw::c_long>();
-    let data = cmsg_data(control, SOL_SOCKET, SO_TIMESTAMPNS)?;
     // `timespec`: seconds, then nanoseconds, each the architecture's own word.
     let word = |at: usize| -> Option<i64> {
         let bytes = data.get(at..at + SEC)?;
@@ -521,7 +592,9 @@ pub(super) fn cmsg_timestamp_ns(control: &[u8]) -> Option<u64> {
     if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
         return None;
     }
-    Some(sec as u64 * 1_000_000_000 + nsec as u64)
+    (sec as u64)
+        .checked_mul(1_000_000_000)?
+        .checked_add(nsec as u64)
 }
 
 /// The arrival of a datagram on the clock of [`super::super::now_us`]: its kernel stamp
@@ -576,7 +649,11 @@ pub(super) fn push_segments(
         for &wire in &lengths[..count] {
             let clamped = start.min(slot_end);
             let kept = wire.min(cut).min(slot_end.saturating_sub(clamped));
-            spans.push(Span { start: clamped, wire, kept });
+            spans.push(Span {
+                start: clamped,
+                wire,
+                kept,
+            });
             start = start.saturating_add(wire);
         }
     }

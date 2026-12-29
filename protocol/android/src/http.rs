@@ -13,7 +13,7 @@ use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{JNI_FALSE, JNI_TRUE, jboolean, jbyteArray, jint, jlong, jstring};
 use nightjar_core::http::{
     App, AppControl, ClientIdentity, Error, Evidence, HostCapabilities, HostClient, InfoPath,
-    ServerInfo, TransferCancel, parse_app_list,
+    ServerInfo, TransferCancel,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -44,7 +44,7 @@ pub(crate) fn error_json(error: &Error) -> String {
         Error::Io(_) => "network",
         Error::Tls(_) => "tls",
         Error::CertificateMismatch => "certificate_mismatch",
-        Error::Status { .. } => "status",
+        Error::Status { .. } | Error::OtherAccount { .. } => "status",
         Error::NotFound(_) => "not_found",
         Error::Api { .. } => "api",
         Error::Malformed(_) => "malformed",
@@ -60,9 +60,12 @@ pub(crate) fn error_json(error: &Error) -> String {
     if let Some(status) = error.http_status() {
         body["http_status"] = json!(status);
     }
-    if let Error::Status { code, message } = error {
+    if let Error::Status { code, message } | Error::OtherAccount { code, message } = error {
         body["error_code"] = json!(code);
         body["error_message"] = json!(message);
+    }
+    if let Error::OtherAccount { .. } = error {
+        body["refusal"] = json!(rubylight_protocol::session_switch::OTHER_ACCOUNT);
     }
     if let Some(api) = error.api_error() {
         body["code"] = serde_json::to_value(api.code).unwrap_or(Value::Null);
@@ -75,8 +78,15 @@ pub(crate) fn error_json(error: &Error) -> String {
 
 /// The host's `title`, `next_step` and `technical_detail`, each only when it sent it, so Java's
 /// error text is the message alone for a host without them.
-pub(crate) fn put_explanation(body: &mut Value, api: &nightjar_core::http::native_api::error::ApiError) {
-    for (key, part) in [("title", &api.title), ("next_step", &api.next_step), ("technical_detail", &api.technical_detail)] {
+pub(crate) fn put_explanation(
+    body: &mut Value,
+    api: &nightjar_core::http::native_api::error::ApiError,
+) {
+    for (key, part) in [
+        ("title", &api.title),
+        ("next_step", &api.next_step),
+        ("technical_detail", &api.technical_detail),
+    ] {
         if let Some(part) = part {
             body[key] = json!(part);
         }
@@ -220,18 +230,6 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_clientCan
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_clientGetHttpsPort(
-    _: JNIEnv,
-    _: JClass,
-    handle: jlong,
-) -> jint {
-    CLIENTS
-        .get(handle)
-        .map(|c| i32::from(c.https_port_cached()))
-        .unwrap_or(0)
-}
-
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_clientSetServerCertDer(
     mut env: JNIEnv,
     _: JClass,
@@ -293,6 +291,21 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_transferC
 
 // --- ServerInfo, Pairing, AppList ---
 
+/// [`HostClient::server_info_with_cert_check`], except that the other certificate stays the error
+/// when nothing usable answers over HTTP either: a router's sign-in page is no streaming app.
+fn server_info_or_mismatch(
+    client: &HostClient,
+    likely_online: bool,
+) -> Result<(ServerInfo, InfoPath), Error> {
+    match client.server_info_checked(likely_online) {
+        Err(Error::CertificateMismatch) => client
+            .server_info_http(likely_online)
+            .map(|info| (info, InfoPath::CertificateMismatch))
+            .map_err(|_| Error::CertificateMismatch),
+        answer => answer,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_getServerInfo(
     env: JNIEnv,
@@ -301,21 +314,24 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_getServer
     likely_online: jboolean,
 ) -> jstring {
     let reply = match CLIENTS.get(handle) {
-        Some(client) => match client.server_info_with_cert_check(likely_online != JNI_FALSE) {
-            Ok((info, path)) => {
-                let path_name = match path {
-                    InfoPath::Pinned => "pinned",
-                    InfoPath::Refused => "refused",
-                    InfoPath::CertificateMismatch => "cert_mismatch",
-                    InfoPath::Plain => "plain",
-                };
-                ok_json(json!({
-                    "path": path_name,
-                    "info": server_info_json(&info),
-                }))
+        Some(client) => {
+            match server_info_or_mismatch(client.as_ref(), likely_online != JNI_FALSE) {
+                Ok((info, path)) => {
+                    let path_name = match path {
+                        InfoPath::Pinned => "pinned",
+                        InfoPath::Refused => "refused",
+                        InfoPath::Unauthorized => "unauthorized",
+                        InfoPath::CertificateMismatch => "cert_mismatch",
+                        InfoPath::Plain => "plain",
+                    };
+                    ok_json(json!({
+                        "path": path_name,
+                        "info": server_info_json(&info),
+                    }))
+                }
+                Err(e) => error_json(&e),
             }
-            Err(e) => error_json(&e),
-        },
+        }
         None => invalid_client(),
     };
     new_jstring(&env, &reply)
@@ -375,6 +391,14 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_unpair(
     new_jstring(&env, &reply)
 }
 
+// NvApp.setAppUuid applies Java String.trim() even to decoded control characters.
+// Apply it before identifying control tiles, which determine how the whole list resumes.
+fn android_apps(raw: &str, caps: &HostCapabilities) -> Result<Vec<App>, Error> {
+    nightjar_policy::http::parse_app_list_with_uuid(raw, caps, |uuid| {
+        uuid.trim_matches(|c| c <= ' ')
+    })
+}
+
 fn app_json(app: &App) -> Value {
     let control = match app.control {
         AppControl::None => "NONE",
@@ -414,6 +438,42 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_getAppLis
     new_jstring(&env, &reply)
 }
 
+/// Keep the catalogue in Rust on launch. Parse it all before selecting the first match:
+/// even a later Disconnect Monitor tile changes the role of Resume.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_findApp(
+    mut env: JNIEnv,
+    _: JClass,
+    handle: jlong,
+    caps_json: JString,
+    uuid: JString,
+    id: jint,
+) -> jstring {
+    let Some(client) = CLIENTS.get(handle) else {
+        return new_jstring(&env, &invalid_client());
+    };
+    let caps = caps_from_arg(&mut env, &caps_json);
+    let id = uuid.is_null().then_some(id);
+    let uuid = native_api::string(&mut env, &uuid);
+    let raw = match client.app_list_raw() {
+        Ok(raw) => raw,
+        // A malformed HTTP body is an IOException. Only malformed XML is a parser error.
+        Err(e @ Error::Malformed(_)) => {
+            return new_jstring(&env, &error_json(&Error::Io(std::io::Error::other(e))));
+        }
+        Err(e) => return new_jstring(&env, &error_json(&e)),
+    };
+    let reply = match android_apps(&raw, &caps) {
+        Ok(apps) => ok_json(
+            apps.iter()
+                .find(|app| id == Some(app.id) || uuid.as_deref() == Some(app.uuid.as_str()))
+                .map(app_json),
+        ),
+        Err(e) => error_json(&e),
+    };
+    new_jstring(&env, &reply)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_parseAppListXml(
     mut env: JNIEnv,
@@ -423,7 +483,7 @@ pub extern "system" fn Java_com_limelight_nvstream_jni_NightjarHttpJni_parseAppL
 ) -> jstring {
     let raw = native_api::string(&mut env, &xml).unwrap_or_default();
     let caps = caps_from_arg(&mut env, &caps_json);
-    let reply = match parse_app_list(&raw, &caps) {
+    let reply = match android_apps(&raw, &caps) {
         Ok(apps) => ok_json(apps.iter().map(app_json).collect::<Vec<_>>()),
         Err(e) => error_json(&e),
     };

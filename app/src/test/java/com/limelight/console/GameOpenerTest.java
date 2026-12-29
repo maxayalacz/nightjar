@@ -61,6 +61,7 @@ public class GameOpenerTest {
             @Override public Activity activity() { return activity; }
             @Override public ConsoleRepository repository() { return rig.repository; }
             @Override public ComputerDetails host(String uuid) { return "tower".equals(uuid) ? tower : null; }
+            @Override public CoverLoaders covers() { return null; }
             @Override public Class<? extends GameDetailActivity> detailActivity() { return GameDetailActivity.class; }
             @Override public void onAdded() { added++; }
             @Override public Set<String> adding() { return adding; }
@@ -148,6 +149,29 @@ public class GameOpenerTest {
         Intent page = shadowOf(activity).getNextStartedActivity();
         assertEquals(9, page.getIntExtra(GameDetailActivity.EXTRA_APP_ID, -1));
         assertEquals("Hades", page.getStringExtra(GameDetailActivity.EXTRA_TITLE));
+    }
+
+    /** The host may take a while to add a game: its page must not open over a stream started meanwhile. */
+    @Test
+    public void aGameAddedAfterThePlayerWentOnDoesNotOpenItsPage() throws Exception {
+        HomeModel.GameCard hades = card(model(Arrays.asList("library.unadded", "library.add")), "Hades");
+        rig.transport.reply("tower", "library_add", ok("{\"install_id\":\"i9\",\"app_id\":9,\"title\":\"Hades\","
+                + "\"game_id\":\"found:Hades\"}"));
+        ActivityController<androidx.activity.ComponentActivity> home =
+                Robolectric.buildActivity(androidx.activity.ComponentActivity.class).setup();
+        activity = home.get();
+        GameOpener.open(screen, queued::add, hades);
+        home.pause();
+        queued.remove(0).run();
+        assertNull(shadowOf(activity).getNextStartedActivity());
+        assertEquals("the library shows it", 1, added);
+        assertFalse(GameOpener.adding(screen, "tower", "found:Hades"));
+
+        home.resume();
+        GameOpener.open(screen, queued::add, hades);
+        queued.remove(0).run();
+        assertEquals(9, shadowOf(activity).getNextStartedActivity().getIntExtra(GameDetailActivity.EXTRA_APP_ID, -1));
+        home.pause().stop().destroy();
     }
 
     @Test

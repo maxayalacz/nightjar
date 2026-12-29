@@ -1,11 +1,19 @@
 //! Annex-B NAL unit framing for the native decoders: a zero-allocation scanner over one access
-//! unit yielding each NAL payload with its exact byte range in the unit. The semantics
-//! (3- and 4-byte start codes, trailing-zero trimming between units, empty units skipped)
-//! mirror the VideoToolbox submit path's scanner in `stream/macos_vt.rs`
-//! (`for_each_annex_b_unit`), copied rather than imported because that module is cfg-gated for
-//! macOS and carries VT-specific framing policy this layer deliberately does not share.
+//! unit yielding each NAL payload with its exact byte range in the unit. VideoToolbox
+//! also uses this scanner when converting to length-prefixed samples.
 
+use std::borrow::Cow;
+use std::fmt::Debug;
+use std::io::Cursor;
+use std::marker::PhantomData;
 use std::ops::Range;
+use std::sync::LazyLock;
+
+use cros_codecs::codec::h264::nalu::{Header as CrosNaluHeader, Nalu as CrosNalu};
+
+/// Pre-built SIMD `00 00 01` finder shared across Annex-B scans.
+static START_CODE: LazyLock<memchr::memmem::Finder<'static>> =
+    LazyLock::new(|| memchr::memmem::Finder::new(&[0, 0, 1]));
 
 /// One NAL unit of an Annex-B access unit, start code stripped.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,22 +98,78 @@ impl<'a> AnnexB<'a> {
     }
 }
 
+/// Byte offset of the first `00 00 01` sequence at or after `from` in `data`.
+#[inline]
+pub(super) fn find_start_code_raw(data: &[u8], from: usize) -> Option<usize> {
+    START_CODE.find(&data[from..]).map(|rel| from + rel)
+}
+
 /// The first start code at or after `from`: its position and length (3 for `00 00 01`, 4 for
 /// `00 00 00 01`).
 fn find_start_code(data: &[u8], from: usize) -> Option<(usize, usize)> {
-    let mut i = from;
-    while i + 2 < data.len() {
-        if data[i] == 0 && data[i + 1] == 0 {
-            if data[i + 2] == 1 {
-                return Some((i, 3));
-            }
-            if i + 3 < data.len() && data[i + 2] == 0 && data[i + 3] == 1 {
-                return Some((i, 4));
-            }
-        }
-        i += 1;
+    // Both prefixes end in 00 00 01. Search for that suffix in bulk, then
+    // include the optional zero only when it belongs to this search window.
+    let at = find_start_code_raw(data, from)?;
+    if at > from && data[at - 1] == 0 {
+        Some((at - 1, 4))
+    } else {
+        Some((at, 3))
     }
-    None
+}
+
+/// Single-pass SIMD Annex-B iterator producing `cros-codecs` `Nalu` values identical to
+/// `while let Ok(nalu) = Nalu::next(&mut cursor)`, without `Nalu::next`'s scalar `windows(3)`
+/// search or double-scanning of every payload.
+pub(super) struct CrosAnnexB<'a, U> {
+    data: &'a [u8],
+    next_sc: Option<usize>,
+    _marker: PhantomData<U>,
+}
+
+impl<'a, U> CrosAnnexB<'a, U> {
+    pub(super) fn new(data: &'a [u8]) -> Self {
+        Self {
+            data,
+            next_sc: find_start_code_raw(data, 0),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<'a, U: Debug + CrosNaluHeader> Iterator for CrosAnnexB<'a, U> {
+    type Item = CrosNalu<'a, U>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let sc_at = self.next_sc?;
+        let start_code_offset = if sc_at > 0 && self.data[sc_at - 1] == 0 {
+            sc_at - 1
+        } else {
+            sc_at
+        };
+        let nalu_offset = sc_at + 3;
+        let mut cursor = Cursor::new(&self.data[nalu_offset..]);
+        let Ok(hdr) = U::parse(&mut cursor) else {
+            self.next_sc = None;
+            return None;
+        };
+        let next_sc = find_start_code_raw(self.data, nalu_offset);
+        self.next_sc = next_sc;
+        let mut end = next_sc.unwrap_or(self.data.len());
+        while end > nalu_offset && self.data[end - 1] == 0 {
+            end -= 1;
+        }
+        let nal_size = if hdr.is_end() {
+            hdr.len()
+        } else {
+            end - nalu_offset
+        };
+        Some(CrosNalu {
+            header: hdr,
+            data: Cow::Borrowed(&self.data[start_code_offset..nalu_offset + nal_size]),
+            size: nal_size,
+            offset: nalu_offset - start_code_offset,
+        })
+    }
 }
 
 /// All NAL units of an access unit, in order.
@@ -140,6 +204,18 @@ mod tests {
         let units: Vec<&[u8]> = nal_units(&au).map(|u| u.payload).collect();
         assert_eq!(units, [&[0x67, 0xAA][..], &[0x68, 0xBB, 0xCC][..]]);
         assert_eq!(ranges(&au), [(4, 6, 4), (9, 12, 3)]);
+    }
+
+    #[test]
+    fn start_codes_across_search_boundaries_keep_their_lengths_and_payloads() {
+        for pad in 0..=128 {
+            let mut au = vec![0x55; pad];
+            au.extend_from_slice(&[0, 0, 1, 0x41, 0, 0, 3, 1, 0, 0, 0, 0, 0, 1, 0x65, 0]);
+            assert_eq!(
+                ranges(&au),
+                [(pad + 3, pad + 8, 3), (pad + 14, pad + 15, 4)]
+            );
+        }
     }
 
     #[test]

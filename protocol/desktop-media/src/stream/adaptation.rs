@@ -1,39 +1,40 @@
 //! Stream mode reconfiguration, adaptive bitrate, rate changes, and stream doctor controls.
 
 use super::*;
+use nightjar_policy::stream_menu::{BitrateEditor, LiveBitrate};
 
 impl Streaming {
+    pub fn quality_mode(&self) -> QualityMode {
+        self.quality_policy
+            .as_ref()
+            .map_or(QualityMode::Off, quality::Quality::mode)
+    }
+
     pub fn set_quality(&mut self, mode: QualityMode) {
-        self.quality_mode = if self.facts.reconfigure {
-            mode
-        } else {
-            QualityMode::Off
-        };
         self.quality_policy = None;
-        if self.quality_mode != QualityMode::Off {
-            self.doctor.trial.clear();
-            if !self.request_mode(self.quality_ceiling) {
-                self.quality_mode = QualityMode::Off;
+        if !self.facts.reconfigure || mode == QualityMode::Off {
+            return;
+        }
+        self.doctor.trial.clear();
+        if !self.request_mode(self.quality_ceiling) {
+            return;
+        }
+        match quality::Quality::new(
+            mode,
+            self.quality_ceiling,
+            self.settings.quality_min_short_edge,
+            self.settings.quality_min_fps,
+            self.started.elapsed().as_millis() as u64,
+        ) {
+            Ok(policy) => self.quality_policy = Some(policy),
+            Err(error) => {
+                eprintln!("nightjar: automatic quality: {error}");
+                self.show_toast(tr(MSG_AUTO_QUALITY_NO_MODE));
                 return;
             }
-            match quality::Quality::new(
-                mode,
-                self.quality_ceiling,
-                self.settings.quality_min_short_edge,
-                self.settings.quality_min_fps,
-                self.started.elapsed().as_millis() as u64,
-            ) {
-                Ok(policy) => self.quality_policy = Some(policy),
-                Err(error) => {
-                    eprintln!("nightjar: automatic quality: {error}");
-                    self.quality_mode = QualityMode::Off;
-                    self.show_toast(tr(MSG_AUTO_QUALITY_NO_MODE));
-                    return;
-                }
-            }
-            if self.quality_takes_bitrate() {
-                self.enable_adaptive_bitrate(true);
-            }
+        }
+        if self.quality_takes_bitrate() {
+            self.enable_adaptive_bitrate(true);
         }
     }
 
@@ -88,8 +89,9 @@ impl Streaming {
         // Before any field takes the asked mode: a request the host does not apply goes back to
         // this.
         if self.mode_before.is_none() {
+            let (width, height) = self.stream_sizes.size();
             self.mode_before = Some(ModeBefore::of(
-                (self.facts.width, self.facts.height, self.facts.fps),
+                (width, height, self.facts.fps),
                 self.shared.fps_millihz.load(Ordering::Relaxed),
                 &self.settings,
             ));
@@ -142,6 +144,7 @@ impl Streaming {
             warp.set_fps(fps_millihz as f32 / 1000.0);
         }
         self.skipped.restart();
+        self.phase.reset();
     }
 
     /// Applies a mode the PC has shown it took: a confirmation, or the size a timed-out request
@@ -182,25 +185,38 @@ impl Streaming {
 
     /// One picture's RTP interval toward confirming an fps-only reconfigure: the host's own frame
     /// timestamps show it applied the rate. A request that changes the size is confirmed by the
-    /// pictures' size instead (`StreamSizes::arrive`); a request that only changes the rate has no
-    /// other evidence, and without this the pacing stays at the old frame time for the stream.
+    /// pictures' size instead (`StreamSizes::arrive`); a request that only changes the rate, or a
+    /// size the PC scales down to the one it sends already (`StreamSizes::shows`), has no other
+    /// evidence, and without this the pacing stays at the old frame time for the stream.
     pub(super) fn fps_evidence_step(&mut self, ticks: i32) {
         let Some((mode, _)) = self.pending_mode else {
             return;
         };
-        if (i32::from(mode.width), i32::from(mode.height)) != (self.facts.width, self.facts.height)
+        if !self
+            .stream_sizes
+            .shows((i32::from(mode.width), i32::from(mode.height)))
         {
             return;
         }
-        if ticks <= 0 || !shows_rate(ticks as u32, mode.fps_millihz) {
-            self.fps_evidence = 0;
-            return;
-        }
-        self.fps_evidence += 1;
-        if self.fps_evidence < FPS_EVIDENCE_FRAMES {
-            return;
+        // The mode the stream runs at already, as automatic quality asks for when it is turned on:
+        // there is nothing to wait for, and a still desktop or a slow game on VRR sends fewer
+        // pictures than the rate, which would read as a refusal.
+        let unchanged = self
+            .mode_before
+            .as_ref()
+            .is_some_and(|before| before.runs_at(mode.fps_millihz));
+        if !unchanged {
+            if ticks <= 0 || !shows_rate(ticks as u32, mode.fps_millihz) {
+                self.fps_evidence = 0;
+                return;
+            }
+            self.fps_evidence += 1;
+            if self.fps_evidence < FPS_EVIDENCE_FRAMES {
+                return;
+            }
         }
         self.fps_evidence = 0;
+        self.stream_sizes.applied();
         self.mode_before = None;
         self.late_mode = None;
         if let Some((mode, _)) = self.pending_mode.take() {
@@ -209,14 +225,15 @@ impl Streaming {
     }
 
     pub fn follow_display(&mut self, display: Display) {
-        self.pacer
-            .set_min_interval_us(display.refresh_interval_us().unwrap_or(0));
         if display.refresh_hz != self.plan.display.refresh_hz {
             self.skipped.restart();
         }
         self.plan.display = display;
+        let active = self.active_display();
+        self.pacer
+            .set_min_interval_us(active.refresh_interval_us().unwrap_or(0));
         if let Some(warp) = self.frame_warp.as_mut() {
-            warp.set_refresh_hz(display.refresh_hz);
+            warp.set_refresh_hz(active.refresh_hz);
         }
         if !self.facts.reconfigure
             || !self
@@ -246,38 +263,40 @@ impl Streaming {
         if request == self.quality_ceiling {
             return;
         }
-        if self.quality_mode == QualityMode::Off {
-            if self.request_mode(request) {
-                self.quality_ceiling = request;
-            }
-        } else if let Some(policy) = &mut self.quality_policy {
-            let started = match policy.rebase(request, self.started.elapsed().as_millis() as u64) {
-                Ok(Some(request)) => self.request_mode(request),
+        let requested = if let Some(policy) = &mut self.quality_policy {
+            match policy.rebase(request, self.started.elapsed().as_millis() as u64) {
+                Ok(Some(step)) => self.request_mode(step),
                 other => {
                     eprintln!("nightjar: automatic quality: no request for {request:?}: {other:?}");
                     self.show_toast(tr(MSG_CANNOT_USE_MODE));
                     false
                 }
-            };
-            if started {
-                self.quality_ceiling = request;
-            } else {
-                self.quality_policy = None;
-                self.quality_mode = QualityMode::Off;
             }
+        } else {
+            self.request_mode(request)
+        };
+        if requested {
+            self.quality_ceiling = request;
+        } else {
+            self.quality_policy = None;
         }
     }
 
-    pub fn set_bitrate(&mut self) {
-        if !self.facts.runtime_bitrate || self.bitrate_busy {
+    /// Asks the PC for `kbps` over HTTP, after its answer to the request before.
+    pub fn set_bitrate(&mut self, kbps: u32) {
+        if !self.facts.runtime_bitrate {
             return;
         }
+        if self.bitrate_busy {
+            self.bitrate_again = Some(kbps);
+            return;
+        }
+        self.bitrate_again = None;
         let client = lock(&self.shared.host_client)
             .clone()
             .expect("connected HTTP client");
         let shared = self.shared.clone();
-        self.bitrate_kbps = capped_bitrate(self.bitrate_kbps, self.plan.bitrate_limit_kbps);
-        let bitrate = self.bitrate_kbps;
+        let bitrate = bitrate_to_send(&mut self.bitrate_kbps, kbps, self.plan.bitrate_limit_kbps);
         self.bitrate_busy = true;
         std::thread::spawn(move || {
             let result = client
@@ -334,6 +353,7 @@ impl Streaming {
             return;
         };
         let answer = rates.result(result, self.started.elapsed().as_millis() as u64);
+        let before = self.bitrate_kbps;
         if answer.took_bitrate {
             self.client_took_bitrate = true;
         }
@@ -344,10 +364,10 @@ impl Streaming {
             if let Some(policy) = &mut self.bitrate_policy {
                 policy.applied(kbps, kbps, now);
             }
-            // The player's own rate from the menu, which a reconnect keeps.
-            if answer.by_hand {
-                self.keep_manual_bitrate(kbps);
-            }
+        }
+        // The player's own rate from the menu, which a reconnect keeps.
+        if let Some(kbps) = answer.by_hand {
+            self.keep_manual_bitrate(kbps);
         }
         if let Some(fps_millihz) = answer.fps_millihz {
             self.facts.fps = fps_millihz.div_ceil(1000) as i32;
@@ -376,6 +396,12 @@ impl Streaming {
         }
         if let Some(toast) = answer.toast {
             self.show_toast(toast);
+        } else if answer.took_bitrate
+            && answer.by_hand.is_none()
+            && self.client_hint_active()
+            && let Some(kbps) = answer.bitrate_kbps
+        {
+            self.note_smoother_rate(before, kbps);
         }
     }
 
@@ -403,16 +429,73 @@ impl Streaming {
         rate_change::keep_switch(self.rate_change.as_ref(), self.adaptive_bitrate)
     }
 
+    /// The actual controller, including a client hint waiting for the PC's first answer.
+    pub fn live_bitrate(&self) -> BitrateEditor {
+        let can_auto = self.facts.role == AppRole::Stream
+            && ((self.facts.runtime_bitrate && self.plan.info.encoder_bitrate_supported)
+                || self
+                    .rate_change
+                    .as_ref()
+                    .is_some_and(|rates| rates.hint_available()));
+        BitrateEditor::new(
+            can_auto,
+            self.adaptive_bitrate || self.client_hint_active(),
+            self.bitrate_kept(),
+        )
+    }
+
+    /// Switch controllers deliberately. A late slider step must not become the next
+    /// controller's starting rate, or travel with a later frame-rate-only request.
+    pub fn choose_live_bitrate(&mut self, mode: LiveBitrate) {
+        let editor = self.live_bitrate();
+        if mode == editor.selected || !editor.choices().any(|choice| mode == choice) {
+            return;
+        }
+        if let Some(rates) = &mut self.rate_change {
+            rates.discard_slider_step();
+        } else if self.facts.bitrate_kbps > 0 {
+            self.bitrate_kbps = self.facts.bitrate_kbps as u32;
+        }
+        if mode == LiveBitrate::Keep {
+            self.set_bitrate_kept(mode);
+            return;
+        }
+        let auto = mode == LiveBitrate::Auto;
+        if auto && (self.bitrate_busy || self.rate_change.as_ref().is_some_and(|r| r.menu_busy())) {
+            return;
+        }
+        if editor.selected == LiveBitrate::Keep
+            || (editor.keep && self.settings.lower_bitrate.keeps())
+        {
+            self.set_bitrate_kept(mode);
+        }
+        let hint = auto
+            && self
+                .rate_change
+                .as_ref()
+                .is_some_and(|r| r.hint_available());
+        if let Some(rates) = &mut self.rate_change {
+            rates.release();
+            rates.set_hint_enabled(hint, self.started.elapsed().as_millis() as u64);
+        }
+        if hint {
+            self.forget_manual_bitrate();
+            self.doctor.trial.clear();
+        }
+        self.enable_adaptive_bitrate(auto && !hint);
+    }
+
     /// Keep my bitrate turned on or off in the stream menu. On sends the bitrate the player last
     /// chose in this stream, else the stream's own, as one bitrate change (nothing when the PC
     /// already keeps it) and stops this device's own lowering. Off sends nothing: the PC has no
     /// message that takes the bitrate back, so the stream keeps it and the notice says the choice
     /// applies from the next stream. Either is kept as Lower bitrate's choice in the main
     /// settings, as the overlay's switch is (`take_keep_change`).
-    pub fn set_bitrate_kept(&mut self, keep: bool) {
+    fn set_bitrate_kept(&mut self, mode: LiveBitrate) {
         if self.rate_change.is_none() {
             return;
         }
+        let keep = mode == LiveBitrate::Keep;
         let now = self.started.elapsed().as_millis() as u64;
         if keep {
             let request = self
@@ -429,10 +512,12 @@ impl Streaming {
             if let Some(rates) = &mut self.rate_change {
                 rates.release();
             }
-            eprintln!(
-                "nightjar: keep my bitrate turned off in the stream menu: The PC decides from the next stream; this stream keeps its bitrate"
-            );
-            self.show_toast(tr(MSG_PC_DECIDES_NEXT_STREAM));
+            if mode == LiveBitrate::Manual {
+                eprintln!(
+                    "nightjar: keep my bitrate turned off in the stream menu: The PC decides from the next stream; this stream keeps its bitrate"
+                );
+                self.show_toast(tr(MSG_PC_DECIDES_NEXT_STREAM));
+            }
         }
         rate_change::store_keep(&mut self.settings, keep);
         // A reconnect starts from the plan: it sends the takeover again on the PC's new session.
@@ -451,7 +536,7 @@ impl Streaming {
     pub(super) fn automatic_bitrate(&self) -> bool {
         bitrate_automatic(
             self.adaptive_bitrate,
-            self.quality_mode,
+            self.quality_mode(),
             self.rate_change.as_ref(),
         )
     }
@@ -624,9 +709,13 @@ impl Streaming {
         let offer = self.trial_offer(&report);
         let mut text = doctor::report_text(&report);
         let packed = doctor::packed_hint(&report, *lock(&self.shared.packed_from_memory));
-        for hint in [packed, self.doctor.receive_buffer_hint()]
-            .into_iter()
-            .flatten()
+        for hint in [
+            packed,
+            self.doctor.receive_buffer_hint(),
+            self.wifi_hint(&report),
+        ]
+        .into_iter()
+        .flatten()
         {
             text.push_str("\n\n");
             text.push_str(&hint);
@@ -638,9 +727,60 @@ impl Streaming {
         (text, offer)
     }
 
+    /// What to change on this device's Wi-Fi: its driver refused streaming mode, or its stalls come
+    /// on a beat.
+    fn wifi_hint(&self, report: &nightjar_policy::health::Report) -> Option<String> {
+        self.doctor
+            .wlan_streaming_hint()
+            .or_else(|| doctor::scan_hint(report, self.facts.wireless, doctor_v2::platform()))
+    }
+
     /// Runs the step `offer` names if the doctor still offers it: lowers the host's live encoder
     /// bitrate by a fifth, or goes back to the bitrate before the trial.
     pub fn health_trial(&mut self, offer: TrialOffer) {
+        self.run_health_trial(offer, false);
+    }
+
+    /// A legacy PC can expose a live encoder rate but have no controller. Reuse the doctor's
+    /// reversible step only in that gap. The PC's 0x5538, Foundation and client controllers each
+    /// already have a feedback loop, so none may be displaced, even while still starting up.
+    pub(super) fn smooth_network_loss(&mut self) {
+        if self.settings.bitrate_kbps == 0
+            && self.facts.runtime_bitrate
+            && !self.facts.link_notice
+            && !self.client_took_bitrate
+            && !self.plan.joined
+            && !self.plan.start_or_resume
+            && !self.plan.reconnecting
+            && self.host_abr.is_none()
+            && self.pending_mode.is_none()
+            && !self.doctor_v2.applying
+            && self.quality_takes_bitrate()
+            && !self.automatic_bitrate()
+        {
+            self.run_health_trial(TrialOffer::Try, true);
+        }
+    }
+
+    /// Announce only a confirmed reduction, once, and only when the overlay isn't showing it.
+    pub(super) fn note_smoother_rate(&mut self, previous: u32, applied: u32) {
+        if applied > 0
+            && applied < previous
+            && !self.link_lowered_told
+            && !self.overlay_visible
+            && !self
+                .bitrate_kept()
+                .unwrap_or_else(|| self.settings.lower_bitrate.keeps())
+        {
+            self.link_lowered_told = true;
+            self.show_toast(trf(
+                "Lowered the bitrate to {} Mbps for smoother play.",
+                &[&doctor::number(f64::from(applied) / 1000., 1)],
+            ));
+        }
+    }
+
+    fn run_health_trial(&mut self, offer: TrialOffer, automatic: bool) {
         let report = self
             .doctor
             .report(self.started.elapsed().as_millis() as u64);
@@ -652,19 +792,11 @@ impl Streaming {
             .expect("connected HTTP client");
         let shared = self.shared.clone();
         let trial = self.doctor.trial;
+        self.doctor.tried = true;
         self.bitrate_busy = true;
         std::thread::spawn(move || {
-            let live = || {
-                let info = client.server_info_https().map_err(|e| e.to_string())?;
-                if !info.capabilities.has(Feature::RuntimeBitrate) {
-                    return Err("The PC does not allow bitrate changes.".to_owned());
-                }
-                Ok(info.encoder_bitrate_kbps)
-            };
-            let outcome = doctor::run_trial(trial, offer == TrialOffer::Undo, live, |kbps| {
-                client.set_bitrate(kbps).map_err(|e| e.to_string())
-            });
-            shared.notify(Notice::HealthTrial(outcome));
+            let outcome = client.bitrate_trial(trial, offer == TrialOffer::Undo);
+            shared.notify(Notice::HealthTrial(outcome, automatic));
         });
     }
 
@@ -694,20 +826,62 @@ impl Streaming {
         if let Some(hint) = &packed {
             eprintln!("nightjar: {hint}");
         }
-        // "Hide connection warnings" leaves the connection out, the receive buffer's note on lost video with it.
-        let hide_connection = self.settings.hide_connection_warnings;
-        let buffer = if hide_connection {
-            None
-        } else {
-            self.doctor.receive_buffer_hint()
-        };
-        doctor::summary(&report, hide_connection).map(|summary| {
-            [packed, buffer]
+        // "Hide connection warnings" (on by default) suppresses automatic post-stream
+        // "Why did my stream stutter?" popups; manual Stream Doctor inside the Control Center
+        // still shows the full report on demand.
+        if self.settings.hide_connection_warnings {
+            return None;
+        }
+        let buffer = self.doctor.receive_buffer_hint();
+        let wifi_hint = self.wifi_hint(&report);
+        let summary = doctor::summary(&report, false);
+        self.tips.router_told = summary.is_some() && report.channel_scan.is_some();
+        summary.map(|summary| {
+            [packed, buffer, wifi_hint]
                 .into_iter()
                 .flatten()
                 .fold(summary, |text, hint| format!("{text}\n\n{hint}"))
         })
     }
+}
+
+/// The bitrate to ask the PC for, within this device's limit. The slider follows it there, unless
+/// it has moved on from `kbps` since: those steps go out by themselves.
+fn bitrate_to_send(slider: &mut u32, kbps: u32, limit: u32) -> u32 {
+    let capped = capped_bitrate(kbps, limit);
+    if *slider == kbps {
+        *slider = capped;
+    }
+    capped
+}
+
+/// The PC changed the bitrate for the Stream Doctor. The slider shows it, unless a number of the
+/// player's still waits to go out and automatic bitrate has not taken over.
+pub(super) fn show_doctors_bitrate(
+    slider: &mut u32,
+    waiting: Option<u32>,
+    automatic: bool,
+    kbps: u32,
+) {
+    if waiting.is_none() || automatic {
+        *slider = kbps;
+    }
+}
+
+/// The bitrate that waited for the answer to another request, to send now: once, and not when the
+/// PC was just asked for that very number or automatic bitrate has taken over.
+pub(super) fn waiting_bitrate(
+    waiting: &mut Option<u32>,
+    busy: bool,
+    automatic: bool,
+    just_set: Option<u32>,
+) -> Option<u32> {
+    if busy {
+        return None;
+    }
+    waiting
+        .take()
+        .filter(|kbps| !automatic && just_set != Some(*kbps))
 }
 
 /// Clears client and host adaptive-bitrate state; returns `true` if a Foundation host ABR
@@ -754,7 +928,50 @@ mod tests {
     use nightjar_policy::choices::LowerBitrate;
     use rubylight_protocol::control::LinkReason;
 
-    /// Disabling adaptive bitrate (including from `set_bitrate_kept(true)`) must succeed even
+    #[test]
+    fn a_bitrate_set_while_the_pc_answers_goes_out_once_afterwards() {
+        let mut waiting = Some(30_000);
+        assert_eq!(waiting_bitrate(&mut waiting, true, false, None), None);
+        assert_eq!(waiting, Some(30_000), "it waits for the answer");
+        // An answer, an error or the stream doctor's own bitrate: the player's goes out, once.
+        assert_eq!(
+            waiting_bitrate(&mut waiting, false, false, Some(20_000)),
+            Some(30_000)
+        );
+        assert_eq!(waiting_bitrate(&mut waiting, false, false, None), None);
+        // Moved away and back to what the PC has just set: nothing to send.
+        waiting = Some(20_000);
+        assert_eq!(
+            waiting_bitrate(&mut waiting, false, false, Some(20_000)),
+            None
+        );
+        assert_eq!(waiting, None);
+        // Automatic bitrate owns the bitrate from here on.
+        waiting = Some(30_000);
+        assert_eq!(waiting_bitrate(&mut waiting, false, true, None), None);
+        assert_eq!(waiting, None, "nor later");
+    }
+
+    /// The answer took so long that the slider moved on from the number that waited for it.
+    #[test]
+    fn a_waiting_bitrate_does_not_pull_the_slider_back() {
+        let mut slider = 45_000;
+        assert_eq!(bitrate_to_send(&mut slider, 40_000, 0), 40_000);
+        assert_eq!(slider, 45_000, "steps not sent yet stay");
+        assert_eq!(bitrate_to_send(&mut slider, 45_000, 42_000), 42_000);
+        assert_eq!(slider, 42_000, "this device's limit");
+        // The doctor's trial ends while the player's 30 Mbps wait: the slider shows what goes out.
+        slider = 30_000;
+        show_doctors_bitrate(&mut slider, Some(30_000), false, 15_000);
+        assert_eq!(slider, 30_000);
+        show_doctors_bitrate(&mut slider, Some(30_000), true, 15_000);
+        assert_eq!(slider, 15_000, "automatic bitrate: nothing goes out");
+        slider = 30_000;
+        show_doctors_bitrate(&mut slider, None, false, 15_000);
+        assert_eq!(slider, 15_000);
+    }
+
+    /// Disabling adaptive bitrate (including from Keep my bitrate) must succeed even
     /// while a start request is still in flight (`bitrate_busy == true`).
     #[test]
     fn disabling_abr_for_keep_bitrate_proceeds_while_bitrate_busy() {
@@ -772,7 +989,7 @@ mod tests {
         let mut host_abr_start: Option<host_abr::AbrStart> = None;
         let bitrate_busy = true;
 
-        // `set_bitrate_kept(true)` path while `bitrate_busy == true`.
+        // The Keep path while `bitrate_busy == true`.
         let request = rates.keep_now(1_000);
         assert!(request.is_some(), "keep_now sends takeover request");
         assert!(bitrate_busy, "in-flight ABR start must not block disabling");

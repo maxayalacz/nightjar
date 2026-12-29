@@ -111,6 +111,88 @@ public class FrameLatencyStatsTest {
         assertEquals(8_000_000, stats.lastCaptureSubmitNs);
     }
 
+    @Test public void reversedShieldTimestampKeepsRawClocksAndOnlySkipsThatMeasurement() throws Exception {
+        FrameLatencyStats stats = new FrameLatencyStats();
+        // Successive releases with a callback batch like Nightjar #7. The middle
+        // timestamp is after decode, but 25 ms before the previous presentation.
+        for (int i = 1; i <= 3; i++) {
+            decodedAndReleased(stats, i);
+            stats.onOutputHandedOff(0, i * 10_000_000L, 0, true);
+        }
+        stats.onFrameRendered(1, 50_000_000, 58_000_000);
+        stats.onFrameRendered(2, 25_000_000, 58_025_000);
+        stats.onFrameRendered(3, 67_000_000, 74_000_000);
+        assertEquals(3, stats.summarize()[2][0], 0);
+        assertEquals(2, stats.summarize()[FrameLatencyStats.SCREEN_STAGE][0], 0);
+        assertEquals(0, stats.getPresentDrops());
+        StringWriter csv = new StringWriter();
+        stats.writeCsv(csv);
+        String[] row = csv.toString().split("\n")[1].split(",", -1);
+        assertEquals("25000000", row[5]);
+        assertEquals("58025000", row[30]);
+        assertEquals("render_time_unverified", row[7]);
+        for (int field : new int[] {10, 11, 14, 15}) assertEquals("", row[field]);
+    }
+
+    @Test public void olderCallbacksAndAResetDoNotInvalidatePresentationTimes() throws Exception {
+        FrameLatencyStats stats = new FrameLatencyStats();
+        for (int i = 1; i <= 2; i++) {
+            decodedAndReleased(stats, i);
+            stats.onOutputHandedOff(0, i * 10_000_000L, 0, true);
+        }
+        stats.onFrameRendered(2, 60_000_000, 70_000_000);
+        stats.onFrameRendered(1, 40_000_000, 71_000_000);
+        stats.discardPending("codec_reset");
+        decodedAndReleased(stats, 3);
+        stats.onOutputHandedOff(0, 30_000_000, 0, true);
+        stats.onFrameRendered(3, 45_000_000, 75_000_000);
+        StringWriter csv = new StringWriter();
+        stats.writeCsv(csv);
+        String[] rows = csv.toString().split("\n");
+        assertEquals(3, rows.length);
+        for (String row : rows) assertEquals("rendered", row.split(",", -1)[7]);
+    }
+
+    @Test public void futureTimestampEchoInvalidatesOnlyDisplayEvidenceUntilDecoderReset() throws Exception {
+        FrameLatencyStats stats = new FrameLatencyStats();
+        stats.setPresentJitterEnabled(true);
+        for (int i = 0; i < 4; i++) {
+            long t = 20_000_000L * i;
+            stats.onFrameReceived(t + 1_000_000);
+            stats.onDecoderInput(i + 1, i + 1, t + 1_000_000, t + 2_000_000, t + 3_000_000, (char) 0);
+            stats.onDecoderOutput(0, i + 1, t + 5_000_000);
+            stats.onOutputHandedOff(0, t + 6_000_000, t + 12_000_000, true);
+            // A late callback alone proves nothing. Frame 2 proves the codec echoes the
+            // requested time. Later callbacks need not arrive early to be unreliable.
+            stats.onFrameRendered(i + 1, t + 12_000_000, t + (i == 1 ? 7_000_000 : 15_000_000));
+            assertEquals(i == 0, stats.displayTimesUsable());
+            if (i == 0) assertTrue(stats.getFrameRates(16_000_000)[FrameLatencyStats.PRESENTED_STAGE] > 0);
+        }
+        float[] rates = stats.getFrameRates(90_000_000);
+        assertTrue(rates[FrameLatencyStats.RENDERED_STAGE] > 0);
+        assertEquals(-1, rates[FrameLatencyStats.PRESENTED_STAGE], 0);
+        assertEquals(4, stats.summarize()[2][0], 0);
+        assertEquals(0, stats.summarize()[FrameLatencyStats.SCREEN_STAGE][0], 0);
+        assertTrue(stats.presentJitter(10_000_000).releaseTime);
+        assertNull(stats.takeScanoutLatency());
+        assertEquals(0, stats.getPresentDrops());
+        StringWriter csv = new StringWriter();
+        stats.writeCsv(csv);
+        String[] echo = csv.toString().split("\n")[1].split(",", -1);
+        assertEquals("32000000", echo[5]);
+        assertEquals("27000000", echo[30]);
+        assertEquals("render_time_unverified", echo[7]);
+        for (int field : new int[] {10, 11, 14, 15, 22}) assertEquals("", echo[field]);
+
+        stats.discardPending("reset");
+        decodedAndReleased(stats, 5);
+        assertTrue(stats.displayTimesUsable());
+        stats.onOutputHandedOff(0, 6_000_000, 12_000_000, true);
+        stats.onFrameRendered(5, 15_000_000, 20_000_000);
+        assertTrue(stats.getFrameRates(20_000_000)[FrameLatencyStats.PRESENTED_STAGE] > 0);
+        assertNotNull(stats.takeScanoutLatency());
+    }
+
     @Test public void ourStackCountsOnlyTheQueueAndDisplayWaitsWorthReporting() throws Exception {
         FrameLatencyStats stats = new FrameLatencyStats();
         stats.onFrameReceived(1_000_000);
@@ -199,6 +281,21 @@ public class FrameLatencyStatsTest {
         assertEquals(3, display[4], 0.00001);
         assertEquals(20, display[2], 0.00001);
         assertEquals(4, stats.summarize()[2].length);
+    }
+
+    @Test public void theStatisticsLinesForgetASlowStartAfterTwoSeconds() {
+        FrameLatencyStats stats = new FrameLatencyStats();
+        // A second of pictures that wait 20 ms for the display, then two seconds of 2 ms ones.
+        for (int i = 0; i < 180; i++) {
+            timedOutput(stats, i + 1, 1_000_000_000L + i * 16_666_667L, 1_000_000L, 0,
+                    i < 60 ? 20_000_000L : 2_000_000L);
+        }
+        long now = 1_000_000_000L + 180 * 16_666_667L;
+        assertEquals(8, stats.summarize()[2][1], 0.00001);
+        double[] shown = stats.summarizeForStatistics(now)[2];
+        assertEquals(2, shown[1], 0.2);
+        // No picture for two seconds: no value, instead of an old one.
+        assertEquals(0, stats.summarizeForStatistics(now + 2_100_000_000L)[2][0], 0);
     }
 
     @Test public void decodeTailCountsRecurringSpikesEvenWhenTheMeanIsLowAndFramesAreDropped() {
@@ -607,8 +704,22 @@ public class FrameLatencyStatsTest {
         stats.onOutputReleased(0, 23000000, true, true);
         stats.onFrameShown(123, 23500000, -1, 24000000);
 
+        assertFalse(FrameLatencyStats.confirmedScreenTime(22750000, 0, 24000000));
         assertArrayEquals(new double[] {1, 0.75, 0.75, 0.75}, stats.summarize()[2], 0);
         assertNull(stats.takeScanoutLatency());
+    }
+
+    @Test public void futureTimeThatDoesNotEchoThePlanRejectsOnlyThatSample() {
+        FrameLatencyStats stats = new FrameLatencyStats();
+        decodedAndReleased(stats, 1);
+        stats.onOutputHandedOff(0, 6_000_000, 12_000_000, true);
+        stats.onFrameRendered(1, 13_000_000, 10_000_000);
+        assertNull(stats.takeScanoutLatency());
+        assertTrue(stats.displayTimesUsable());
+        decodedAndReleased(stats, 2);
+        stats.onOutputHandedOff(0, 7_000_000, 12_000_000, true);
+        stats.onFrameRendered(2, 12_000_000, 14_000_000);
+        assertNotNull(stats.takeScanoutLatency());
     }
 
     @Test

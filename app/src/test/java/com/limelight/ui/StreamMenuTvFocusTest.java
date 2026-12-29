@@ -64,6 +64,7 @@ public class StreamMenuTvFocusTest {
             @Override public void send(int[] keys) { }
         });
         menu.show();
+        menu.row(StreamMenu.Item.MORE).performClick();
         ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
         return menu;
     }
@@ -92,10 +93,10 @@ public class StreamMenuTvFocusTest {
             assertEquals(ControlCenterModel.DOCK, menu.sheet().placement());
             assertSame("focus starts on the first card, not on Disconnect", menu.row(KEYBOARD), focused);
             assertSame(menu.grid().getChildAt(0), focused);
-            assertEquals("the header says the stream's mode, as desktop Nightjar's", "1440p · 144 FPS · HEVC HDR",
+            assertEquals("the header says the stream's mode, as desktop Nightjar's", "2560 × 1440 · 144 fps · HEVC HDR",
                     menu.sheet().subtitle().getText().toString());
             assertSame("Right is the next card", menu.grid().getChildAt(1), focused.focusSearch(View.FOCUS_RIGHT));
-            assertSame("Up from the first row reaches the active top tab pill",
+            assertSame("Up from the first row reaches the chosen module",
                     menu.sheet().railEntry(ControlCenterModel.QUICK), focused.focusSearch(View.FOCUS_UP));
 
             View next = focused;
@@ -113,6 +114,8 @@ public class StreamMenuTvFocusTest {
             menu.row(KEYBOARD).jumpDrawablesToCurrentState();
             capture(activity, menu, "tv-stream-menu.png");
 
+            menu.sheet().onBackPressed();
+            assertNotNull(menu.row(StreamMenu.Item.MORE));
             menu.sheet().onBackPressed();
             assertFalse(menu.sheet().isShowing());
             assertTrue("Back closes the menu and nothing else", chosen.isEmpty());
@@ -147,9 +150,9 @@ public class StreamMenuTvFocusTest {
             View page = menu.sheet().page().scroll(), third = menu.grid().getChildAt(2);
             assertTrue("two rows of cards are in sight: " + (topIn(third, page) + third.getHeight()) / density + " of "
                     + page.getHeight() / density + "dp", topIn(third, page) + third.getHeight() <= page.getHeight());
-            // Top 4-pill tab bar fits inside the dock width, each tab pill a full touch target.
+            // The modules stand in one row that scrolls, each a full touch target.
             View lastTab = menu.sheet().railEntry(menu.modules().get(menu.modules().size() - 1));
-            assertTrue("a tab pill is a touch target", lastTab.getHeight() >= 48 * density);
+            assertTrue("a module is a touch target", lastTab.getHeight() >= 48 * density);
             assertTrue("Return to stream is in sight", menu.sheet().primary().isShown()
                     && menu.sheet().primary().getHeight() >= 48 * density);
             assertEquals("Keyboard", ((android.widget.TextView) tile).getText().toString());
@@ -164,7 +167,7 @@ public class StreamMenuTvFocusTest {
 
     /**
      * A card, the lit module and Return to stream paint their own colours. A MaterialButton hands a background that is not
-     * its own the tint of its style, clear at rest: that once painted every card and the amber capsule away.
+     * its own the tint of its style, clear at rest: that once painted every card and Return to stream away.
      */
     @Test
     public void theCardsTheLitModuleAndReturnToStreamPaintTheirOwnColours() throws Exception {
@@ -173,7 +176,7 @@ public class StreamMenuTvFocusTest {
             StreamMenu menu = open(activity, new ArrayList<>());
             layOut(menu);
             int moon = androidx.core.content.ContextCompat.getColor(activity, R.color.nj_color_moon);
-            assertEquals("Return to stream is the amber capsule", moon, middle(menu.sheet().primary()));
+            assertEquals("Return to stream is the ruby action", moon, middle(menu.sheet().primary()));
             assertNotEquals("a card at rest has its tint", 0, android.graphics.Color.alpha(middle(menu.row(KEYBOARD))));
             assertNotEquals("the lit module has its container", 0,
                     android.graphics.Color.alpha(middle(menu.sheet().railEntry(ControlCenterModel.QUICK))));
@@ -207,7 +210,7 @@ public class StreamMenuTvFocusTest {
             layOut(menu);
             assertEquals("Tastatur", ((android.widget.TextView) menu.row(KEYBOARD)).getText().toString());
             assertNoLabelCut(menu);
-            // On the compact dock the ways out are their names alone, so Spiel beenden fits beside Trennen.
+            // Beside Return to stream's icon the ways out are their names alone, so Spiel beenden fits beside Trennen.
             assertNull(menu.row(DISCONNECT).getIcon());
             assertFalse("Quit game stands beside Disconnect, not on a row of its own",
                     ((ActionSheet.FooterBar) menu.row(DISCONNECT).getParent()).split());

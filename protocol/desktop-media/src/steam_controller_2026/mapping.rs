@@ -1,6 +1,7 @@
 //! Steam Controller (2026) protocol arrival mapping, SDL button/event synthesis, and HID
 //! hardware probe/lizard-mode helpers.
 
+use nightjar_policy::controller::pad_shortcut::Gate;
 use nightjar_policy::sc26_hid::{
     self, AttributesBuilder, CMD_GET_ATTRIBUTES_VALUES, CMD_GET_DEVICE_INFO,
     CMD_GET_STRING_ATTRIBUTE, FEATURE_REPORT_SIZE, FEATURES_REPORT_ID, STRING_ATTR_BOARD_SERIAL,
@@ -54,6 +55,9 @@ pub const fn sc26_joystick_id(index: u8) -> SDL_JoystickID {
 
 /// Converts Moonlight button flags into SDL `1 << SDL_GamepadButton` bitmask (`0..BUTTON_MAP.len()`).
 pub(crate) fn moonlight_buttons_to_sdl_mask(buttons: u32) -> u32 {
+    if buttons == 0 {
+        return 0;
+    }
     let mut sdl = 0u32;
     for (idx, &flag) in BUTTON_MAP.iter().enumerate() {
         if buttons & flag != 0 {
@@ -73,7 +77,8 @@ pub(crate) fn sdl_button_bit_to_moonlight(sdl_bit: u32) -> u32 {
 }
 
 pub(super) fn trigger_u8_to_sdl_i16(v: u8) -> i16 {
-    ((i32::from(v) * 32767) / 255) as i16
+    // Mapping::apply rounds down on the way back to 8 bits.
+    (u32::from(v) * 32767).div_ceil(255) as i16
 }
 
 pub(super) fn synth_button_event(which: SDL_JoystickID, button: u8, down: bool) -> SDL_Event {
@@ -92,7 +97,11 @@ pub(super) fn synth_button_event(which: SDL_JoystickID, button: u8, down: bool) 
     ev
 }
 
-pub(super) fn synth_axis_event(which: SDL_JoystickID, axis: SDL_GamepadAxis, value: i16) -> SDL_Event {
+pub(super) fn synth_axis_event(
+    which: SDL_JoystickID,
+    axis: SDL_GamepadAxis,
+    value: i16,
+) -> SDL_Event {
     let mut ev: SDL_Event = unsafe { std::mem::zeroed() };
     ev.gaxis = SDL_GamepadAxisEvent {
         r#type: SDL_EVENT_GAMEPAD_AXIS_MOTION,
@@ -117,11 +126,57 @@ pub(crate) fn synth_removed_event(which: SDL_JoystickID) -> SDL_Event {
 /// Per-SC26 local chord state mirroring SDL `Pad`'s Guide-hold, Back-menu, and quit-combo fields.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Sc26ChordState {
+    /// Last report after local shortcuts and host capability filtering, for Single player.
+    pub(crate) sent: crate::gamepad_types::Report,
     pub(crate) raw_buttons: u32,
     pub(crate) prev_live_buttons: u32,
     pub(crate) back_waiting: bool,
     pub(crate) guide: Guide,
     pub(crate) guide_bit: u32,
+    /// Follows Select for the combos that send a keyboard shortcut, as `Pad::shortcut_gate`.
+    pub(crate) shortcut_gate: Option<Gate>,
+    /// The triggers of the last live report, for a Select waiting in the gate.
+    pub(crate) prev_triggers: (u8, u8),
+}
+
+impl Sc26ChordState {
+    /// `buttons` (Moonlight flags) with what the gate holds back taken out and a tapped Select in.
+    pub(crate) fn visible_buttons(&self, buttons: u32) -> u32 {
+        match &self.shortcut_gate {
+            Some(gate) => {
+                let held = moonlight_buttons_to_sdl_mask(buttons);
+                with_sdl_buttons(buttons, held, gate.visible(held))
+            }
+            None => buttons,
+        }
+    }
+
+    pub(crate) fn tick_shortcuts(&mut self, now_ms: u64) -> bool {
+        self.shortcut_gate
+            .as_mut()
+            .is_some_and(|gate| gate.tick(now_ms))
+    }
+
+    /// The reports go on while the menu or the curtain has the controller: what a combo hid stays
+    /// hidden until it is let go.
+    pub(crate) fn pause_shortcuts(&mut self) {
+        if let Some(gate) = &mut self.shortcut_gate {
+            gate.off(self.prev_live_buttons);
+        }
+    }
+}
+
+/// `buttons` with its mapped buttons changed from `held` to `wanted`, both `1 << SDL_GamepadButton`;
+/// the flags without an SDL button (grip and pad touches) stay.
+pub(crate) fn with_sdl_buttons(buttons: u32, held: u32, wanted: u32) -> u32 {
+    let flags = |mask: u32| {
+        BUTTON_MAP
+            .iter()
+            .enumerate()
+            .filter(|(bit, _)| mask & (1 << bit) != 0)
+            .fold(0, |flags, (_, flag)| flags | flag)
+    };
+    (buttons & !flags(held & !wanted)) | flags(wanted & !held)
 }
 
 fn query_feature_reply(

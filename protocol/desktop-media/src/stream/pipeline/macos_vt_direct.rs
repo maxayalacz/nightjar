@@ -12,8 +12,8 @@ use nightjar_core::video::{Frame, FrameType};
 
 use super::super::macos_vt::native::{RetainedPixelBuffer, VtSession};
 use super::super::macos_vt::{
-    VtCodec, VtDolbyVision, VtFrameMeta, VtPixelFormat, extract_dynamic_metadata,
-    is_vt_session_invalidated, parameter_set_key, select_pixel_format, vt_actual_format_matches,
+    VtAcceleration, VtCodec, VtDolbyVision, VtFrameMeta, VtPixelFormat, is_vt_session_invalidated,
+    parameter_set_key, select_pixel_format, vt_actual_format_matches,
 };
 use super::ffmpeg::IN_FLIGHT_LIMIT;
 use super::native_common::{
@@ -97,10 +97,40 @@ impl VtDirect {
     /// Drops the active `VTDecompressionSession` (draining async callbacks) so the next keyframe
     /// recreates it cleanly.
     pub(super) fn reset_session(&mut self) {
+        self.publish_acceleration(VtAcceleration::Unknown);
         self.invalidate_and_drop_session();
         self.param_key.clear();
         self.stall_since_us = None;
         self.format_mismatch.store(false, Ordering::Relaxed);
+    }
+
+    fn publish_acceleration(&self, acceleration: VtAcceleration) {
+        super::lock(&self.shared.decoder).vt_acceleration = Some(acceleration);
+    }
+
+    fn create_session(&mut self, bitstream: &[u8]) -> Result<(), String> {
+        // Drain and invalidate any prior session before creating the replacement.
+        self.publish_acceleration(VtAcceleration::Unknown);
+        self.invalidate_and_drop_session();
+
+        // The negotiated format, 4:4:4 included: if VideoToolbox refuses it, creation
+        // errors out through `?` and the caller's fallback ladder engages visibly
+        // (fallback_from_vt_direct logs the reason) — never a silent 4:2:0 downconvert.
+        let pixel_format = self.pixel_format;
+        let sink = self.make_sink();
+        let session = VtSession::from_keyframe_with_sink(
+            self.codec,
+            self.setup.width,
+            self.setup.height,
+            bitstream,
+            pixel_format,
+            true,
+            Some(sink),
+        )?;
+        let acceleration = session.acceleration();
+        self.session = Some(session);
+        self.publish_acceleration(acceleration);
+        Ok(())
     }
 
     /// Submits one access unit to VideoToolbox. Returns `Err(reason)` when the direct hardware
@@ -175,24 +205,7 @@ impl VtDirect {
                 // Waiting for an IDR carrying VPS/SPS/PPS or AV1 sequence header.
                 return Ok(DecodeStatus::NeedIdr);
             };
-            // Drain and invalidate any prior session before creating the replacement.
-            self.invalidate_and_drop_session();
-
-            // The negotiated format, 4:4:4 included: if VideoToolbox refuses it, creation
-            // errors out through `?` and the caller's fallback ladder engages visibly
-            // (fallback_from_vt_direct logs the reason) — never a silent 4:2:0 downconvert.
-            let pixel_format = self.pixel_format;
-            let sink = self.make_sink();
-            let session = VtSession::from_keyframe_with_sink(
-                self.codec,
-                self.setup.width,
-                self.setup.height,
-                frame.data(),
-                pixel_format,
-                true,
-                Some(sink),
-            )?;
-            self.session = Some(session);
+            self.create_session(frame.data())?;
             self.param_key = key;
             self.stall_since_us = Some(now_us);
         }
@@ -205,10 +218,9 @@ impl VtDirect {
         self.next_seq = self.next_seq.saturating_add(1).max(1);
         let seq = self.next_seq;
         let started = session::now_us();
-        // Dynamic HDR metadata rides the same AU this thread is about to submit (bounded
-        // NAL scan in extract_dynamic_metadata); the sink matches it back by sequence.
-        let dynamic = extract_dynamic_metadata(self.codec, frame.data());
-        {
+        // Register only samples that reach the bridge, and release the lock
+        // before any synchronous or asynchronous output callback can run.
+        let result = session.decode_with_metadata(frame.data(), seq, |dynamic| {
             let mut flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
             if flight.len() >= IN_FLIGHT_LIMIT {
                 flight.pop_front();
@@ -227,23 +239,12 @@ impl VtDirect {
                     dolby_vision: dynamic.dolby_vision,
                 },
             ));
-        }
-        match session.decode(frame.data(), seq) {
-            Ok(true) => {
+        });
+        match result {
+            Ok(_) => {
+                // Parameter-set-only and delimiter-only units still arm the
+                // stall clock so a pictureless stream cannot freeze forever.
                 arm_stall_since(&mut self.stall_since_us, started);
-                Ok(DecodeStatus::Ok)
-            }
-            Ok(false) => {
-                // Parameter-set-only AU (or temporal delimiter only): remove the placeholder
-                // in-flight entry and continue cleanly without requesting an IDR. Arm the
-                // stall clock like the Ok(true) path, though: a stream that becomes
-                // parameter-set-only pictures must still trip the 1.5 s bound and fall
-                // back instead of freezing forever.
-                arm_stall_since(&mut self.stall_since_us, started);
-                let mut flight = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-                if flight.back().is_some_and(|&(s, _)| s == seq) {
-                    flight.pop_back();
-                }
                 Ok(DecodeStatus::Ok)
             }
             Err(err) => {
@@ -282,21 +283,27 @@ impl VtDirect {
         let setup = self.setup;
         let pixel_format = self.pixel_format;
         let format_mismatch = Arc::clone(&self.format_mismatch);
+        let last = Mutex::new(0);
         Box::new(move |seq, buffer| {
             if !active.load(Ordering::Acquire) {
                 return;
             }
             let ready = session::now_us();
             let own = {
+                const IN_FLIGHT_EXPIRE_US: u64 = 2_000_000;
                 let mut queue = in_flight.lock().unwrap_or_else(|e| e.into_inner());
-                let mut found = None;
+                let pos = queue.iter().position(|&(s, _)| s == seq);
+                let found = pos
+                    .and_then(|idx| queue.remove(idx))
+                    .map(|(_, entry)| entry);
+                // Keep earlier uncompleted entries alive for out-of-order callbacks; expire only
+                // past the reorder distance, age, or in-flight limit.
                 while let Some(&(front_seq, entry)) = queue.front() {
-                    if front_seq > seq {
-                        break;
-                    }
-                    queue.pop_front();
-                    if front_seq == seq {
-                        found = Some(entry);
+                    let too_old = ready.saturating_sub(entry.input_us) > IN_FLIGHT_EXPIRE_US;
+                    let too_far = seq.saturating_sub(front_seq) > IN_FLIGHT_LIMIT as u64;
+                    if too_old || too_far || queue.len() > IN_FLIGHT_LIMIT {
+                        queue.pop_front();
+                    } else {
                         break;
                     }
                 }
@@ -322,43 +329,46 @@ impl VtDirect {
                 format_mismatch.store(true, Ordering::Relaxed);
                 return;
             }
-            let counters = &shared.counters;
-            counters.decoded.fetch_add(1, Ordering::Relaxed);
-            counters
-                .decode_us_total
-                .fetch_add(ready.saturating_sub(own.input_us), Ordering::Relaxed);
-            record_decode_window(&shared, own.enqueue_us, own.input_us, ready);
-            let (raw_w, raw_h) = buffer.size();
-            let width = if raw_w > 0 { raw_w } else { setup.width };
-            let height = if raw_h > 0 { raw_h } else { setup.height };
-            let pts = frame_pts(own.number, own.rtp);
-            let mut meta = VtFrameMeta::from_buffer_or_setup(width, height, color, &setup, pts);
-            // Stamp the buffer's actual format (verified equal to the requested one above).
-            meta.pixel_format = color.pixel_format;
-            meta.hdr10_plus_peak = own.hdr10_plus_peak;
-            meta.dolby_vision = own.dolby_vision;
-            let visible = buffer
-                .clean_size()
-                .filter(|&(cw, ch)| cw < width || ch < height);
-            let decoded = Decoded {
-                picture: Picture::VtPixelBuffer { buffer, meta },
-                setup,
-                rtp: own.rtp,
-                number: own.number,
-                receive_us: own.receive_us,
-                enqueue_us: own.enqueue_us,
-                input_us: own.input_us,
-                ready_us: ready,
-                host_latency: own.host_latency,
-                capture_start_host_us: own.capture_start_host_us,
-                early: 0,
-                first_block_us: 0,
-                visible,
-            };
-            if !active.load(Ordering::Acquire) {
-                return;
-            }
-            shared.queue(decoded);
+            super::native_common::publish_newer(&last, seq, || {
+                if !active.load(Ordering::Acquire) {
+                    return;
+                }
+                let counters = &shared.counters;
+                counters.decoded.fetch_add(1, Ordering::Relaxed);
+                counters.record_decode_us(ready.saturating_sub(own.input_us));
+                record_decode_window(&shared, own.enqueue_us, own.input_us, ready);
+                let (raw_w, raw_h) = buffer.size();
+                let width = if raw_w > 0 { raw_w } else { setup.width };
+                let height = if raw_h > 0 { raw_h } else { setup.height };
+                let pts = frame_pts(own.number, own.rtp);
+                let mut meta = VtFrameMeta::from_buffer_or_setup(width, height, color, &setup, pts);
+                // Stamp the buffer's actual format (verified equal to the requested one above).
+                meta.pixel_format = color.pixel_format;
+                meta.hdr10_plus_peak = own.hdr10_plus_peak;
+                meta.dolby_vision = own.dolby_vision;
+                let visible = buffer
+                    .clean_size()
+                    .filter(|&(cw, ch)| cw < width || ch < height);
+                let decoded = Decoded {
+                    picture: Picture::VtPixelBuffer { buffer, meta },
+                    setup,
+                    rtp: own.rtp,
+                    number: own.number,
+                    receive_us: own.receive_us,
+                    enqueue_us: own.enqueue_us,
+                    input_us: own.input_us,
+                    ready_us: ready,
+                    host_latency: own.host_latency,
+                    capture_start_host_us: own.capture_start_host_us,
+                    early: 0,
+                    first_block_us: 0,
+                    visible,
+                };
+                if !active.load(Ordering::Acquire) {
+                    return;
+                }
+                shared.queue(decoded);
+            });
         })
     }
 }
@@ -371,8 +381,51 @@ impl Drop for VtDirect {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::native_common::SILENT_STALL_US;
+    use super::*;
+
+    #[test]
+    fn acceleration_is_retired_before_reset_or_failed_create_and_drop_leaves_replacement_alone() {
+        let shared = Shared::new(Arc::new(|| {}), 8);
+        let name = "h264 videotoolbox (direct)";
+        let setup = VideoSetup {
+            format: nightjar_core::sdp::VIDEO_FORMAT_H264,
+            width: 192,
+            height: 96,
+            fps: 60,
+            chroma_packing: 0,
+            logical_width: 192,
+            logical_height: 96,
+            color_space: 1,
+            color_range: 0,
+        };
+        let mut direct = VtDirect::new(VtCodec::H264, setup, Arc::clone(&shared));
+
+        shared.set_decoder(name.into(), Some(VtAcceleration::Hardware));
+        direct.reset_session();
+        assert_eq!(
+            super::super::lock(&shared.decoder).vt_acceleration,
+            Some(VtAcceleration::Unknown)
+        );
+        assert_eq!(
+            direct.submit_frame(&Frame::default()).unwrap(),
+            DecodeStatus::NeedIdr
+        );
+
+        shared.set_decoder(name.into(), Some(VtAcceleration::Hardware));
+        assert!(direct.create_session(&[]).is_err());
+        assert_eq!(
+            super::super::lock(&shared.decoder).vt_acceleration,
+            Some(VtAcceleration::Unknown)
+        );
+        assert!(direct.session.is_none());
+
+        shared.set_decoder("FFmpeg".into(), None);
+        drop(direct);
+        let decoder = super::super::lock(&shared.decoder);
+        assert_eq!(decoder.name, "FFmpeg");
+        assert_eq!(decoder.vt_acceleration, None);
+    }
 
     #[test]
     fn stall_clock_is_cleared_only_on_decoded_frame_progress() {

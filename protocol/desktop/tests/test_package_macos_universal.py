@@ -8,9 +8,11 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 DESKTOP_DIR = TESTS_DIR.parent
@@ -26,6 +28,7 @@ def _load_module(name: str, path: Path):
 
 
 _load_module("macos_dmg", DESKTOP_DIR / "macos_dmg.py")
+pkg_macos = _load_module("package_macos", DESKTOP_DIR / "package-macos.py")
 pkg_univ = _load_module("package_macos_universal", DESKTOP_DIR / "package-macos-universal.py")
 verify_mod = _load_module("verify_macos_bundle", TESTS_DIR / "verify_macos_bundle.py")
 
@@ -116,6 +119,12 @@ class PackageMacosUniversalTest(unittest.TestCase):
     def test_merge_bundles_combines_shared_macho_and_preserves_arm64_kosmickrisp(self):
         arm = _make_bundle(self.root, "arm64", min_os="13.0", with_kosmickrisp=True)
         intel = _make_bundle(self.root, "x86_64", min_os="13.2", with_kosmickrisp=False)
+        networks = ("librltsnet.dylib", "libzt.dylib")
+        for app, arch in ((arm, "arm64"), (intel, "x86_64")):
+            for name in networks:
+                (app / "Contents/Frameworks" / name).write_bytes(MACHO_64_LE + arch.encode())
+                notice = app / "Contents/Resources/Licenses" / f"{name}.notices.txt"
+                notice.write_text(f"{arch} inventory", encoding="utf-8")
         out_app = self.root / "out" / "Nightjar.app"
         commands: list[list[str]] = []
 
@@ -145,7 +154,8 @@ class PackageMacosUniversalTest(unittest.TestCase):
         self.assertEqual(summary["version"], "7.4.0")
         self.assertEqual(
             sorted(summary["universal_macho"]),
-            ["Contents/Frameworks/libSDL3.0.dylib", "Contents/MacOS/nightjar", "Contents/MacOS/nightjar-usb-helper"],
+            ["Contents/Frameworks/libSDL3.0.dylib", "Contents/Frameworks/librltsnet.dylib",
+             "Contents/Frameworks/libzt.dylib", "Contents/MacOS/nightjar", "Contents/MacOS/nightjar-usb-helper"],
         )
         self.assertEqual(
             sorted(summary["arm64_only_macho"]),
@@ -162,6 +172,14 @@ class PackageMacosUniversalTest(unittest.TestCase):
 
         # Verify nested dylibs are signed before the bundle and strict verification runs last.
         sign_cmds = [c for c in commands if c[0] == "codesign" and "--force" in c]
+        refresh = next(i for i, cmd in enumerate(commands) if cmd[-2:] == ["universal", "--refresh"])
+        self.assertLess(refresh, commands.index(sign_cmds[-1]))
+        for name in networks:
+            signed = next(c for c in sign_cmds if c[-1].endswith(name))
+            self.assertLess(commands.index(signed), refresh)
+            notice = out_app / "Contents/Resources/Licenses" / f"{name}.notices.txt"
+            for arch in ("arm64", "x86_64"):
+                self.assertIn(f"{arch} inventory", notice.read_text(encoding="utf-8"))
         self.assertTrue(any(c[-1].endswith("libSDL3.0.dylib") for c in sign_cmds))
         self.assertTrue(any(c[-1].endswith("libvulkan_kosmickrisp.dylib") for c in sign_cmds))
         # The USB helper is signed under its own name, the last thing before the bundle.
@@ -240,6 +258,37 @@ class PackageMacosUniversalTest(unittest.TestCase):
         self.assertIn("UDZO", recorded[1])
         self.assertEqual(recorded[2][:2], ["hdiutil", "verify"])
 
+    def test_a_busy_disk_image_is_tried_again_and_a_broken_one_ends_the_run(self):
+        app = _make_bundle(self.root, "arm64")
+        renamed = self.root / "Nightjar.app"
+        app.rename(renamed)
+        for busy, ends in ((2, False), (99, True)):
+            with self.subTest(busy=busy):
+                tries: list[int] = []
+                pauses: list[float] = []
+
+                def fake_run(cmd: list[str]) -> None:
+                    if cmd[0] == "ditto":
+                        shutil.copytree(cmd[1], cmd[2])
+                    elif cmd[:2] == ["hdiutil", "create"]:
+                        tries.append(1)
+                        if len(tries) <= busy:
+                            raise subprocess.CalledProcessError(1, cmd)
+                        Path(cmd[-1]).write_bytes(b"fake-udzo-dmg")
+
+                out = self.root / f"dist-{busy}" / "Nightjar.dmg"
+                make = lambda: pkg_univ.create_dmg(
+                    renamed, out, run_cmd=fake_run, symlink_fn=lambda *_: None, setfile_bin=None, sleep=pauses.append
+                )
+                if ends:
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        make()
+                    self.assertFalse(out.exists())
+                    self.assertEqual((len(tries), len(pauses)), (5, 4))
+                else:
+                    self.assertEqual(make(), out)
+                    self.assertEqual((len(tries), len(pauses)), (3, 2))
+
     def test_verify_bundle_expected_slices_for_universal_and_single_arch(self):
         self.assertEqual(
             verify_mod.expected_slices("nightjar", "universal", executable=True),
@@ -265,6 +314,47 @@ class PackageMacosUniversalTest(unittest.TestCase):
             verify_mod.expected_slices("libSDL3.0.dylib", "x86_64", executable=False),
             {"x86_64"},
         )
+
+    def test_macos_info_plist_disables_game_mode_and_passes_bundle_validation(self):
+        info = pkg_macos.build_info_plist("8.0.1", (13, 0, 0))
+        self.assertEqual(info["LSApplicationCategoryType"], "public.app-category.utilities")
+        self.assertIs(info["LSSupportsGameMode"], False)
+        self.assertIs(info["GCSupportsGameMode"], False)
+        verify_mod.validate_info_plist(info)
+
+        bad_category = dict(info, LSApplicationCategoryType="public.app-category.games")
+        with self.assertRaisesRegex(ValueError, "games LSApplicationCategoryType"):
+            verify_mod.validate_info_plist(bad_category)
+
+        missing_ls_flag = dict(info)
+        missing_ls_flag.pop("LSSupportsGameMode")
+        with self.assertRaisesRegex(ValueError, "LSSupportsGameMode=False"):
+            verify_mod.validate_info_plist(missing_ls_flag)
+
+        enabled_gc_flag = dict(info, GCSupportsGameMode=True)
+        with self.assertRaisesRegex(ValueError, "GCSupportsGameMode=False"):
+            verify_mod.validate_info_plist(enabled_gc_flag)
+
+    def test_only_distributed_bundles_remap_cargo_paths(self):
+        target = Path("target")
+        with mock.patch.object(pkg_macos, "output", return_value="sysroot") as output:
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+                debug = pkg_macos.macos_cargo_command(debug=True, triple=None, target_root=target)
+            output.assert_not_called()
+            self.assertNotIn("--config", debug)
+            self.assertNotIn("--target", debug)
+            self.assertNotIn("--release", debug)
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+                ci_debug = pkg_macos.macos_cargo_command(debug=True, triple=None, target_root=target)
+                ci_release = pkg_macos.macos_cargo_command(debug=False, triple=None, target_root=target)
+            fast_ui = ["--config", "profile.dev.package.nightjar-desktop-ui.opt-level=0"]
+            self.assertEqual(ci_debug, debug + fast_ui)
+            self.assertNotIn(fast_ui[1], ci_release)
+            triple = "x86_64-apple-darwin"
+            release = pkg_macos.macos_cargo_command(debug=False, triple=triple, target_root=target)
+            self.assertEqual(release[release.index("--target") + 1], triple)
+            self.assertIn("--release", release)
+            self.assertIn("--remap-path-prefix=sysroot=/rust", release[release.index("--config") + 1])
 
 
 if __name__ == "__main__":

@@ -36,6 +36,7 @@ public final class PyroWaveDecoderRenderer {
     private String driverStatus = "";
     private volatile long lastSubmissionDurationNs;
     private volatile float lastRecordLossPercent;
+    private volatile boolean pictureShown;
     private final long[] eventBuf = new long[128 * FrameLatencyStats.PYROWAVE_EVENT_STRIDE];
     // Native work that changes or needs the renderer (submit, early chunks, event polling, HDR and Frame Warp
     // setup) runs under nativeLock; the object monitor guards only the cheap state the getters read (handle,
@@ -100,6 +101,12 @@ public final class PyroWaveDecoderRenderer {
     static final int DRIVER_NOT_VULKAN = 14;
     static final int DRIVER_STREAM_FAILED = 100;
     private static final int PROBE_FAILED = 9;
+    /** How a picture reaches the screen, as direct_screen.h numbers it: through Android's queue. */
+    static final int SCREEN_QUEUED = 0;
+    /** On a layer of Nightjar's own, straight to the screen; the queue where that does not work. */
+    static final int SCREEN_DIRECT = 1;
+    /** Drawn into the picture on screen. */
+    static final int SCREEN_FRONT_BUFFER = 2;
     private static final Object DRIVER_LOG_LOCK = new Object();
     private static String loggedDriverFailure;
     // Mirrors the process-wide native readiness cache so repeated queries skip GpuDriverStore.beginUse/endUse commit() fsyncs.
@@ -269,19 +276,22 @@ public final class PyroWaveDecoderRenderer {
     /**
      * pacingMode is FramePacingPolicy.pyroWaveMode's. topRefreshRate is the display's highest refresh
      * rate, read only with the PC's frame times (Real VRR): frames are then shown no closer than one
-     * refresh at it. 0 leaves that open.
+     * refresh at it. 0 leaves that open. screen is one of SCREEN_*; atOnce shows a picture on the first refresh it can make
+     * instead of holding it for its own. frameGenApi is MoonBridge.frameGenApi() with frame generation, else 0.
      */
     boolean setup(Surface surface, int format, int width, int height, int fps, float displayRefreshRate,
                   float topRefreshRate, int pacingMode, boolean fullRange, boolean stretch,
                   UpscalingPolicy.Mode upscaling, int sharpness,
-                  Context context, boolean maxClocks, boolean preacquire) {
+                  Context context, boolean maxClocks, boolean preacquire, int screen, boolean atOnce,
+                  long frameGenApi) {
         DecoderPerformanceHints hintsToAwait;
         boolean result;
         synchronized (nativeLock) {
             synchronized (this) {
                 hintsToAwait = cleanupLocked(null);
                 result = setupLocked(surface, format, width, height, fps, displayRefreshRate, topRefreshRate,
-                        pacingMode, fullRange, stretch, upscaling, sharpness, context, maxClocks, preacquire);
+                        pacingMode, fullRange, stretch, upscaling, sharpness, context, maxClocks, preacquire, screen, atOnce,
+                        frameGenApi);
             }
         }
         if (hintsToAwait != null) hintsToAwait.awaitClosed();
@@ -291,7 +301,8 @@ public final class PyroWaveDecoderRenderer {
     private boolean setupLocked(Surface surface, int format, int width, int height, int fps, float displayRefreshRate,
                                 float topRefreshRate, int pacingMode, boolean fullRange, boolean stretch,
                                 UpscalingPolicy.Mode upscaling, int sharpness,
-                                Context context, boolean maxClocks, boolean preacquire) {
+                                Context context, boolean maxClocks, boolean preacquire, int screen,
+                                boolean atOnce, long frameGenApi) {
         if (!LIBRARY_LOADED || surface == null || !surface.isValid()) return false;
         driverContext = context.getApplicationContext();
         customDriver = GpuDriverStore.isSupported() ? GpuDriverStore.selected(context) : null;
@@ -310,7 +321,7 @@ public final class PyroWaveDecoderRenderer {
                 handle = nativeCreate(surface, width, height, fps, displayRefreshRate, topRefreshRate, pacingMode,
                         (format & MoonBridge.VIDEO_FORMAT_MASK_YUV444) != 0,
                         (format & MoonBridge.VIDEO_FORMAT_MASK_10BIT) != 0, fullRange, stretch,
-                        upscaleMode(upscaling), SgsrConstants.edgeSharpness(sharpness), preacquire,
+                        upscaleMode(upscaling), SgsrConstants.edgeSharpness(sharpness), preacquire, screen, atOnce, frameGenApi,
                         customDriver != null ? context.getApplicationInfo().nativeLibraryDir : null,
                         customDriver != null ? customDriver.directory.getAbsolutePath() + File.separator : null,
                         customDriver != null ? customDriver.libraryName : null);
@@ -362,6 +373,26 @@ public final class PyroWaveDecoderRenderer {
         synchronized (nativeLock) {
             frameWarp = handle != 0 && api != 0 && nativeSetFrameWarp(handle, api);
             return frameWarp;
+        }
+    }
+
+    /** Frame generation's numbers for {@link DeviceFrameGeneration#update}; false without a renderer. */
+    boolean takeFrameGen(long[] numbers) {
+        synchronized (nativeLock) {
+            return handle != 0 && nativeTakeFrameGen(handle, numbers);
+        }
+    }
+
+    void setFrameGenPaused(boolean paused) {
+        synchronized (nativeLock) {
+            if (handle != 0) nativeSetFrameGenPaused(handle, paused);
+        }
+    }
+
+    /** As {@link VulkanRendererBridge#setFrameGenMethod}. */
+    void setFrameGenMethod(int method) {
+        synchronized (nativeLock) {
+            if (handle != 0) nativeSetFrameGenMethod(handle, method);
         }
     }
 
@@ -456,8 +487,22 @@ public final class PyroWaveDecoderRenderer {
             if (n == 0) break;
             int count = n < 0 ? -n : n;
             stats.applyPyroWaveEvents(eventBuf, count, System.nanoTime());
+            if (!pictureShown && showsPicture(eventBuf, count)) pictureShown = true;
             if (n > 0) break;
         }
+    }
+
+    /** Whether one of these events is a picture given to the screen: a newer one may replace it before that. */
+    static boolean showsPicture(long[] events, int eventCount) {
+        for (int i = 0; i < eventCount; i++) {
+            int base = i * FrameLatencyStats.PYROWAVE_EVENT_STRIDE;
+            if (events[base] == FrameLatencyStats.PYROWAVE_EVENT_QUEUED && (events[base + 3] & 1L) != 0) return true;
+        }
+        return false;
+    }
+
+    synchronized boolean hasShownPicture() {
+        return pictureShown || (handle != 0 && nativeHasShownPicture(handle));
     }
 
     private static boolean setSubmissionThreadPriority(int priority) {
@@ -527,6 +572,18 @@ public final class PyroWaveDecoderRenderer {
 
     synchronized boolean hasMaxClocks() {
         return maxClocksContext != null;
+    }
+
+    synchronized boolean isFrontBufferActive() {
+        return handle != 0 && nativeIsFrontBufferActive(handle);
+    }
+
+    /**
+     * Whether the video surface itself holds the picture, for a caller about to read it. A picture shown directly is on a
+     * layer above the surface: this has the next one drawn into the surface too and waits for it briefly.
+     */
+    synchronized boolean pictureInWindow() {
+        return handle == 0 || nativePictureInWindow(handle);
     }
 
     synchronized String getPresentMode() {
@@ -625,8 +682,10 @@ public final class PyroWaveDecoderRenderer {
         return early[1] > 0 ? line + String.format(Locale.US, " | %.0f pushed whole", early[1]) : line;
     }
 
-    synchronized float getLastRecordLossPercent() {
-        return handle != 0 ? lastRecordLossPercent : 0;
+    // Read after every submit. Cleanup clears the volatile value, so there is no handle to
+    // protect here and no need to wait for pictureInWindow() to release the monitor.
+    float getLastRecordLossPercent() {
+        return lastRecordLossPercent;
     }
 
     void setHdrMode(boolean enabled, byte[] metadata) {
@@ -639,6 +698,71 @@ public final class PyroWaveDecoderRenderer {
     void setTransfer(boolean hlg) {
         synchronized (nativeLock) {
             if (handle != 0) nativeSetTransfer(handle, hlg);
+        }
+    }
+
+    /** The magnifier to draw over each picture, {@link MagnifierLens#CLOSED} for none. */
+    void setLens(MagnifierLens lens) {
+        synchronized (nativeLock) {
+            if (handle != 0) {
+                nativeSetLens(handle, lens.x, lens.y, lens.width, lens.height, lens.spotX, lens.spotY, lens.zoom);
+            }
+        }
+    }
+
+    static final int LUT_STATUS_NONE = 0;
+    static final int LUT_STATUS_UPLOADED = 1;
+    static final int LUT_STATUS_ACTIVE = 2;
+    static final int LUT_STATUS_FAILED = 3;
+
+    boolean setColorLut(int size, float[] domainMin, float[] domainMax, byte[] rgba16f,
+                        boolean forHdr, boolean enabled, long revision) {
+        synchronized (nativeLock) {
+            if (handle == 0) return false;
+            nativeSetColorLut(handle, size, domainMin, domainMax, rgba16f, forHdr, enabled, revision);
+            return true;
+        }
+    }
+
+    void setColorLutEnabled(boolean enabled) {
+        synchronized (nativeLock) {
+            if (handle != 0) nativeSetColorLutEnabled(handle, enabled);
+        }
+    }
+
+    boolean clearColorLut(long revision) {
+        synchronized (nativeLock) {
+            if (handle == 0) return false;
+            nativeClearColorLut(handle, revision);
+            return true;
+        }
+    }
+
+    /**
+     * Instant atomic packed {@code (revision << 2) | (state & 3)} status read (never blocks),
+     * or {@code -1L} if the native presenter handle is closed.
+     */
+    long getColorLutStatusPacked() {
+        synchronized (nativeLock) {
+            return handle != 0 ? nativeColorLutStatusPacked(handle) : -1L;
+        }
+    }
+
+    long getColorLutStatusRevision() {
+        synchronized (nativeLock) {
+            return handle != 0 ? nativeColorLutStatusRevision(handle) : 0;
+        }
+    }
+
+    int getColorLutStatusState() {
+        synchronized (nativeLock) {
+            return handle != 0 ? nativeColorLutStatusState(handle) : LUT_STATUS_NONE;
+        }
+    }
+
+    boolean isColorLutActive() {
+        synchronized (nativeLock) {
+            return handle != 0 && nativeIsColorLutActive(handle);
         }
     }
 
@@ -705,8 +829,8 @@ public final class PyroWaveDecoderRenderer {
     private static native long nativeCreate(Surface surface, int width, int height, int fps, float displayRefreshRate,
                                            float topRefreshRate, int pacingMode,
                                            boolean chroma444, boolean tenBit, boolean fullRange, boolean stretch,
-                                           int upscale, float edgeSharpness, boolean preacquire,
-                                           String hooks, String directory, String name);
+                                           int upscale, float edgeSharpness, boolean preacquire, int screen,
+                                           boolean atOnce, long frameGenApi, String hooks, String directory, String name);
     private static native String nativeGetDriver(long handle);
     private static native int nativeGetUpscalingReason(long handle);
     private static native boolean nativeSetGpuMaxClocks(boolean enabled);
@@ -722,7 +846,10 @@ public final class PyroWaveDecoderRenderer {
     private static native int nativePollRenderedFrames(long handle, long[] out);
     private static native int nativeGetLastGpuDecodeUs(long handle);
     private static native float[] nativeGetWaits(long handle);
+    private static native boolean nativeHasShownPicture(long handle);
+    private static native boolean nativeIsFrontBufferActive(long handle);
     private static native String nativeGetPresentMode(long handle);
+    private static native boolean nativePictureInWindow(long handle);
     private static native void nativeSubmitChunks(long handle, byte[] data, int length, boolean first);
     private static native void nativeSubmitChunksDirect(long handle, ByteBuffer data, int length, boolean first);
     private static native void nativeSubmitChunksRaw(long handle, long dataPtr, int length, boolean first);
@@ -731,6 +858,19 @@ public final class PyroWaveDecoderRenderer {
     private static native void nativeSetHdrMode(long handle, boolean enabled, byte[] metadata);
     private static native void nativeSetTransfer(long handle, boolean hlg);
     private static native boolean nativeSetFrameWarp(long handle, long api);
+    private static native boolean nativeTakeFrameGen(long handle, long[] numbers);
+    private static native void nativeSetFrameGenPaused(long handle, boolean paused);
+    private static native void nativeSetFrameGenMethod(long handle, int method);
+    private static native void nativeSetLens(long handle, float x, float y, float width, float height,
+                                             float spotX, float spotY, float zoom);
+    private static native void nativeSetColorLut(long handle, int size, float[] domainMin, float[] domainMax,
+                                                 byte[] rgba16f, boolean forHdr, boolean enabled, long revision);
+    private static native void nativeSetColorLutEnabled(long handle, boolean enabled);
+    private static native void nativeClearColorLut(long handle, long revision);
+    private static native long nativeColorLutStatusPacked(long handle);
+    private static native long nativeColorLutStatusRevision(long handle);
+    private static native int nativeColorLutStatusState(long handle);
+    private static native boolean nativeIsColorLutActive(long handle);
     private static native void nativeDrain(long handle);
     private static native void nativeDestroy(long handle);
 }

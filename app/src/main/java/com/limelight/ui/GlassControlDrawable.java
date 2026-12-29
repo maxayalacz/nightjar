@@ -35,11 +35,12 @@ final class GlassControlDrawable extends Drawable {
          * A key on a keyboard over the stream: its own opaque fill, so its label reads over any game whatever the panel
          * lets through. Selected (a held modifier) it takes the selected tint.
          */
-        KEY
+        KEY,
+        SWITCH
     }
 
     private final Kind kind;
-    private final float radius;
+    private float radius;
     private final float ringWidth;
     private final float gapWidth;
     private int fillColor;
@@ -50,7 +51,7 @@ final class GlassControlDrawable extends Drawable {
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF rect = new RectF();
-    private boolean focused, checked, active;
+    private boolean focused, checked, active, held;
 
     private float fillOpacity = 1f;
 
@@ -68,10 +69,6 @@ final class GlassControlDrawable extends Drawable {
     }
 
     /** The fill at rest and the rim's top colour: for a test. */
-    int restFill() {
-        return fillColor;
-    }
-
     int restRimTop() {
         return rimTop;
     }
@@ -81,8 +78,8 @@ final class GlassControlDrawable extends Drawable {
         this.radius = radius;
         android.content.res.Resources res = context.getResources();
         boolean highContrast = AppTheme.isHighContrast(context);
-        ringWidth = res.getDimension(highContrast ? R.dimen.nj_hc_focus_ring_width : R.dimen.dialog_button_ring);
-        gapWidth = res.getDimension(R.dimen.dialog_button_gap) - ringWidth / 2f;
+        ringWidth = res.getDimension(highContrast ? R.dimen.nj_hc_focus_ring_width : R.dimen.glass_ring_width);
+        gapWidth = res.getDimension(R.dimen.glass_ring_gap) + ringWidth / 2f;
         lift = kind == Kind.ROW ? MaterialColors.getColor(context, androidx.appcompat.R.attr.colorControlHighlight, 0)
                 : ResourcesCompat.getColor(res, R.color.nj_focus_fill_lift, null);
         rim.setStyle(Paint.Style.STROKE);
@@ -161,9 +158,9 @@ final class GlassControlDrawable extends Drawable {
         boolean nowFocused = false, nowChecked = false, nowActive = false;
         for (int s : state) {
             if (s == android.R.attr.state_focused) nowFocused = true;
-            else if (s == android.R.attr.state_checked) nowChecked = true;
+            else if (s == android.R.attr.state_checked) nowChecked = kind != Kind.SWITCH;
             // A key's selection is its modifier held: a button that is not checkable says it so.
-            else if (s == android.R.attr.state_selected && kind == Kind.KEY) nowChecked = true;
+            else if (s == android.R.attr.state_selected && (kind == Kind.KEY || kind == Kind.ROW)) nowChecked = true;
             else if (s == android.R.attr.state_pressed || s == android.R.attr.state_hovered) nowActive = true;
         }
         if (nowFocused == focused && nowChecked == checked && nowActive == active) return false;
@@ -184,7 +181,7 @@ final class GlassControlDrawable extends Drawable {
     }
 
     int fillNow() {
-        int base = checked ? checkedFill : fillColor;
+        int base = checked || held ? checkedFill : fillColor;
         return focused || active ? ColorUtils.compositeColors(lift, base) : base;
     }
 
@@ -236,5 +233,24 @@ final class GlassControlDrawable extends Drawable {
     @Override
     public int getOpacity() {
         return PixelFormat.TRANSLUCENT;
+    }
+
+    void setHeld(boolean held) {
+        this.held = held;
+        invalidateSelf();
+    }
+
+    void setRadius(float radius) {
+        if (this.radius == radius) return;
+        this.radius = radius;
+        invalidateSelf();
+    }
+
+    int restFill() {
+        return fillColor;
+    }
+
+    int restRim() {
+        return rimTop;
     }
 }

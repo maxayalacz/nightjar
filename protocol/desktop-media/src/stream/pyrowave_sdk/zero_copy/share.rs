@@ -9,8 +9,8 @@ use sdl3_sys::everything::*;
 use super::super::queue::{QueueSlot, RendererCompute};
 use super::super::{DeviceQueueInfo, SharedDeviceCreateInfo};
 use super::{
-    driver_of, Chain, Features, COMPUTE_FAMILY, COMPUTE_INDEX, COMPUTE_QUEUE, DEVICE, FEATURES_PROPERTY, INSTANCE,
-    PHYSICAL_DEVICE, QUEUE, QUEUE_FAMILY, QUEUE_LOCK,
+    COMPUTE_FAMILY, COMPUTE_INDEX, COMPUTE_QUEUE, Chain, DEVICE, FEATURES_PROPERTY, FLOW_FAMILY,
+    FLOW_QUEUE, Features, INSTANCE, PHYSICAL_DEVICE, QUEUE, QUEUE_FAMILY, QUEUE_LOCK, driver_of,
 };
 
 /// The renderer's Vulkan device as the patched SDL shares it, and the features it was made with.
@@ -26,6 +26,14 @@ pub struct SdlVulkan {
     pub features: Features,
     /// The queue SDL made for PyroWave's decodes beside its own (`COMPUTE_QUEUE_PROPERTY`).
     pub compute: RendererCompute,
+    /// The queue SDL made for frame generation's optical flow (`OPTICAL_FLOW_PROPERTY`).
+    pub flow: Option<FlowQueue>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FlowQueue {
+    pub queue: vk::Queue,
+    pub family: u32,
 }
 
 impl SdlVulkan {
@@ -49,14 +57,24 @@ impl SdlVulkan {
         }
         // SAFETY: Caller guarantees `props` is a live SDL properties group.
         unsafe {
-            let handles = [INSTANCE, PHYSICAL_DEVICE, DEVICE, QUEUE, QUEUE_LOCK].map(|name| SDL_GetPointerProperty(props, name.as_ptr(), ptr::null_mut()));
-            if handles.iter().any(|handle| handle.is_null()) || !SDL_HasProperty(props, QUEUE_FAMILY.as_ptr()) {
-                return Err("this SDL does not share its Vulkan device (the Nightjar SDL patch is missing)".into());
+            let handles = [INSTANCE, PHYSICAL_DEVICE, DEVICE, QUEUE, QUEUE_LOCK]
+                .map(|name| SDL_GetPointerProperty(props, name.as_ptr(), ptr::null_mut()));
+            if handles.iter().any(|handle| handle.is_null())
+                || !SDL_HasProperty(props, QUEUE_FAMILY.as_ptr())
+            {
+                return Err(
+                    "this SDL does not share its Vulkan device (the Nightjar SDL patch is missing)"
+                        .into(),
+                );
             }
             if !SDL_HasProperty(props, FEATURES_PROPERTY.as_ptr()) {
-                return Err("the renderer's Vulkan device was created without the decoders' features".into());
+                return Err(
+                    "the renderer's Vulkan device was created without the decoders' features"
+                        .into(),
+                );
             }
-            let features = Features(SDL_GetNumberProperty(props, FEATURES_PROPERTY.as_ptr(), 0) as u32);
+            let features =
+                Features(SDL_GetNumberProperty(props, FEATURES_PROPERTY.as_ptr(), 0) as u32);
             Ok(Self {
                 instance: vk::Instance::from_raw(handles[0] as u64),
                 physical_device: vk::PhysicalDevice::from_raw(handles[1] as u64),
@@ -66,6 +84,7 @@ impl SdlVulkan {
                 lock: handles[4].cast(),
                 features,
                 compute: compute_of(props),
+                flow: flow_of(props),
             })
         }
     }
@@ -74,7 +93,14 @@ impl SdlVulkan {
     /// `Features::video`); the error names the ones it lacks.
     pub fn require(&self, needed: Features) -> Result<(), String> {
         let missing = needed.without(self.features);
-        if missing.is_empty() { Ok(()) } else { Err(format!("the renderer's Vulkan device was created without {}", missing.names().join(", "))) }
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "the renderer's Vulkan device was created without {}",
+                missing.names().join(", ")
+            ))
+        }
     }
 }
 
@@ -93,10 +119,35 @@ pub(super) unsafe fn compute_of(props: SDL_PropertiesID) -> RendererCompute {
         let queue = SDL_GetPointerProperty(props, COMPUTE_QUEUE.as_ptr(), ptr::null_mut());
         // The patch takes the first free queue of a family, beside at most one of its own (index 1).
         match (u32::try_from(family), queue.is_null(), index) {
-            (Ok(family), false, 0..=1) => RendererCompute::Queue(vk::Queue::from_raw(queue as u64), QueueSlot { family, index: index as u32 }),
+            (Ok(family), false, 0..=1) => RendererCompute::Queue(
+                vk::Queue::from_raw(queue as u64),
+                QueueSlot {
+                    family,
+                    index: index as u32,
+                },
+            ),
             _ => RendererCompute::None,
         }
     }
+}
+
+/// The optical flow queue the device of `props` was made with.
+///
+/// # Safety
+/// `props` must be a live properties group.
+pub(super) unsafe fn flow_of(props: SDL_PropertiesID) -> Option<FlowQueue> {
+    // SAFETY: Caller guarantees `props` is a live SDL properties group.
+    let (queue, family) = unsafe {
+        (
+            SDL_GetPointerProperty(props, FLOW_QUEUE.as_ptr(), ptr::null_mut()),
+            SDL_GetNumberProperty(props, FLOW_FAMILY.as_ptr(), -1),
+        )
+    };
+    let family = u32::try_from(family).ok().filter(|_| !queue.is_null())?;
+    Some(FlowQueue {
+        queue: vk::Queue::from_raw(queue as u64),
+        family,
+    })
 }
 
 /// SDL's `vkGetInstanceProcAddr`, from the Vulkan loader the GPU device was made with.
@@ -138,13 +189,25 @@ pub struct ShareInfo {
 
 impl ShareInfo {
     /// With `compute`, the compute queue (and where it is) the decodes run on.
-    pub fn new(sdl: &SdlVulkan, get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr, compute: Option<(vk::Queue, QueueSlot)>) -> Box<Self> {
-        let graphics = DeviceQueueInfo { queue: sdl.queue, family_index: sdl.family, index: 0 };
+    pub fn new(
+        sdl: &SdlVulkan,
+        get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
+        compute: Option<(vk::Queue, QueueSlot)>,
+    ) -> Box<Self> {
+        let graphics = DeviceQueueInfo {
+            queue: sdl.queue,
+            family_index: sdl.family,
+            index: 0,
+        };
         let mut info = Box::new(Self {
             app: vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3),
             instance: vk::InstanceCreateInfo::default(),
             priorities: [1.0; 2],
-            queue_infos: [vk::DeviceQueueCreateInfo { queue_family_index: sdl.family, queue_count: 1, ..Default::default() }; 2],
+            queue_infos: [vk::DeviceQueueCreateInfo {
+                queue_family_index: sdl.family,
+                queue_count: 1,
+                ..Default::default()
+            }; 2],
             chain: Chain::default(),
             device: vk::DeviceCreateInfo::default(),
             queues: [graphics; 2],
@@ -164,13 +227,21 @@ impl ShareInfo {
         });
         let mut families = 1;
         if let Some((queue, slot)) = compute {
-            info.queues[1] = DeviceQueueInfo { queue, family_index: slot.family, index: slot.index };
+            info.queues[1] = DeviceQueueInfo {
+                queue,
+                family_index: slot.family,
+                index: slot.index,
+            };
             info.create.queue_info_count = 2;
             if slot.family == sdl.family {
                 // A second queue of SDL's family: its create info has both.
                 info.queue_infos[0].queue_count = slot.index + 1;
             } else {
-                info.queue_infos[1] = vk::DeviceQueueCreateInfo { queue_family_index: slot.family, queue_count: slot.index + 1, ..Default::default() };
+                info.queue_infos[1] = vk::DeviceQueueCreateInfo {
+                    queue_family_index: slot.family,
+                    queue_count: slot.index + 1,
+                    ..Default::default()
+                };
                 families = 2;
             }
         }

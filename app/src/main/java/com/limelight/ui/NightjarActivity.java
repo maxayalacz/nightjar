@@ -1,13 +1,18 @@
 package com.limelight.ui;
 
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.Bundle;
 import android.preference.PreferenceManager;
+import android.window.OnBackInvokedDispatcher;
 
+import androidx.annotation.RequiresApi;
 import androidx.appcompat.app.AppCompatActivity;
 
+import com.limelight.binding.input.haptics.RumbleUsbPermission;
 import com.limelight.preferences.LinkGate;
 import com.limelight.preferences.PairLinkActivity;
+import com.limelight.update.UpdateInstallReceiver;
 
 /** Applies appearance before views or restored fragments are created, including on deep links. */
 public abstract class NightjarActivity extends AppCompatActivity {
@@ -75,6 +80,7 @@ public abstract class NightjarActivity extends AppCompatActivity {
         AppTheme.apply(this);
         com.limelight.utils.UiHelper.disableAllActivityTransitions(this);
         super.onCreate(state);
+        InterfaceSounds.follow(getWindow());
         form = GlassForm.of(this);
     }
 
@@ -124,6 +130,24 @@ public abstract class NightjarActivity extends AppCompatActivity {
             return;
         }
         super.finish();
+    }
+
+    /** From Android 14 on the pages get Back here and never as a key. */
+    @Override
+    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
+    public OnBackInvokedDispatcher getOnBackInvokedDispatcher() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return super.getOnBackInvokedDispatcher();
+        if (backSounds == null) backSounds = new BackSounds(super.getOnBackInvokedDispatcher(), own -> InterfaceSounds.back(this, own));
+        return backSounds;
+    }
+
+    private BackSounds backSounds;
+
+    /** What Android calls for a Back that nothing on the page took. */
+    @Override
+    public void finishAfterTransition() {
+        super.finishAfterTransition();
+        InterfaceSounds.closed(this);
     }
 
     /** The form this screen was laid out for. */
@@ -202,6 +226,11 @@ public abstract class NightjarActivity extends AppCompatActivity {
         hideBarsOnForcedTelevision();
         if (!(this instanceof PairLinkActivity)) LinkGate.showWaiting(this);
         PortalBackgroundHelper.onResume(this);
+        UpdateInstallReceiver.screenResumed(this);
+        if (shellDestination != null) {
+            if (rumblePermission == null) rumblePermission = new RumbleUsbPermission(this);
+            rumblePermission.resume();
+        }
     }
 
     /**
@@ -216,6 +245,8 @@ public abstract class NightjarActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         PortalBackgroundHelper.onPause(this);
+        UpdateInstallReceiver.screenPaused();
+        if (rumblePermission != null) rumblePermission.pause();
         dpadEchoes.reset();
         resetTriggers();
         super.onPause();
@@ -229,6 +260,8 @@ public abstract class NightjarActivity extends AppCompatActivity {
 
     private final DpadEchoFilter dpadEchoes = new DpadEchoFilter();
 
+    /** Asks for the USB access a controller's rumble needs, on the pages with the shell bar. */
+    private RumbleUsbPermission rumblePermission;
     /** The shell bar's destination this screen belongs to, once {@link ShellBar#install} put the bar on it. */
     private ShellBar.Destination shellDestination;
     /** L1/R1 or L2/R2 has opened another destination and this screen has not come back since: a second press waits. */
@@ -251,7 +284,10 @@ public abstract class NightjarActivity extends AppCompatActivity {
     private int blockingOverlays;
 
     void setShellDestination(ShellBar.Destination destination) {
+        boolean first = shellDestination == null;
         shellDestination = destination;
+        // Games and Work switch on the page they are on: the pull that did it is still the same pull, also on its other channel.
+        if (!first) return;
         shoulderStepping = false;
         resetTriggers();
     }

@@ -1,12 +1,60 @@
 package com.limelight.binding.video;
 
+import com.limelight.preferences.DirectToScreen;
 import com.limelight.preferences.PreferenceConfiguration;
 
 import org.junit.Test;
 
-import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.*;
 
 public class MediaCodecVulkanHelperTest {
+    @Test
+    public void frontBufferNeedsExplicitVulkanAndLowestLatencyWithoutVrr() {
+        PreferenceConfiguration prefs = new PreferenceConfiguration();
+        prefs.framePacing = PreferenceConfiguration.FRAME_PACING_MIN_LATENCY;
+        prefs.vulkanRender = true;
+        assertFalse(MediaCodecVulkanHelper.wantsFrontBuffer(prefs, false));
+        assertFalse(MediaCodecVulkanHelper.wantsFrontBuffer(prefs, true));
+        prefs.directToScreen = DirectToScreen.FASTEST;
+        assertTrue(MediaCodecVulkanHelper.wantsFrontBuffer(prefs, false));
+        prefs.vulkanRender = false;
+        assertTrue(MediaCodecVulkanHelper.wantsFrontBuffer(prefs, true));
+        assertFalse(MediaCodecVulkanHelper.wantsFrontBuffer(prefs, false));
+        prefs.vulkanRender = true;
+        prefs.vrr = true;
+        assertFalse(MediaCodecVulkanHelper.wantsFrontBuffer(prefs, true));
+        assertFalse(MediaCodecVulkanHelper.wantsFrontBuffer(prefs, false));
+        prefs.vrr = false;
+        for (int mode : new int[]{PreferenceConfiguration.FRAME_PACING_BALANCED,
+                PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS, PreferenceConfiguration.FRAME_PACING_CAP_FPS}) {
+            prefs.framePacing = mode;
+            assertFalse(MediaCodecVulkanHelper.wantsFrontBuffer(prefs, true));
+            assertFalse(MediaCodecVulkanHelper.wantsFrontBuffer(prefs, false));
+        }
+    }
+
+    @Test
+    public void pyroWaveGoesStraightToTheScreenUnlessTheSettingSaysOtherwise() {
+        PreferenceConfiguration prefs = new PreferenceConfiguration();
+        prefs.framePacing = PreferenceConfiguration.FRAME_PACING_BALANCED;
+        assertEquals(PyroWaveDecoderRenderer.SCREEN_DIRECT, MediaCodecVulkanHelper.pyroWaveScreen(prefs));
+        // Drawing into the picture on screen needs the lowest delay; the other pacings go straight to the screen.
+        prefs.directToScreen = DirectToScreen.FASTEST;
+        assertEquals(PyroWaveDecoderRenderer.SCREEN_DIRECT, MediaCodecVulkanHelper.pyroWaveScreen(prefs));
+        prefs.framePacing = PreferenceConfiguration.FRAME_PACING_MIN_LATENCY;
+        assertEquals(PyroWaveDecoderRenderer.SCREEN_FRONT_BUFFER, MediaCodecVulkanHelper.pyroWaveScreen(prefs));
+        prefs.directToScreen = DirectToScreen.OFF;
+        assertEquals(PyroWaveDecoderRenderer.SCREEN_QUEUED, MediaCodecVulkanHelper.pyroWaveScreen(prefs));
+    }
+
+    @Test
+    public void onlyOmxDecodersOnTheDirectPathAreSaidToReportFramesLate() {
+        assertTrue(MediaCodecVulkanHelper.scanoutNote("OMX.Nvidia.h265.decode").contains("when it leaves the screen"));
+        assertEquals("", MediaCodecVulkanHelper.scanoutNote("c2.qti.hevc.decoder"));
+        // The Vulkan renderer has its own present times.
+        assertEquals("", MediaCodecVulkanHelper.scanoutNote(null));
+    }
+
     @Test
     public void framePacingMapsToItsJitterPreset() {
         // Native JitterBuffer order: LowLatency 0, Balanced 1, Smooth 2, LowestLatency 3, Instant 4.

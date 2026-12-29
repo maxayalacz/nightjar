@@ -25,6 +25,7 @@ import com.limelight.Game;
 import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.ShortcutTrampoline;
+import com.limelight.computers.Away;
 import com.limelight.computers.ComputerDatabaseManager;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.wol.WakeOnLanSender;
@@ -118,8 +119,13 @@ public class PcWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    /** Builds the activity intent for opening the pinned PC's game library via {@link ShortcutTrampoline}. */
+    /** Builds the activity intent for opening the pinned PC's game library, whether or not a game runs there. */
     public static Intent buildOpenLibraryIntent(Context context, WidgetConfig config) {
+        return pcIntent(context, config).putExtra(ShortcutTrampoline.EXTRA_LIBRARY_ONLY, true);
+    }
+
+    /** The pinned PC through {@link ShortcutTrampoline}: its running game, else its library. */
+    private static Intent pcIntent(Context context, WidgetConfig config) {
         Intent intent = new Intent(context, ShortcutTrampoline.class);
         intent.setAction(Intent.ACTION_DEFAULT);
         intent.putExtra(AppView.UUID_EXTRA, config.computerUuid);
@@ -133,7 +139,7 @@ public class PcWidgetProvider extends AppWidgetProvider {
      * or resumes the running game / opens the PC's library otherwise.
      */
     public static Intent buildQuickLaunchIntent(Context context, WidgetConfig config) {
-        Intent intent = buildOpenLibraryIntent(context, config);
+        Intent intent = pcIntent(context, config);
         if (config.hasQuickApp()) {
             if (config.quickAppId != null && !config.quickAppId.isEmpty()) {
                 intent.putExtra(Game.EXTRA_APP_ID, config.quickAppId);
@@ -312,15 +318,16 @@ public class PcWidgetProvider extends AppWidgetProvider {
                     return;
                 }
                 if (!WakeTargets.hasMac(appContext, computer)) {
-                    showToast(appContext, appContext.getString(R.string.wol_fail));
+                    showToast(appContext, appContext.getString(R.string.widget_wake_no_mac));
                     return;
                 }
                 WakeOnLanSender.sendWolPacket(appContext, computer);
                 String label = (name != null && !name.isEmpty()) ? name : computer.displayName();
-                showToast(appContext, appContext.getString(R.string.widget_wake_sent, label));
+                showToast(appContext, appContext.getString(Away.wakeRarelyArrives(appContext, computer)
+                        ? R.string.widget_wake_away : R.string.widget_wake_sent, label));
             } catch (IOException | RuntimeException e) {
                 LimeLog.warning("Widget Wake-on-LAN failed: " + e.getMessage());
-                showToast(appContext, appContext.getString(R.string.wol_fail));
+                showToast(appContext, appContext.getString(R.string.widget_wake_failed));
             } finally {
                 if (pendingResult != null) {
                     pendingResult.finish();
@@ -329,6 +336,7 @@ public class PcWidgetProvider extends AppWidgetProvider {
         }, "WidgetWakeOnLan").start();
     }
 
+    // Android 12 and later cut a toast after two lines: the widget's are short in every language (TranslationResourcesTest).
     // The last toast the widget showed, so repeated taps do not stack the same words.
     private static String lastToastMessage;
     private static long lastToastAtMs;
@@ -341,6 +349,6 @@ public class PcWidgetProvider extends AppWidgetProvider {
             lastToastAtMs = now;
         }
         new Handler(Looper.getMainLooper()).post(
-                () -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show());
+                () -> Toast.makeText(context, message, Toast.LENGTH_LONG).show());
     }
 }

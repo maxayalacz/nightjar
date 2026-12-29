@@ -5,7 +5,7 @@
     <string name="settings_display_no_upscaling">Nessun upscaling</string>
     <string name="settings_section_audio">Audio</string>
     <string name="settings_section_streaming">Streaming</string>
-    <string name="settings_section_streaming_summary">Overlay, picture-in-picture e ripristino rete</string>
+    <string name="settings_section_streaming_summary">Overlay, video in finestra e ripristino rete</string>
     <string name="settings_category_refresh">Frequenza di aggiornamento</string>
     <string name="settings_category_image">Immagine</string>
     <string name="settings_category_pc_display">Display del PC</string>
@@ -13,7 +13,7 @@
     <string name="settings_category_keyboard">Tastiera</string>
     <string name="settings_category_diagnostics">Diagnostica</string>
     <string name="settings_needs_host_support">Richiede il supporto del PC</string>
-    <string name="settings_help_summary">Guida alla configurazione, istruzioni di associazione e soluzioni comuni.</string>
+    <string name="settings_help_summary">Guida alla configurazione, istruzioni di accoppiamento e soluzioni comuni.</string>
     <string name="settings_latency_benchmark_summary">Misura la latenza locale di decodifica e visualizzazione video di questo dispositivo senza collegarti a un PC.</string>
     <string name="upscaling_hdr_short">Non usato con HDR</string>
     <string name="upscaling_pyrowave_short">PyroWave usa SGSR</string>
@@ -22,6 +22,6 @@
     <string name="resolution_screen_cutout">Dimensioni schermo, evitando il foro della fotocamera (%1$s)</string>
     <string name="resolution_screen_portrait">Dimensioni schermo, verticale (%1$s)</string>
     <string name="resolution_screen_cutout_portrait">Dimensioni schermo, verticale, evitando il foro della fotocamera (%1$s)</string>
-    <string name="fps_screen">Frequenza di aggiornamento dello schermo (%1$d FPS)</string>
+    <string name="fps_screen">Frequenza di aggiornamento dello schermo (%1$d fps)</string>
     <string name="resolution_screen_percent">%1$s delle dimensioni schermo (%2$s)</string>
 </resources>

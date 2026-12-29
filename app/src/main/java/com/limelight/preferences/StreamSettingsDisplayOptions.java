@@ -313,6 +313,10 @@ final class StreamSettingsDisplayOptions {
         }
         if (resPref != null) {
             resPref.ensureSelectedResolutionEntry();
+            if (SettingDevices.of(activity).folds()) {
+                resPref.setDialogMessage(activity.getString(R.string.summary_resolution_list) + "\n\n"
+                        + activity.getString(R.string.resolution_foldable_help));
+            }
         }
         sortResolutionEntries(fragment, !television, panel);
 
@@ -376,7 +380,7 @@ final class StreamSettingsDisplayOptions {
             }
         }
 
-        String size = nativeWidth + "×" + nativeHeight;
+        String size = nativeWidth + " × " + nativeHeight;
         String landscape = Math.max(nativeWidth, nativeHeight) + "x" + Math.min(nativeWidth, nativeHeight);
         String newName;
         if (avoidsCutout) {
@@ -574,20 +578,6 @@ final class StreamSettingsDisplayOptions {
 
     static void resetBitrateToDefault(SharedPreferences prefs, String res, String fps) {
         resetBitrateToDefault(prefs, res, fps, null);
-    }
-
-    /**
-     * Automatic bitrate on: the bitrate goes back to the default for the resolution, frame rate and
-     * codec and follows them again. Off: the bitrate shown stays, as the user's.
-     */
-    static void setAutomaticBitrate(SharedPreferences prefs, boolean automatic) {
-        SharedPreferences.Editor edit = prefs.edit()
-                .putBoolean(PreferenceConfiguration.BITRATE_USER_SET_PREF_STRING, !automatic);
-        if (automatic || !prefs.contains(PreferenceConfiguration.BITRATE_PREF_STRING)) {
-            edit.putInt(PreferenceConfiguration.BITRATE_PREF_STRING,
-                    PreferenceConfiguration.getShownDefaultBitrate(prefs, null, null, null));
-        }
-        edit.apply();
     }
 
     static void resetBitrateToDefault(SharedPreferences prefs, String res, String fps, String codec) {

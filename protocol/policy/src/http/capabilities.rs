@@ -132,8 +132,10 @@ impl HostCapabilities {
         evidence.folders_offered = listed("folders");
         evidence.folder_permission = native.files.shared_folders;
         evidence.coop_offered = listed("coop");
-        evidence.neural_offered = listed("neural.frame_generation");
         evidence.view_permission = native.capabilities.permissions.view;
+        evidence.speakers_only_offered = listed("session.speakers_only")
+            && evidence.view_permission
+            && native.capabilities.permissions.launch;
         // Starting one takes the launch permission, so it is offered only with that.
         evidence.mic_only_offered =
             listed("session.mic_only") && native.capabilities.permissions.launch;
@@ -152,6 +154,14 @@ impl HostCapabilities {
         // Pausing or resuming takes Launch or Host control.
         evidence.quick_suspend_offered = listed(rubylight_native_api::feature::QUICK_SUSPEND)
             && (permissions.launch || permissions.host_control);
+        evidence.pause_and_play_offered = permissions.launch
+            && evidence.quick_suspend_offered
+            && listed(rubylight_native_api::feature::PAUSE_AND_PLAY);
+        evidence.targeted_end_offered =
+            permissions.launch && listed(rubylight_native_api::feature::TARGETED_END);
+        evidence.targeted_quit_offered = permissions.launch
+            && permissions.host_control
+            && listed(rubylight_native_api::feature::TARGETED_QUIT);
         evidence.stream_dvr_offered = listed(rubylight_native_api::feature::STREAM_DVR);
         evidence.wake_relay_offered =
             listed("wake.relay") && (permissions.launch || permissions.host_control);
@@ -161,11 +171,71 @@ impl HostCapabilities {
         evidence.launch_curtain_offered = listed(rubylight_native_api::feature::LAUNCH_CURTAIN);
         evidence.hub_sync_offered = listed(rubylight_native_api::feature::HUB_SYNC);
         evidence.party_audio_offered = listed(rubylight_native_api::feature::AUDIO_PARTY);
+        evidence.headphone_surround_offered =
+            listed(rubylight_native_api::feature::AUDIO_HEADPHONE_SURROUND);
+        evidence.workstation_workspaces_offered = native.capabilities.api_version == 1
+            && listed(rubylight_native_api::feature::WORKSTATION_WORKSPACES);
+        evidence.workstation_control_offered = native.capabilities.api_version == 1
+            && listed(rubylight_native_api::feature::WORKSTATION_CONTROL);
+        evidence.privacy_curtain_offered = listed(rubylight_native_api::feature::PRIVACY_CURTAIN)
+            && (permissions.view || permissions.launch);
+        evidence.monitor_switch_offered = listed(rubylight_native_api::feature::MONITOR_SWITCH)
+            && (permissions.view || permissions.launch);
+        // Changing it takes Launch and Host control, which the host checks and says.
+        evidence.frame_generation_offered = listed(rubylight_native_api::feature::FRAME_GENERATION)
+            && (permissions.view || permissions.launch);
+        evidence.dvr_download_offered = listed(rubylight_native_api::feature::DVR_DOWNLOAD)
+            && (permissions.view || permissions.launch);
+        evidence.workstation_agent_offered =
+            listed(rubylight_native_api::feature::WORKSTATION_AGENT)
+                && (permissions.view || permissions.launch || permissions.host_control);
+        evidence.game_updates_offered =
+            listed(rubylight_native_api::feature::LIBRARY_UPDATES) && permissions.launch;
         Self::from_evidence(evidence)
+    }
+
+    /// Once the paired PC advertises targeted Quit, never issue a legacy
+    /// cancel, even if its other response is missing the game identity.
+    pub fn targeted_quit(&self) -> bool {
+        self.evidence
+            .as_ref()
+            .is_some_and(|e| e.paired && (e.game_quit_target.is_some() || e.targeted_quit_offered))
+    }
+
+    /// Home can confirm only the foreground game. A device's separate game
+    /// must be identified by the reply that started its stream.
+    pub fn quit_target(&self) -> Option<rubylight_native_api::session::GameTarget> {
+        let e = self.evidence.as_ref().filter(|e| e.paired)?;
+        rubylight_native_api::session::GameTarget::parse(e.game_quit_target.as_deref()?)
+            .filter(|target| !target.separate)
+    }
+
+    /// Capture the game shown on Home before the request can wait in a queue.
+    /// A missing target on a supporting host is never an unscoped Quit.
+    pub fn confirmed_quit(
+        &self,
+        app_id: u32,
+    ) -> Result<Option<rubylight_native_api::session::GameTarget>, super::Error> {
+        if !self.targeted_quit() {
+            return Ok(None);
+        }
+        self.quit_target()
+            .filter(|target| target.app_id == app_id)
+            .map(Some)
+            .ok_or_else(|| super::Error::Status {
+                code: 409,
+                message: "The running game changed.".into(),
+            })
     }
 
     pub fn native_api_version(&self) -> i32 {
         self.evidence.as_ref().map_or(-1, |e| e.native_api_version)
+    }
+
+    /// Play over the internet as the PC last said it to this paired device: 0 while it is off
+    /// there, -1 without it, None for a PC nothing is known of.
+    pub fn internet_play_version(&self) -> Option<i32> {
+        self.evidence.as_ref().map(|e| e.internet_play_version)
     }
 
     pub fn hdr_formats(&self) -> i32 {
@@ -329,6 +399,12 @@ impl HostCapabilities {
     /// Whether the host accepts the `&clipboard_sync=1` launch parameter and reports when it
     /// declines to offer clipboard sync on `DESCRIBE`.
     pub fn supports_clipboard_sync_query(&self) -> bool {
+        self.is_legacy_rubylight_evidence()
+    }
+
+    /// Whether to ask the host to say when it restarts for a Windows session switch
+    /// (`rlSessionSwitch=1`, `rubylight_protocol::session_switch`): a Rubylight host.
+    pub fn takes_session_switch_query(&self) -> bool {
         self.is_legacy_rubylight_evidence()
     }
 

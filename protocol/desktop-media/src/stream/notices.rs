@@ -6,7 +6,7 @@ impl Streaming {
     /// Handles queued notices from the session threads. Control events that need the
     /// controllers are applied to `pads`.
     /// `away`: the window is minimized or hidden.
-    pub fn drain_notices(&mut self, pads: &mut Gamepads, away: bool) {
+    pub fn drain_notices(&mut self, pads: &mut Gamepads, away: bool, virtual_keyboard_open: bool) {
         #[cfg(windows)]
         let mut notices = std::mem::take(&mut *lock(&self.shared.notices));
         #[cfg(not(windows))]
@@ -19,26 +19,53 @@ impl Streaming {
                 notices.push(Notice::HistogramFailed(text));
             }
         }
+        // The bitrate the PC has just taken, as it was asked for.
+        let mut just_set = None;
         for notice in notices {
             match notice {
                 Notice::Terminated(code) => {
                     self.exit.get_or_insert(Exit::Terminated(code));
                 }
-                Notice::DecoderFallback(text) => self.show_toast(text),
-                Notice::HistogramFailed(text) => self.show_toast(text),
-                Notice::EchoCancelOff(text) => self.show_toast(text),
-                Notice::PassthroughOpus => self.show_toast(tr("The PC did not offer PCM audio. This stream plays Opus.")),
+                Notice::DecoderFallback(text) => {
+                    let hidden = self.settings.hide_connection_warnings;
+                    let toast = self.software_decoding.began(text, hidden);
+                    self.needs_redraw = true;
+                    if let Some(text) = toast {
+                        self.show_toast(text);
+                    }
+                }
+                Notice::HistogramFailed(text) | Notice::DecoderChanged(text) => {
+                    if !self.settings.hide_connection_warnings {
+                        self.show_toast(text);
+                    }
+                }
+                Notice::NativeFallback(text) => {
+                    self.show_toast(text);
+                }
+                Notice::EchoCancelOff(text) => {
+                    if !self.settings.hide_connection_warnings {
+                        self.show_toast(text);
+                    }
+                }
+                Notice::PassthroughOpus => {
+                    if !self.settings.hide_connection_warnings {
+                        self.show_toast(tr(
+                            "The PC did not offer PCM audio. This stream plays Opus.",
+                        ));
+                    }
+                }
                 Notice::LaunchWarning(warning) => {
                     if let Some(text) = launch_warning_text(&warning) {
-                        // One surface per warning: the Control Center line only, no toast beside
-                        // it. The protocol carries no severity and the two known codes are
-                        // continuations, not failures, so there is no known-severe set to toast
-                        // for; a severity field would be a separate protocol decision.
+                        // Keep setup notices in Control Center. Surface a missing second pad
+                        // at launch if warnings are on. A Steam account change always shows.
+                        if launch_alert(&warning.code, self.settings.hide_connection_warnings) {
+                            self.show_toast(text.clone());
+                        }
                         self.launch_notice = Some(text);
                     }
                 }
                 Notice::DecoderFailed(text) => {
-                    self.exit.get_or_insert(Exit::Ended(Some(text)));
+                    self.exit.get_or_insert(Exit::DecoderFailed(text));
                 }
                 Notice::RenderDeviceLost(text) => {
                     self.note_render_device_lost(text);
@@ -47,10 +74,14 @@ impl Streaming {
                     self.microphone = None;
                     self.microphone_muted = true;
                     // Microphone only says so where it says "Microphone on", not as muted.
-                    self.microphone_unavailable = self.plan.mic_only;
+                    self.microphone_unavailable = self.plan.mic_only();
                     // One toast per stream, like EchoCancelOff: the failure state above is
                     // reapplied per notice, the words only once.
-                    if !self.shared.mic_failed_noted.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    if !self
+                        .shared
+                        .mic_failed_noted
+                        .swap(true, std::sync::atomic::Ordering::Relaxed)
+                    {
                         self.show_toast(text);
                     }
                 }
@@ -59,8 +90,13 @@ impl Streaming {
                     match result {
                         Ok(Some(text)) => {
                             let text = std::ffi::CString::new(text);
-                            if !text.as_ref().is_ok_and(|text| unsafe { SDL_SetClipboardText(text.as_ptr()) }) {
-                                self.show_toast(tr("Could not copy the PC clipboard to this device."));
+                            if !text
+                                .as_ref()
+                                .is_ok_and(|text| unsafe { SDL_SetClipboardText(text.as_ptr()) })
+                            {
+                                self.show_toast(tr(
+                                    "Could not copy the PC clipboard to this device.",
+                                ));
                             }
                         }
                         // Sent: the PC's clipboard changed; nothing here needs saying.
@@ -73,14 +109,21 @@ impl Streaming {
                     match result {
                         Ok(Some(image)) => match crate::clipboard::write(image) {
                             Ok(()) => {}
-                            Err(error) => self.show_toast(trf("Could not put the PC’s image on this device’s clipboard: {}", &[&error])),
+                            Err(error) => self.show_toast(trf(
+                                "Could not put the PC’s image on this device’s clipboard: {}",
+                                &[&error],
+                            )),
                         },
                         Ok(None) => {}
                         Err(error) => self.show_toast(error),
                     }
                 }
                 Notice::ClipboardSyncAsync(done) => {
-                    if let Some(step) = self.clipboard_sync.as_mut().map(|sync| sync.async_done(done, Instant::now())) {
+                    if let Some(step) = self
+                        .clipboard_sync
+                        .as_mut()
+                        .map(|sync| sync.async_done(done, Instant::now()))
+                    {
                         self.clipboard_sync_step(step);
                     }
                 }
@@ -92,13 +135,14 @@ impl Streaming {
                 }
                 Notice::Control(event) => self.control_event(event, pads),
                 Notice::ServerCommand(result) => {
-                    self.command_busy = false;
-                    match result {
-                        Ok(payload) => match self.session.send(ClientMessage::ServerCommand(payload)) {
-                            Ok(()) => {}
-                            Err(error) => self.show_toast(trf("Could not send the command: {}", &[&error])),
-                        },
-                        Err(error) => self.show_toast(error),
+                    let sent = result.and_then(|payload| {
+                        self.session
+                            .send(ClientMessage::ServerCommand(payload))
+                            .map_err(|error| trf("Could not send the command: {}", &[&error]))
+                    });
+                    self.command.finished(sent.is_ok().then(Instant::now));
+                    if let Err(error) = sent {
+                        self.show_toast(error);
                     }
                 }
                 Notice::HostMenu(result) => {
@@ -107,13 +151,13 @@ impl Streaming {
                     }
                 }
                 Notice::Guests(answer) => {
+                    self.needs_redraw |= self.guests.redraw_for(&answer, self.menu_visible);
                     for toast in self.guests.answered(answer, Instant::now()) {
                         self.show_toast(toast);
                     }
                     if let Some(action) = self.guests.take_pending() {
                         self.guest_action(action);
                     }
-                    self.needs_redraw = true;
                 }
                 Notice::HostAudio(answer) => {
                     if let Err(error) = self.host_audio.answered(answer) {
@@ -121,20 +165,25 @@ impl Streaming {
                     }
                     self.needs_redraw = true;
                 }
+                Notice::SpatialSound(look) => self.looked_at_output(look),
                 Notice::PartyAudio(answer) => self.party_audio_answered(answer),
                 Notice::NetworkChanged(hint, after_loss) => {
                     // A session without roaming (off, or a host that does not roam) never roams,
                     // but still says whether its connection carries on.
                     let change = self.session.network_changed(hint);
                     self.network_changed(change);
-                    if after_loss { self.network_returned(change, hint.metered, away); }
+                    if after_loss {
+                        self.network_returned(change, hint.metered, away);
+                    }
                 }
                 Notice::NetworkLost => {
                     pads.stop_rumble();
                     self.network_lost(away);
                 }
                 Notice::AdaptiveBitrate(result) => {
-                    if result.is_ok() { self.client_took_bitrate = true; }
+                    if result.is_ok() {
+                        self.client_took_bitrate = true;
+                    }
                     if let Some(error) = apply_adaptive_bitrate_notice(
                         result,
                         &mut self.bitrate_busy,
@@ -145,7 +194,10 @@ impl Streaming {
                         &mut self.bitrate_policy,
                         self.facts.format,
                         self.facts.fps.max(1) as u32,
-                        (u32::from(self.requested_mode.width), u32::from(self.requested_mode.height)),
+                        (
+                            u32::from(self.requested_mode.width),
+                            u32::from(self.requested_mode.height),
+                        ),
                         self.started.elapsed().as_millis() as u64,
                     ) {
                         self.show_toast(error);
@@ -166,8 +218,14 @@ impl Streaming {
                     }
                 }
                 Notice::HostAbrAction(action) => {
-                    if let Some(kbps) = self.host_abr.as_mut().and_then(|abr| abr.answered(action.as_ref())) {
-                        if let Some(action) = &action { eprintln!("nightjar: the PC set {kbps} kbps: {}", action.reason); }
+                    if let Some(kbps) = self
+                        .host_abr
+                        .as_mut()
+                        .and_then(|abr| abr.answered(action.as_ref()))
+                    {
+                        if let Some(action) = &action {
+                            eprintln!("nightjar: the PC set {kbps} kbps: {}", action.reason);
+                        }
                         self.facts.bitrate_kbps = i32::try_from(kbps).unwrap_or(i32::MAX);
                         self.bitrate_kbps = kbps;
                     }
@@ -176,12 +234,24 @@ impl Streaming {
                     self.bitrate_busy = false;
                     match result {
                         Ok(kbps) => {
+                            just_set = Some(requested);
+                            let before = self.facts.bitrate_kbps.max(0) as u32;
                             self.client_took_bitrate = true;
                             self.facts.bitrate_kbps = i32::try_from(kbps).unwrap_or(i32::MAX);
-                            self.bitrate_kbps = kbps;
-                            if let Some(rates) = &mut self.rate_change { rates.bitrate_set(kbps, self.started.elapsed().as_millis() as u64); }
+                            // Moved on since: the slider keeps where it stands.
+                            if self.bitrate_kbps == requested {
+                                self.bitrate_kbps = kbps;
+                            }
+                            if let Some(rates) = &mut self.rate_change {
+                                rates.bitrate_set(kbps, self.started.elapsed().as_millis() as u64);
+                            }
                             if let Some(policy) = &mut self.bitrate_policy {
-                                policy.applied(requested, kbps, self.started.elapsed().as_millis() as u64);
+                                policy.applied(
+                                    requested,
+                                    kbps,
+                                    self.started.elapsed().as_millis() as u64,
+                                );
+                                self.note_smoother_rate(before, kbps);
                             } else {
                                 // A manual change replaces the doctor's trial, and a reconnect keeps it.
                                 // The set bitrate shows in the overlay and menu; no toast.
@@ -196,55 +266,112 @@ impl Streaming {
                         }
                     }
                 }
-                Notice::HealthTrial(outcome) => {
+                Notice::HealthTrial(outcome, automatic) => {
                     self.bitrate_busy = false;
+                    let before = outcome.live_kbps;
+                    let confirmed = outcome.result.is_ok();
                     let (kbps, toast) = doctor::finished(&mut self.doctor.trial, outcome);
                     if let Some(kbps) = kbps.filter(|kbps| *kbps > 0) {
                         self.client_took_bitrate = true;
                         self.facts.bitrate_kbps = i32::try_from(kbps).unwrap_or(i32::MAX);
-                        self.bitrate_kbps = kbps;
-                        if let Some(rates) = &mut self.rate_change { rates.bitrate_set(kbps, self.started.elapsed().as_millis() as u64); }
+                        super::adaptation::show_doctors_bitrate(
+                            &mut self.bitrate_kbps,
+                            self.bitrate_again,
+                            self.adaptive_bitrate,
+                            kbps,
+                        );
+                        if let Some(rates) = &mut self.rate_change {
+                            rates.bitrate_set(kbps, self.started.elapsed().as_millis() as u64);
+                        }
                     }
                     // Automatic bitrate or quality started meanwhile: it owns the bitrate from here on.
-                    if self.automatic_bitrate() { self.doctor.trial.clear(); }
-                    self.show_toast(toast);
+                    if self.automatic_bitrate() {
+                        self.doctor.trial.clear();
+                    }
+                    if !automatic {
+                        self.show_toast(toast);
+                    } else if !confirmed {
+                        eprintln!("nightjar: skipped automatic bitrate trial: {toast}");
+                    } else if let Some(kbps) = kbps {
+                        self.note_smoother_rate(before, kbps);
+                    }
                 }
                 Notice::Doctor(answer) => self.doctor_answer(answer),
+                Notice::ClientCommand(text) => self.show_toast(text),
                 Notice::HardwareMetrics { generation, result } => {
                     let answer = hardware_answer(&result);
                     match &result {
-                        Err(error) if answer == HardwareAnswer::Unavailable => eprintln!("nightjar: host hardware readings unavailable: {error}"),
+                        Err(error) if answer == HardwareAnswer::Unavailable => {
+                            eprintln!("nightjar: host hardware readings unavailable: {error}")
+                        }
                         Err(error) => eprintln!("nightjar: host hardware readings failed: {error}"),
                         Ok(_) => {}
                     }
-                    if self.hardware_poll.answered(generation, self.started.elapsed().as_millis() as u64, answer) {
+                    if self.hardware_poll.answered(
+                        generation,
+                        self.started.elapsed().as_millis() as u64,
+                        answer,
+                    ) {
                         self.hardware = result.ok();
                     }
                 }
-                Notice::Stage(_) | Notice::Reconnecting(_) | Notice::Started => {}
+                Notice::Stage(_)
+                | Notice::StartWaits(_)
+                | Notice::Reconnecting(_)
+                | Notice::WaitingFor(_)
+                | Notice::Started => {}
             }
+        }
+        if let Some(kbps) = super::adaptation::waiting_bitrate(
+            &mut self.bitrate_again,
+            self.bitrate_busy,
+            self.adaptive_bitrate,
+            just_set,
+        ) {
+            self.set_bitrate(kbps);
         }
         self.poll_guests();
         self.poll_party_audio();
+        self.poll_spatial_sound();
         // A controller forwarded over USB pauses here and comes back once that stops.
         if pads.arbitration_due() {
             let audio = self.controller_audio_available();
-            let input = self.sends_controllers().then(|| self.session.input_handle());
+            let input = self
+                .sends_controllers()
+                .then(|| self.session.input_handle());
             let failed = pads.arbitrate_handle(input.as_ref(), audio);
-            for why in failed { self.show_toast(why.message()); }
+            for why in failed {
+                self.show_toast(why.message());
+            }
         }
-        let sc26_input = (self.settings.controllers && self.facts.role != AppRole::RemoteMonitor)
+        let sc26_input = self
+            .sends_controllers()
             .then(|| self.session.input_handle());
-        let sc26_send_live = !self.menu_visible
-            && !self.curtain_down()
-            && (self.focused || self.settings.background_controllers);
-        match pads.poll_sc26_handle(sc26_input.as_ref(), sc26_send_live) {
+        let sc26_send_live = self.sends_controllers()
+            && sc26_live_forwarding_allowed(
+                (self.menu_visible && !self.split_pads_play()) || self.split_input_held(),
+                self.curtain_down(),
+                virtual_keyboard_open || self.radial_wheel_visible,
+                self.pads_focused(),
+                self.settings.background_controllers,
+            );
+        let sc26_action = pads.poll_sc26_handle_with_local_actions(
+            sc26_input.as_ref(),
+            sc26_send_live,
+            local_controller_action_allowed(self.pads_focused()),
+        );
+        match local_controller_action(sc26_action, self.pads_focused()) {
             Some(Action::Quit) => self.exit = Some(Exit::User),
             Some(Action::Menu) => self.guide_menu = true,
+            Some(Action::Shortcut(combo)) => self.send_pad_shortcut(pads, combo),
             _ => {}
         }
         if let Some(notice) = pads.take_sc26_permission_notice() {
-            self.add_toast(notice);
+            if !self.settings.hide_connection_warnings {
+                self.add_toast(notice);
+            } else {
+                eprintln!("nightjar: {notice}");
+            }
         }
         self.route_microphones(pads);
         let audio_count = pads.pads.iter().filter(|p| p.audio.is_some()).count();
@@ -259,62 +386,115 @@ impl Streaming {
                     .iter()
                     .zip(pads.pads.iter().filter_map(|p| p.audio.as_ref()))
                     .all(|(existing, audio)| {
-                        std::ptr::eq(std::sync::Weak::as_ptr(existing), Arc::as_ptr(&audio.playback))
+                        std::ptr::eq(
+                            std::sync::Weak::as_ptr(existing),
+                            Arc::as_ptr(&audio.playback),
+                        )
                     });
             if !same {
                 sinks.clear();
-                sinks.extend(
-                    pads.pads
-                        .iter()
-                        .filter_map(|p| p.audio.as_ref().map(|audio| Arc::downgrade(&audio.playback))),
-                );
+                sinks.extend(pads.pads.iter().filter_map(|p| {
+                    p.audio
+                        .as_ref()
+                        .map(|audio| Arc::downgrade(&audio.playback))
+                }));
             }
         }
-        self.controller_mouse_active = false;
-        if self.settings.controllers && self.facts.role != AppRole::RemoteMonitor && !self.menu_visible && (self.focused || self.settings.background_controllers) {
-            // Only while a controller drives the mouse: a pad's mouse sends nothing otherwise, and
-            // each input lock wakes the control thread.
-            if pads.mouse_active() {
-                self.session.input(|q| self.controller_mouse_active = pads.update_mouse(q));
-            }
+        if !virtual_keyboard_open {
+            self.tick_controller_mouse(pads);
+        }
+        if !virtual_keyboard_open
+            && self.sends_controllers()
+            && !self.menu_visible
+            && (self.pads_focused()
+                || (self.settings.background_controllers && !self.curtain_down()))
+        {
             // Only while a Guide press is pending: otherwise no input lock or control-thread wake per loop.
             if pads.guide_waiting() {
                 let now = Instant::now();
                 let suppress_host = self.curtain_down();
-                self.session.input(|q| self.guide_menu |= pads.guide_tick_mode(now, suppress_host, q));
+                let mut triggered = false;
+                self.session
+                    .input(|q| triggered = pads.guide_tick_mode(now, suppress_host, q));
+                self.guide_menu |= local_guide_menu_allowed(triggered, self.pads_focused());
             }
             self.guide_waiting = pads.guide_waiting();
         } else {
             self.guide_waiting = false;
         }
-        let mut status = [0u8; 16];
-        if self.controller_audio_available() {
-            for pad in &pads.pads {
-                if let (Some(slot), Some(audio)) = (pad.slot(), &pad.audio) {
-                    status[usize::from(slot)] = audio.status(self.settings.microphone, self.microphone_muted);
-                } else if let Some(slot) = pad.slot().filter(|_| pad.plays_pcm()) {
-                    // Bluetooth: playback, no microphone.
-                    status[usize::from(slot)] = 1;
+        if self.sends_controllers() {
+            let mut status = [0u8; 16];
+            if self.controller_audio_available() {
+                for pad in &pads.pads {
+                    if let (Some(slot), Some(audio)) = (pad.slot(), &pad.audio) {
+                        status[usize::from(slot)] =
+                            audio.status(self.settings.microphone, self.microphone_muted);
+                    } else if let Some(slot) = pad.slot().filter(|_| pad.plays_pcm()) {
+                        // Bluetooth: playback, no microphone.
+                        status[usize::from(slot)] = 1;
+                    }
                 }
             }
-        }
-        if status != self.audio_status.0 || self.audio_status.1.elapsed() >= Duration::from_secs(1) {
-            for (index, &flags) in status.iter().enumerate() {
-                if flags != 0 || self.audio_status.0[index] != 0 {
-                    let _ = self.session.send(ClientMessage::ControllerAudioStatus { controller: index as u16, flags });
+            if status != self.audio_status.0
+                || self.audio_status.1.elapsed() >= Duration::from_secs(1)
+            {
+                for (index, &flags) in status.iter().enumerate() {
+                    if flags != 0 || self.audio_status.0[index] != 0 {
+                        let _ = self.session.send(ClientMessage::ControllerAudioStatus {
+                            controller: index as u16,
+                            flags,
+                        });
+                    }
                 }
+                self.audio_status = (status, Instant::now());
             }
-            self.audio_status = (status, Instant::now());
         }
+    }
+
+    /// Services due 250 Hz controller-mouse ticks and updates the next wake deadline. Called both
+    /// in `drain_notices` and immediately after `wait_stream_events` so ticks transmit before any
+    /// blocking present pass.
+    pub fn tick_controller_mouse(&mut self, pads: &mut Gamepads) {
+        self.controller_mouse_active = false;
+        self.controller_mouse_next_tick = None;
+        if self.sends_controllers()
+            && !self.menu_visible
+            && (self.pads_focused() || self.settings.background_controllers)
+            && pads.mouse_active()
+        {
+            // Release a remote drag before the gamepad can take over the left button.
+            self.close_remote_pointer();
+            pads.set_mouse_lines(self.mouse_lines());
+            let points = self.stick_may_point();
+            let mut active = false;
+            self.session.input(|q| {
+                active = self
+                    .direct_motion
+                    .with_stick(points, |stick| pads.update_mouse(stick, q));
+            });
+            self.controller_mouse_active = active;
+            let now = Instant::now();
+            self.controller_mouse_next_tick = pads.mouse_next_tick_in(now).map(|due| now + due);
+        }
+        let moved = pads.take_mouse_moves();
+        self.note_stick_moves(self.controller_mouse_active.then_some(moved));
     }
 
     pub(super) fn control_event(&mut self, event: ControlEvent, pads: &mut Gamepads) {
         match event {
-            ControlEvent::ControllerHaptics(pcm) if self.controller_audio_available() => pads.pcm(pcm, false),
-            ControlEvent::ControllerSpeaker(pcm) if self.controller_audio_available() => pads.pcm(pcm, true),
+            ControlEvent::ControllerHaptics(pcm) if self.controller_audio_available() => {
+                pads.pcm(pcm, false)
+            }
+            ControlEvent::ControllerSpeaker(pcm) if self.controller_audio_available() => {
+                pads.pcm(pcm, true)
+            }
             ControlEvent::ControllerAudioControl(payload) if self.controller_audio_available() => {
                 pads.audio_control(&payload);
-                if pads.pads.iter().any(|p| p.audio.as_ref().is_some_and(|a| a.host_muted)) {
+                if pads
+                    .pads
+                    .iter()
+                    .any(|p| p.audio.as_ref().is_some_and(|a| a.host_muted))
+                {
                     self.microphone_muted = true;
                     self.microphone = None;
                 }
@@ -332,8 +512,11 @@ impl Streaming {
                     self.mobile
                         .rumble_mixer
                         .set_device_host_amplitude(dev_amp, now_ms);
-                    #[cfg(target_os = "ios")]
-                    if self.settings.device_haptics_fallback && pads.pads.is_empty() {
+                    #[cfg(any(target_os = "ios", target_os = "tvos"))]
+                    if super::mobile_runtime::device_rumbles(
+                        self.settings.device_haptics_fallback,
+                        pads.pads.iter().map(|pad| pad.rumble_supported()),
+                    ) {
                         crate::ios_bridge::set_haptics_rumble(
                             f32::from(low_frequency) / 65535.0,
                             f32::from(high_frequency) / 65535.0,
@@ -341,20 +524,43 @@ impl Streaming {
                     }
                 }
             }
-            ControlEvent::RumbleTriggers { controller, left, right } => {
+            ControlEvent::RumbleTriggers {
+                controller,
+                left,
+                right,
+            } => {
                 if self.rumble_allowed() || (left == 0 && right == 0) {
                     pads.rumble_triggers(controller, left, right);
                 }
             }
-            ControlEvent::SetControllerLed { controller, r, g, b } => pads.set_led(controller, r, g, b),
-            ControlEvent::AdaptiveTriggers { controller, event_flags, type_left, type_right, left, right } => {
-                pads.adaptive_triggers(controller, event_flags, type_left, type_right, &left, &right);
+            ControlEvent::SetControllerLed {
+                controller,
+                r,
+                g,
+                b,
+            } => pads.set_led(controller, r, g, b),
+            ControlEvent::AdaptiveTriggers {
+                controller,
+                event_flags,
+                type_left,
+                type_right,
+                left,
+                right,
+            } => {
+                pads.adaptive_triggers(
+                    controller,
+                    event_flags,
+                    type_left,
+                    type_right,
+                    &left,
+                    &right,
+                );
             }
             ControlEvent::SetMotionEventState {
                 controller,
                 motion_type,
                 report_rate_hz,
-            } => {
+            } if self.sends_controllers() => {
                 let input = self.session.input_handle();
                 pads.set_motion(controller, motion_type, report_rate_hz, Some(&input));
             }
@@ -362,10 +568,8 @@ impl Streaming {
                 if let Some(csv) = &self.timing_csv {
                     csv.reports(&records);
                 }
-                for (r, _) in records {
-                    self.window.timing_host_us += u64::from(r.host_us);
-                    self.window.timing_encode_us += u64::from(r.encode_us);
-                    self.window.timing_n += 1;
+                for (r, extra) in records {
+                    self.window.host_timing(&r, extra.as_ref());
                     self.doctor.host_sent(r.frame, r.host_us, r.send_us);
                     self.timings.push_back((r.frame, u64::from(r.host_us)));
                     if self.timings.len() > 64 {
@@ -376,13 +580,28 @@ impl Streaming {
             ControlEvent::LinkNotice(notice) => {
                 // A cut before the PC's answer to the bitrate query: that answer may hold it.
                 if let Some(rates) = &mut self.rate_change {
-                    if notice.state != LinkState::Full { rates.pc_lowered(); }
+                    if notice.state != LinkState::Full {
+                        rates.pc_lowered();
+                    }
                     if !self.client_took_bitrate {
-                        let (cur, ceil) = if notice.state == LinkState::Full { (1, 1) } else { (notice.current_kbps, notice.ceiling_kbps) };
+                        let (cur, ceil) = if notice.state == LinkState::Full {
+                            (1, 1)
+                        } else {
+                            (notice.current_kbps, notice.ceiling_kbps)
+                        };
                         rates.sync_host_link(cur, ceil);
                     }
                 }
-                if let Some(toast) = super::stats::link_notice_toast(&notice, self.link_lowered_told, self.overlay_visible, self.settings.lower_bitrate.keeps(), self.bitrate_kept()) {
+                if self.settings.bitrate_kbps == 0 && notice.state != LinkState::Full {
+                    self.note_smoother_rate(notice.ceiling_kbps, notice.current_kbps);
+                } else if let Some(toast) = super::stats::link_notice_toast(
+                    &notice,
+                    self.link_lowered_told,
+                    self.overlay_visible,
+                    self.settings.lower_bitrate.keeps(),
+                    self.bitrate_kept(),
+                    self.settings.hide_connection_warnings,
+                ) {
                     self.link_lowered_told = true;
                     self.show_toast(toast);
                 }
@@ -403,12 +622,15 @@ impl Streaming {
             ControlEvent::LaunchCurtain(state) => self.curtain_heard(state),
             ControlEvent::PartyAudio(state) => self.party_audio_wire_sync(state),
             ControlEvent::ClockSync { reply, received } => {
-                let receive_us = session::now_us().saturating_sub(received.elapsed().as_micros() as u64);
+                let receive_us =
+                    session::now_us().saturating_sub(received.elapsed().as_micros() as u64);
                 self.offset.add(&reply, receive_us);
-                self.capture_clock.accept_clock_sync_reply(&reply, receive_us);
+                self.capture_clock
+                    .accept_clock_sync_reply(&reply, receive_us);
             }
             ControlEvent::CaptureClock { reply, received } => {
-                let receive_us = session::now_us().saturating_sub(received.elapsed().as_micros() as u64);
+                let receive_us =
+                    session::now_us().saturating_sub(received.elapsed().as_micros() as u64);
                 self.capture_clock.accept_capture_reply(&reply, receive_us);
             }
             ControlEvent::HdrMode { enabled, metadata } => {
@@ -418,7 +640,11 @@ impl Streaming {
             ControlEvent::CursorShape(shape) => match self.cursor.apply(shape) {
                 Ok(true) => self.needs_redraw = true,
                 Ok(false) => {}
-                Err(error) => self.cursor_error(error),
+                Err(error) => {
+                    // The default arrow stands in for the sprite now.
+                    self.needs_redraw |= self.cursor.draws_overlay();
+                    self.cursor_error(error);
+                }
             },
             ControlEvent::CursorPosition(pos) => {
                 if self.cursor.apply_position(pos) {
@@ -443,20 +669,49 @@ impl Streaming {
                 }
             }
             ControlEvent::SteamSettings(settings) => pads.steam_settings(&settings),
-            ControlEvent::SteamRejected { message_type, error } => {
+            ControlEvent::SteamRejected {
+                message_type,
+                error,
+            } => {
                 eprintln!(
                     "nightjar: dropping Steam Controller message {message_type:#06x}: {error:?}"
                 );
             }
             ControlEvent::Roam(event) => eprintln!("nightjar: {event}"),
-            ControlEvent::TextInput(notice) => self.text_field.notice(&notice),
+            #[cfg(target_os = "ios")]
+            ControlEvent::TextInput(notice) => {
+                if self.facts.text_input && self.settings.keyboard_follows_text_fields {
+                    let playing = self.session.input(|q| q.playing(Instant::now()));
+                    self.text_field.notice_ios(
+                        &notice,
+                        crate::ios_bridge::known_foldable(),
+                        text_field::request(true, &self.plan.info.capabilities).field_rect,
+                        playing,
+                    );
+                }
+            }
+            #[cfg(not(target_os = "ios"))]
+            ControlEvent::TextInput(notice) => {
+                let playing = self.session.input(|q| q.playing(Instant::now()));
+                let remote_pointer = self.remote_pointer_on();
+                self.text_field
+                    .notice_from_host(&notice, playing, remote_pointer);
+            }
             ControlEvent::ClipboardSync(frame) => {
-                if let Some(step) = self.clipboard_sync.as_mut().map(|sync| sync.received(frame, Instant::now())) {
+                if let Some(step) = self
+                    .clipboard_sync
+                    .as_mut()
+                    .map(|sync| sync.received(frame, Instant::now()))
+                {
                     self.clipboard_sync_step(step);
                 }
             }
             ControlEvent::ClipboardSyncRejected(bytes) => {
-                if let Some(step) = self.clipboard_sync.as_mut().map(|sync| sync.rejected(bytes)) {
+                if let Some(step) = self
+                    .clipboard_sync
+                    .as_mut()
+                    .map(|sync| sync.rejected(bytes))
+                {
                     self.clipboard_sync_step(step);
                 }
             }
@@ -465,7 +720,11 @@ impl Streaming {
                 None => eprintln!("nightjar: USB: ignored {message:?}: USB forwarding is off here"),
             },
             ControlEvent::FrameWarpModel(model) => {
-                if let Some(line) = self.frame_warp.as_mut().and_then(|presenter| presenter.model(&model)) {
+                if let Some(line) = self
+                    .frame_warp
+                    .as_mut()
+                    .and_then(|presenter| presenter.model(&model))
+                {
                     eprintln!("{line}");
                 }
             }
@@ -482,14 +741,20 @@ impl Streaming {
     /// The load of the PC's video encoder as last read, for the Control Center's Picture page;
     /// `None` while the PC's readings are not asked for or say nothing of the encoder.
     pub fn encoder_load(&self) -> Option<String> {
-        self.hardware.as_ref().and_then(super::overlay::encoder_load)
+        self.hardware
+            .as_ref()
+            .and_then(super::overlay::encoder_load)
     }
 
     fn cursor_error(&mut self, error: String) {
         eprintln!("nightjar: cursor: {error}");
         if !self.cursor_warning {
             self.cursor_warning = true;
-            self.show_toast(tr("The PC’s cursor could not be drawn; using the default pointer."));
+            if !self.settings.hide_connection_warnings {
+                self.show_toast(tr(
+                    "The PC’s cursor could not be drawn; using the default pointer.",
+                ));
+            }
         }
     }
 }
@@ -518,8 +783,12 @@ fn apply_adaptive_bitrate_notice(
         Ok((ceiling, current)) => {
             *facts_bitrate_kbps = i32::try_from(current).unwrap_or(i32::MAX);
             *bitrate_kbps = current;
-            if let Some(rates) = rate_change { rates.bitrate_set(current, now_ms); }
-            *bitrate_policy = Some(bitrate::Bitrate::new(format, ceiling, current, fps, mode, now_ms));
+            if let Some(rates) = rate_change {
+                rates.bitrate_set(current, now_ms);
+            }
+            *bitrate_policy = Some(bitrate::Bitrate::new(
+                format, ceiling, current, fps, mode, now_ms,
+            ));
             None
         }
         Err(error) => {
@@ -548,9 +817,12 @@ fn apply_host_abr_notice(
     }
     match result {
         Ok(Some(configured)) => {
-            let abr = host_abr::HostAbr::new(&configured, (*facts_bitrate_kbps).max(0) as u32, now_ms);
-            eprintln!("nightjar: the PC's automatic bitrate is on: {} kbps, at most {} kbps",
-                abr.current_kbps, configured.max_bitrate);
+            let abr =
+                host_abr::HostAbr::new(&configured, (*facts_bitrate_kbps).max(0) as u32, now_ms);
+            eprintln!(
+                "nightjar: the PC's automatic bitrate is on: {} kbps, at most {} kbps",
+                abr.current_kbps, configured.max_bitrate
+            );
             *facts_bitrate_kbps = i32::try_from(abr.current_kbps).unwrap_or(i32::MAX);
             *bitrate_kbps = abr.current_kbps;
             *host_abr = Some(abr);
@@ -569,10 +841,23 @@ fn apply_host_abr_notice(
     }
 }
 
-/// What a launch warning shows: the PC's own cleaned text, else this app's text for a known code;
-/// an unknown code without text shows nothing.
+fn launch_alert(code: &str, hidden: bool) -> bool {
+    use nightjar_core::http::launch_warning::{PAIR_CONTROLLERS, STEAM_ACCOUNT_KEPT};
+    code == STEAM_ACCOUNT_KEPT || (!hidden && code == PAIR_CONTROLLERS)
+}
+
+/// Name the two controller settings as they appear in this app. For other
+/// warnings prefer the PC's cleaned text, then the local fallback if known.
 fn launch_warning_text(warning: &nightjar_core::http::LaunchWarning) -> Option<String> {
-    use nightjar_core::http::launch_warning::{VIRTUAL_DISPLAY_DISABLED_BY_CLIENT, VIRTUAL_DISPLAY_UNAVAILABLE};
+    use nightjar_core::http::launch_warning::{
+        PAIR_CONTROLLERS, VIRTUAL_DISPLAY_DISABLED_BY_CLIENT, VIRTUAL_DISPLAY_UNAVAILABLE,
+    };
+    if warning.code == PAIR_CONTROLLERS {
+        return Some(trf(
+            "To use two controllers, choose {0} under {1}. Then select a different controller in each game.",
+            &[&tr("Separate players"), &tr("Controllers")],
+        ));
+    }
     if let Some(message) = &warning.message {
         return Some(message.clone());
     }
@@ -589,12 +874,46 @@ mod tests {
     use nightjar_core::http::foundation::AbrConfigured;
 
     #[test]
+    fn split_games_controller_hint_respects_hidden_warnings() {
+        assert!(launch_alert("split_game_controllers", false));
+        assert!(!launch_alert("split_game_controllers", true));
+        assert!(launch_alert("steam_account_kept", true));
+        assert!(!launch_alert("other", false));
+    }
+
+    #[test]
+    fn split_games_controller_hint_uses_the_players_language_even_with_host_text() {
+        use crate::strings::{Lang, with_lang};
+        let mut warning = nightjar_core::http::LaunchWarning {
+            code: "split_game_controllers".into(),
+            message: Some("For two controllers, choose Separate players in Nightjar’s Controllers setting and select a different controller in each game.".into()),
+        };
+        with_lang(Lang::De, || {
+            let expected = "Wähle für zwei Controller unter „Controller“ die Option „Getrennte Spieler“. Wähle dann in jedem Spiel einen anderen Controller.";
+            assert_eq!(launch_warning_text(&warning).as_deref(), Some(expected));
+            warning.message = None;
+            assert_eq!(launch_warning_text(&warning).as_deref(), Some(expected));
+        });
+    }
+
+    #[test]
     fn launch_warnings_prefer_the_pcs_text_and_know_two_codes() {
         use nightjar_core::http::LaunchWarning;
-        let warning = |code: &str, message: Option<&str>| LaunchWarning { code: code.into(), message: message.map(Into::into) };
-        assert_eq!(launch_warning_text(&warning("display_scale", Some("Scale lowered."))).as_deref(), Some("Scale lowered."));
-        assert!(launch_warning_text(&warning("virtual_display_unavailable", None)).is_some_and(|t| t.contains("physical display")));
-        assert!(launch_warning_text(&warning("virtual_display_disabled_by_client", None)).is_some());
+        let warning = |code: &str, message: Option<&str>| LaunchWarning {
+            code: code.into(),
+            message: message.map(Into::into),
+        };
+        assert_eq!(
+            launch_warning_text(&warning("display_scale", Some("Scale lowered."))).as_deref(),
+            Some("Scale lowered.")
+        );
+        assert!(
+            launch_warning_text(&warning("virtual_display_unavailable", None))
+                .is_some_and(|t| t.contains("physical display"))
+        );
+        assert!(
+            launch_warning_text(&warning("virtual_display_disabled_by_client", None)).is_some()
+        );
         assert_eq!(launch_warning_text(&warning("future_code", None)), None);
     }
 
@@ -675,7 +994,10 @@ mod tests {
         );
         assert!(toast.is_none());
         assert!(!busy);
-        assert!(!adaptive, "stale HostAbr must not re-enable adaptive_bitrate");
+        assert!(
+            !adaptive,
+            "stale HostAbr must not re-enable adaptive_bitrate"
+        );
         assert!(host_abr.is_none());
         assert_eq!((facts_kbps, kbps), (30_000, 30_000));
 

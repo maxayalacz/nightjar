@@ -1,5 +1,5 @@
 //! The stream doctor: what the last 30 seconds of stats ticks show, the rhythm of network stalls
-//! over 20 minutes, and the reversible bitrate trial it may offer.
+//! over 35 minutes, and the reversible bitrate trial it may offer.
 //!
 //! [`StreamHealth`] and [`period_ms`] are Android's (`StreamHealth.java`, `PeriodicStalls.java`).
 //! [`BitrateTrial`] is the trial Android's `Game` runs (docs/stream-health.md). Platform facts such
@@ -8,12 +8,14 @@
 
 use std::collections::VecDeque;
 
+use crate::channel_scan::Beat;
 use crate::stats::Stats;
 
 pub const HISTORY_MS: u64 = 30_000;
 const MAX_SAMPLES: usize = 30;
-/// Stall starts are kept longer than samples so a rhythm of several minutes can show.
-pub const STALL_HISTORY_MS: u64 = 20 * 60_000;
+/// Stall starts are kept longer than samples so rhythms up to [`MAX_PERIOD_MS`] (requiring
+/// [`MIN_HITS`] beats, i.e., three full 10-minute intervals plus jitter tolerance) can show.
+pub const STALL_HISTORY_MS: u64 = 35 * 60_000;
 const MAX_STALLS: usize = 64;
 /// A tick closer than this to the previous sample repeats it.
 const MIN_SAMPLE_GAP_MS: u64 = 900;
@@ -38,6 +40,8 @@ pub enum Finding {
     Host,
     Presentation,
     Heat,
+    /// Stalls that come back at a steady distance: [`Report::stall_period_ms`] or
+    /// [`Report::channel_scan`].
     Periodic,
     /// Frames arrived in bursts: late against the host's clock in many seconds (see
     /// [`BURST_MIN_VOTES`]).
@@ -57,7 +61,11 @@ pub const BURST_LONG_RUN: u32 = 10;
 
 /// The [`Finding::Bursts`] votes of a run of `run` consecutive late samples.
 fn run_votes(run: u32) -> u32 {
-    if run > BURST_LONG_RUN { run } else { run.min(BURST_RUN_VOTES) }
+    if run > BURST_LONG_RUN {
+        run
+    } else {
+        run.min(BURST_RUN_VOTES)
+    }
 }
 
 impl Finding {
@@ -111,6 +119,8 @@ pub struct Report {
     pub host_includes_send: bool,
     /// Counted samples with late frames, the evidence of [`Finding::Bursts`].
     pub late_samples: usize,
+    /// The access point keeps leaving its Wi-Fi channel, as of the last sample.
+    pub channel_scan: Option<Beat>,
 }
 
 impl Report {
@@ -129,6 +139,34 @@ pub struct StreamHealth {
 }
 
 impl StreamHealth {
+    /// The last six seconds of a moving stream. A brief switch to fullscreen, a stale report or a
+    /// decoder bottleneck must never make this device take the bitrate away from the player.
+    pub fn sustained_loss(&mut self, now_ms: u64) -> bool {
+        let Some(last) = self.samples.back() else {
+            return false;
+        };
+        let (Some(loss), Some(received)) = (last.loss_percent, last.received_fps) else {
+            return false;
+        };
+        if loss <= 0.0 || !last.recent_video {
+            return false;
+        }
+        let hits = self
+            .samples
+            .iter()
+            .rev()
+            .take_while(|sample| now_ms.saturating_sub(sample.now_ms) < 6_000)
+            .filter(|s| s.recent_video && network_evidence(s))
+            .count();
+        let report = self.report(now_ms);
+        report.can_suggest_bitrate()
+            && report
+                .findings
+                .iter()
+                .all(|finding| matches!(finding, Finding::Network | Finding::Bursts))
+            && can_smooth_loss(report.samples, hits, loss, received)
+    }
+
     /// Records a stats tick. The counters count only while `recent_video` says they are current.
     pub fn add(&mut self, stats: &Stats) {
         if self
@@ -144,9 +182,10 @@ impl StreamHealth {
         }
         self.samples.push_back(*stats);
         if stats.recent_video && budget_ms(stats).is_finite() && network_evidence(stats) {
-            if self.last_stall_ms.is_none_or(|last| {
-                stats.now_ms.saturating_sub(last) > BURST_GAP_MS
-            }) {
+            if self
+                .last_stall_ms
+                .is_none_or(|last| stats.now_ms.saturating_sub(last) > BURST_GAP_MS)
+            {
                 if self.stall_starts.len() == MAX_STALLS {
                     self.stall_starts.remove(0);
                 }
@@ -267,7 +306,8 @@ impl StreamHealth {
             })
             .collect();
         // A rhythm spans minutes, so it stands on its own rather than on the last 30 seconds.
-        if self.stall_period_ms > 0 {
+        let channel_scan = self.samples.back().and_then(|last| last.channel_scan);
+        if self.stall_period_ms > 0 || channel_scan.is_some() {
             findings.push(Finding::Periodic);
         }
         let recent = self.samples.back().is_some_and(|last| {
@@ -285,8 +325,19 @@ impl StreamHealth {
             stall_period_ms: self.stall_period_ms,
             host_includes_send,
             late_samples: votes[Finding::Bursts as usize] as usize,
+            channel_scan,
         }
     }
+}
+
+/// Shared with Android. Only a *current* loss on a moving picture and four affected seconds in
+/// the last six justify a single reversible reduction. Jitter alone is not evidence for a cut.
+pub fn can_smooth_loss(samples: usize, hits: usize, loss_percent: f32, received_fps: f32) -> bool {
+    samples >= 10
+        && hits >= 4
+        && (2.0..=100.0).contains(&loss_percent)
+        && received_fps.is_finite()
+        && received_fps >= 10.0
 }
 
 fn network_evidence(s: &Stats) -> bool {
@@ -336,11 +387,7 @@ pub fn period_ms(times: &[u64]) -> u64 {
             }
         }
     }
-    if best_hits >= MIN_HITS {
-        best
-    } else {
-        0
-    }
+    if best_hits >= MIN_HITS { best } else { 0 }
 }
 
 /// Follows the beat from `first`, tolerating one missed beat at a time and re-anchoring on each
@@ -388,7 +435,10 @@ fn chain(starts: &[u64], first: usize, period: u64) -> (usize, u64) {
     if hits * 3 < in_span * 2 {
         return (0, 0);
     }
-    (hits, last.saturating_sub(starts[first]) / (slots as u64 - 1))
+    (
+        hits,
+        last.saturating_sub(starts[first]) / (slots as u64 - 1),
+    )
 }
 
 /// What the doctor offers next to its report.

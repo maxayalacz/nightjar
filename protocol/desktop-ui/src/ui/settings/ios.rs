@@ -10,7 +10,7 @@ use super::en;
 /// Desktop-only setting rows hidden on iOS / iPadOS.
 const HIDDEN: &[&str] = &[
     // Video
-    "native_decoders",
+    "native_decoding",
     "hdr_desktop_brightness",
     // Display & image
     "window_mode",
@@ -18,7 +18,9 @@ const HIDDEN: &[&str] = &[
     "background_controllers",
     "controller_audio",
     "usb_forwarding",
+    "usb_auto_forwarding",
     // Mouse & keyboard: desktop window confinement, side mouse buttons, desktop hotkeys.
+    "right_drag_camera",
     "pointer_region_lock",
     "mouse_nav_buttons",
     "native_touchpad",
@@ -31,9 +33,14 @@ const HIDDEN: &[&str] = &[
     "dual_screen",
     "second_screen_width",
     "wake_relay",
-    // App: desktop window/tray/autostart/self-update controls.
-    "check_updates_now",
-    "check_updates",
+    // Client commands are for desktop Nightjar only.
+    "client_command_start",
+    "client_command_end",
+    "client_command_wait",
+    // App: a backup's restore needs Nightjar to close by itself, which an iPhone app may not.
+    "backup_and_sync",
+    "backup_restore",
+    // App: desktop window/tray/autostart controls.
     "sign_in",
     "windowed_launcher",
     "minimize_to_tray",
@@ -41,7 +48,14 @@ const HIDDEN: &[&str] = &[
     "graphics_card",
     "renderer",
     "display_output",
+    "amd_low_latency_decode",
     "steamos_dock_vrr_recovery",
+    // An agent's program would run on this device beside Nightjar, where no app can reach another's.
+    "mcp_troubleshooting_enabled",
+    "mcp_computer_use_enabled",
+    "mcp_require_session_approval",
+    "mcp_human_takeover_cooldown_ms",
+    "mcp_max_actions_per_sec",
     // Debug: PyroWave GPU SDK and desktop latency benchmark tools.
     "pyrowave_decoder",
     "latency_benchmark",
@@ -55,6 +69,7 @@ pub(super) const IOS_ONLY_KEYS: &[&str] = &[
     "stream_orientation",
     "safe_area_fit",
     "flip_screen",
+    "external_display",
     "show_onscreen_controls",
     "osc_auto_hide",
     "osc_only_l3_r3",
@@ -73,6 +88,8 @@ pub(super) const IOS_ONLY_KEYS: &[&str] = &[
     "audio_haptics_target",
     "audio_haptics_intensity",
     "mic_allow_bluetooth",
+    "games_outside",
+    "duo_rail_right",
 ];
 
 pub(super) fn hides(id: &str) -> bool {
@@ -149,10 +166,13 @@ mod tests {
         assert!(hides("window_mode"));
         assert!(hides("usb_forwarding"));
         assert!(hides("minimize_to_tray"));
-        assert!(hides("native_decoders"));
+        assert!(hides("native_decoding"));
         assert!(!hides("hdr"));
+        // A sideloaded copy asks for new versions itself.
+        assert!(!hides("check_updates") && !hides("check_updates_now"));
         assert!(!hides("touch_mode"));
         assert!(is_ios_only("touch_mode"));
+        assert!(is_ios_only("games_outside"));
         assert!(is_ios_only("show_onscreen_controls"));
         assert!(!is_ios_only("hdr"));
     }

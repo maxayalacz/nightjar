@@ -23,6 +23,7 @@ import com.limelight.R;
  */
 public final class GlassPanelDrawable extends Drawable {
     private GlassSpec spec;
+    private float panelOpacity = -1f;
     private final float[] radii;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -330,5 +331,23 @@ public final class GlassPanelDrawable extends Drawable {
     @Override
     public int getOpacity() {
         return PixelFormat.TRANSLUCENT;
+    }
+
+    private void rim(float width, int color) {
+        rim.setStyle(Paint.Style.STROKE);
+        rim.setStrokeWidth(width);
+        rim.setColor(color);
+    }
+
+    public void setOpacity(float opacity) {
+        panelOpacity = Math.max(0f, Math.min(1f, opacity));
+        fill.setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(fill.getColor(), Math.round(255 * panelOpacity)));
+        invalidateSelf();
+    }
+
+    public static GlassPanelDrawable menuOnPage(Context context) {
+        float r = context.getResources().getDimension(R.dimen.nj_radius_panel);
+        GlassPanelDrawable menu = new GlassPanelDrawable(context, new float[] {r, r, r, r, r, r, r, r});
+        return menu;
     }
 }

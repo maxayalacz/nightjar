@@ -43,6 +43,8 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
     private final boolean stretch;
     private boolean hdr;
     private byte[] hdrMetadata;
+    // Set before the first frame, for a packed stream asked for with HDR10+; null otherwise.
+    private volatile PackedHdr10Plus hdr10Plus;
     private final UpscalingFrameQueue frames = new UpscalingFrameQueue();
     private final long[] frame = new long[4];
     private final float[] transform = new float[16];
@@ -60,7 +62,6 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
     private int upscaleProgram, rcasProgram, transformUniform, nativeResolutionUniform = -1;
     private int surfaceWidth, surfaceHeight;
     private long lastSurfaceQueryNs;
-    private volatile boolean surfaceSizeDirty;
     private int[] viewport;
     private long fence;
     // workStartNs is when the decoder released the frame (for the stall check); gpuStartNs is when
@@ -87,19 +88,44 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
     private volatile String failureDetail;
     // Frame Warp (docs/frame-warp.md): the picture drawn without upscaling, shifted by warp.frag. The fields below
     // are the GL thread's.
+    /** Revision-tagged completion callback for asynchronous GL-thread 3D LUT uploads/clears. */
+    interface ColorLutCallback {
+        void onColorLutResult(long revision, boolean accepted);
+    }
+
+    private final Context appContext;
+    private final int sharpnessSetting;
     private final boolean frameWarp;
+    private final boolean colorLutOnly;
     private final int pictureWidth, pictureHeight;
+    private String vertexShaderSource;
+    private String finalFragmentAsset;
+    // Client-side 3D color LUT (nightjar#356) on texture unit 2 (unit 0 = source, unit 1 = Warp mask).
+    // The LUT shader variant (`#define LUT3D 1`) is compiled lazily on the first upload so the
+    // disabled path runs the untouched base GLES shaders with zero extra uniforms or instructions.
+    private int lutFinalProgram;
+    private int lutTransformUniform = -1, lutNativeResolutionUniform = -1, lutColorimetryUniform = -1;
+    private int lutWarpUniform = -1, lutLensUniform = -1;
+    private final GlesFrameWarpV2 lutWarpV2 = new GlesFrameWarpV2();
+    private int lutTexture;
+    private int lutEnabledUniform = -1, lutForHdrUniform = -1;
+    private int lutDomainMinUniform = -1, lutDomainInvSpanUniform = -1, lutSizeUniform = -1;
+    private boolean lutUploaded;
+    private boolean lutForHdr;
+    private boolean lutEnabled;
+    private volatile boolean colorLutActive;
     private final float[] warpOut = new float[MoonBridge.FRAME_WARP_FLOATS];
     private final int[] maskSize = new int[2];
     private byte[] maskCells = new byte[0];
     private ByteBuffer maskUpload;
     private int warpUniform, lensUniform, maskTexture;
+    private int maskWidth, maskHeight;
     private final GlesFrameWarpV2 warpV2 = new GlesFrameWarpV2();
     private int maskGeneration = -1;
     // The decoder time of the picture on screen (-1 before one), and the shift & homography cross terms it was last drawn with.
     private long shownPtsUs = -1;
     private float drawnShiftX, drawnShiftY;
-    private float drawnCrossH01, drawnCrossH10;
+    private float drawnCrossH01, drawnCrossH10, drawnH00 = 1f, drawnH11 = 1f;
     // Whether that draw's shift was active (the host's model locked, or fading out after it unlocked), and the input
     // count it reflected (MoonBridge.frameWarpInputState(), read before the shift): frame_warp_mask.h's FrameWarpDrawn.
     private boolean drawnActive;
@@ -114,6 +140,15 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
     private long refreshFollowsNs;
     private final long[] refreshGapsNs = new long[4];
     private int refreshGapIndex;
+    // The magnifier (StreamMagnifier): the lens drawn over the picture, whether it changed since the last draw, and
+    // when the picture on screen came. The GL thread's.
+    private static final long LENS_STILL_NS = 50_000_000L;
+    private static final long LENS_RETRY_MS = 8L;
+    private MagnifierLens lens = MagnifierLens.CLOSED;
+    private boolean lensChanged;
+    private long pictureNs;
+    private int maxViewport;
+    private final Runnable lensRedraw = this::redrawForLens;
     // A redraw between pictures moves the shift by at least this much, picture px, or moves the
     // off-diagonal homography cross terms (h01, h10) by at least REDRAW_CROSS.
     static final float REDRAW_SHIFT_PX = 0.25f;
@@ -134,10 +169,24 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
     GlesUpscaler(Context context, Surface output, UpscalingPolicy.Mode mode, int width, int height,
                  boolean stretch, int sharpness, UpscalingPolicy policy, Packed444 packing,
                  boolean tenBit, byte[] hdrMetadata, boolean frameWarp) {
+        this(context, output, mode, width, height, stretch, sharpness, policy, packing, tenBit, hdrMetadata,
+                frameWarp, false);
+    }
+
+    /**
+     * With {@code colorLutOnly}, a native-resolution SDR bilinear presenter used when Vulkan is
+     * unavailable and a client-side 3D color LUT is active.
+     */
+    GlesUpscaler(Context context, Surface output, UpscalingPolicy.Mode mode, int width, int height,
+                 boolean stretch, int sharpness, UpscalingPolicy policy, Packed444 packing,
+                 boolean tenBit, byte[] hdrMetadata, boolean frameWarp, boolean colorLutOnly) {
+        this.appContext = context.getApplicationContext();
+        this.sharpnessSetting = sharpness;
         this.frameWarp = frameWarp && packing == null && !tenBit;
+        this.colorLutOnly = colorLutOnly && !this.frameWarp && packing == null && !tenBit;
         this.pictureWidth = width;
         this.pictureHeight = height;
-        this.mode = this.frameWarp ? UpscalingPolicy.Mode.BILINEAR : mode;
+        this.mode = (this.frameWarp || this.colorLutOnly) ? UpscalingPolicy.Mode.BILINEAR : mode;
         this.policy = policy;
         this.packing = packing;
         this.tenBit = tenBit;
@@ -196,23 +245,148 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
         pictureCrop = crop.clone();
     }
 
-    /** Marks the window size dirty so the next frame queries EGL surface dimensions immediately. */
-    void notifySurfaceResized() {
-        surfaceSizeDirty = true;
-    }
-
     long releaseFrame(long targetNs) {
         return frames.release(System.nanoTime(), targetNs);
     }
 
-    /** As releaseFrame(long), with the decoder's presentation time of the frame for Frame Warp. */
+    /** As releaseFrame(long), with the decoder's presentation time of the frame, where {@link #needsPts}. */
     long releaseFrame(long targetNs, long ptsUs) {
         return frames.release(System.nanoTime(), targetNs, ptsUs);
+    }
+
+    /** Whether drawing looks something up by the frame's presentation time: Frame Warp's shift, HDR10+. */
+    boolean needsPts() {
+        return frameWarp || hdr10Plus != null;
+    }
+
+    /** Hands each frame's HDR10+ to the output window; called before the first frame, closed with this. */
+    void setHdr10Plus(PackedHdr10Plus metadata) {
+        hdr10Plus = metadata;
+    }
+
+    PackedHdr10Plus hdr10Plus() {
+        return hdr10Plus;
     }
 
     /** Whether this presenter draws Frame Warp. */
     boolean drawsFrameWarp() {
         return frameWarp;
+    }
+
+    /** Whether a matching 3D color LUT is actively applied on the final GLES pass. */
+    boolean isColorLutActive() {
+        return colorLutActive;
+    }
+
+    /** Uploads a validated RGBA16F 3D LUT onto GL texture unit 2 on the GL thread. */
+    void setColorLut(int lutSize, float[] domainMin, float[] domainMax, byte[] rgba16f,
+                     boolean forHdr, boolean enabled, long revision, ColorLutCallback callback) {
+        if (lutSize < 2 || lutSize > 65 || domainMin == null || domainMax == null || rgba16f == null
+                || domainMin.length < 3 || domainMax.length < 3
+                || rgba16f.length != lutSize * lutSize * lutSize * 8) {
+            if (callback != null) callback.onColorLutResult(revision, false);
+            return;
+        }
+        float[] minCopy = domainMin.clone();
+        float[] maxCopy = domainMax.clone();
+        byte[] dataCopy = rgba16f.clone();
+        boolean posted = handler.post(() -> {
+            if (closed || policy.getReason() != UpscalingPolicy.Reason.NONE) {
+                if (callback != null) callback.onColorLutResult(revision, false);
+                return;
+            }
+            boolean wasActive = colorLutActive;
+            boolean ok = false;
+            try {
+                ok = uploadColorLutOnGlThread(lutSize, minCopy, maxCopy, dataCopy, forHdr, enabled);
+            } catch (IOException | RuntimeException e) {
+                LimeLog.warning("GLES 3D LUT upload failed: " + e);
+                discardColorLutOnGlThread();
+            }
+            if (wasActive || colorLutActive) requestStillRedraw();
+            if (callback != null) callback.onColorLutResult(revision, ok);
+        });
+        if (!posted && callback != null) {
+            callback.onColorLutResult(revision, false);
+        }
+    }
+
+    /** Instant session-only A/B toggle without freeing the uploaded 3D LUT texture. */
+    void setColorLutEnabled(boolean enabled) {
+        handler.post(() -> {
+            if (closed || policy.getReason() != UpscalingPolicy.Reason.NONE) return;
+            if (!lutUploaded && !lutEnabled) return;
+            boolean wasActive = colorLutActive;
+            lutEnabled = enabled;
+            applyLutUniformState();
+            if (wasActive != colorLutActive) requestStillRedraw();
+        });
+    }
+
+    /** Removes the active 3D LUT on the GL thread (no-op when already empty). */
+    void clearColorLut(long revision, ColorLutCallback callback) {
+        boolean posted = handler.post(() -> {
+            if (closed) {
+                if (callback != null) callback.onColorLutResult(revision, true);
+                return;
+            }
+            if (!lutUploaded && lutTexture == 0 && !lutEnabled) {
+                if (callback != null) callback.onColorLutResult(revision, true);
+                return;
+            }
+            if (colorLutActive) requestStillRedraw();
+            discardColorLutOnGlThread();
+            if (callback != null) callback.onColorLutResult(revision, true);
+        });
+        if (!posted && callback != null) {
+            callback.onColorLutResult(revision, true);
+        }
+    }
+
+    /** The magnifier to draw over each picture, {@link MagnifierLens#CLOSED} for none. */
+    void setLens(MagnifierLens value) {
+        handler.post(() -> {
+            if (closed) return;
+            lens = value;
+            requestStillRedraw();
+        });
+    }
+
+    private void requestStillRedraw() {
+        lensChanged = true;
+        handler.removeCallbacks(lensRedraw);
+        handler.post(lensRedraw);
+    }
+
+    /**
+     * Draws the picture on screen again for a lens that changed while the PC sends nothing, as a desktop
+     * standing still does. Pictures that keep coming bring the lens along, so none is drawn twice then.
+     */
+    private void redrawForLens() {
+        if (closed || paused || !lensChanged || pictureNs == 0 || policy.getReason() != UpscalingPolicy.Reason.NONE) return;
+        long waitNs = pictureNs + LENS_STILL_NS - System.nanoTime();
+        if (waitNs > 0) {
+            handler.postDelayed(lensRedraw, waitNs / 1_000_000L + 1);
+            return;
+        }
+        try {
+            if (fence != 0 && pollFenceNonBlocking() && frameAvailable) {
+                drawFrame();
+                return;
+            }
+            if (fence != 0 || frameAvailable || frames.oldestReleaseNs() != 0) {
+                handler.postDelayed(lensRedraw, LENS_RETRY_MS);
+                return;
+            }
+            long nowNs = System.nanoTime();
+            workStartNs = nowNs;
+            gpuStartNs = nowNs;
+            pendingDrops = 0;
+            render(shownPtsUs, nowNs);
+        } catch (RuntimeException e) {
+            LimeLog.warning("Magnifier redraw failed: " + e);
+            failGpu(e);
+        }
     }
 
     void setFrameRate(int fps) {
@@ -265,27 +439,34 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
         }
         if (packing != null) require(extensions.contains("GL_EXT_YUV_target"), "raw YUV sampling");
         require(EGL14.eglSwapInterval(display, 0), "EGL swap interval");
+        GLES30.glGetIntegerv(GLES30.GL_MAX_VIEWPORT_DIMS, size, 0);
+        maxViewport = Math.min(size[0], size[1]);
         querySurfaceSize();
         lastSurfaceQueryNs = System.nanoTime();
         surfaceWidth = size[0];
         surfaceHeight = size[1];
         viewport = UpscalingPolicy.viewport(packing == null ? width : packing.width,
                 packing == null ? height : packing.height, surfaceWidth, surfaceHeight, stretch);
-        // Frame Warp draws at any size: it shifts the picture rather than upscaling it.
-        if (packing == null && !frameWarp) policy.fail(UpscalingPolicy.unavailableReason(mode, width, height,
+        // Frame Warp and LUT-only bilinear presenters draw at any size rather than upscaling.
+        if (packing == null && !frameWarp && !colorLutOnly) policy.fail(UpscalingPolicy.unavailableReason(mode, width, height,
                 viewport[2], viewport[3], false, false, true));
         if (policy.getReason() != UpscalingPolicy.Reason.NONE) return;
 
         String vertex = shaderSource(context, "upscale.vert");
-        upscaleProgram = program(vertex, shaderSource(context, frameWarp ? "warp.frag" :
+        vertexShaderSource = vertex;
+        finalFragmentAsset = mode == UpscalingPolicy.Mode.FSR1 ? "rcas.frag" :
+                frameWarp ? "warp.frag" :
+                packing != null ? "packed444.frag" :
+                mode == UpscalingPolicy.Mode.SGSR1 ? "sgsr.frag" : "bilinear.frag";
+        String firstAsset = frameWarp ? "warp.frag" :
                 packing != null ? "packed444.frag" : mode == UpscalingPolicy.Mode.FSR1 ? "easu.frag" :
-                        mode == UpscalingPolicy.Mode.SGSR1 ? "sgsr.frag" : "bilinear.frag"));
+                        mode == UpscalingPolicy.Mode.SGSR1 ? "sgsr.frag" : "bilinear.frag";
+        upscaleProgram = program(vertex, fragmentSource(shaderSource(context, firstAsset), firstAsset, packing, false));
         GLES30.glUseProgram(upscaleProgram);
         GLES30.glUniform1i(GLES30.glGetUniformLocation(upscaleProgram, "source"), 0);
         transformUniform = GLES30.glGetUniformLocation(upscaleProgram, "textureTransform");
         if (frameWarp) initializeFrameWarp();
         if (packing != null) {
-            GLES30.glUniform1i(GLES30.glGetUniformLocation(upscaleProgram, "packingVersion"), packing.version);
             GLES30.glUniform4i(GLES30.glGetUniformLocation(upscaleProgram, "picture"),
                     packing.width, packing.height, packing.paddedWidth, packing.paddedHeight);
             nativeResolutionUniform = GLES30.glGetUniformLocation(upscaleProgram, "nativeResolution");
@@ -339,6 +520,187 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
         }
     }
 
+    /**
+     * Inserts a preprocessor {@code #define} immediately after {@code #version} and any leading
+     * {@code #extension} directives so base GLES shaders stay untouched when LUT calibration is unused.
+     */
+    static String withShaderDefine(String source, String defineName) {
+        String normalized = source.replace("\r\n", "\n");
+        int insertAt = 0;
+        while (insertAt < normalized.length()) {
+            int lineEnd = normalized.indexOf('\n', insertAt);
+            int end = lineEnd < 0 ? normalized.length() : lineEnd + 1;
+            String trimmed = normalized.substring(insertAt, end).trim();
+            if (trimmed.startsWith("#version") || trimmed.startsWith("#extension")) {
+                insertAt = end;
+            } else {
+                break;
+            }
+        }
+        return normalized.substring(0, insertAt) + "#define " + defineName + " 1\n" + normalized.substring(insertAt);
+    }
+
+    // The packing layout stays fixed for the renderer's lifetime. Compile just
+    // that layout for both programs, keeping HDR and native-size changes dynamic.
+    static String fragmentSource(String source, String asset, Packed444 packing, boolean lut) {
+        if (packing != null && packing.version == 2 && asset.equals("packed444.frag")) {
+            source = withShaderDefine(source, "PACKED_V2");
+        }
+        return lut ? withShaderDefine(source, "LUT3D") : source;
+    }
+
+    /** Lazily compiles the `#define LUT3D 1` variant of the final pass on the first LUT upload. */
+    private boolean ensureLutFinalProgram() throws IOException {
+        if (lutFinalProgram != 0) return true;
+        if (vertexShaderSource == null || finalFragmentAsset == null) return false;
+        String fragSrc = fragmentSource(shaderSource(appContext, finalFragmentAsset),
+                finalFragmentAsset, packing, true);
+        int prog = program(vertexShaderSource, fragSrc);
+        lutFinalProgram = prog;
+        GLES30.glUseProgram(prog);
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(prog, "source"), 0);
+        lutTransformUniform = GLES30.glGetUniformLocation(prog, "textureTransform");
+        if (frameWarp) {
+            lutWarpUniform = GLES30.glGetUniformLocation(prog, "warp");
+            lutLensUniform = GLES30.glGetUniformLocation(prog, "lens");
+            GLES30.glUniform1i(GLES30.glGetUniformLocation(prog, "hudMask"), 1);
+            GLES30.glUniform3f(lutWarpUniform, 0f, 0f, 0f);
+            GLES30.glUniform4f(lutLensUniform, 0f, 0f, 1f, 1f);
+            lutWarpV2.locate(prog);
+        }
+        if (packing != null) {
+            GLES30.glUniform4i(GLES30.glGetUniformLocation(prog, "picture"),
+                    packing.width, packing.height, packing.paddedWidth, packing.paddedHeight);
+            lutNativeResolutionUniform = GLES30.glGetUniformLocation(prog, "nativeResolution");
+            lutColorimetryUniform = GLES30.glGetUniformLocation(prog, "colorimetry");
+            if (lutNativeResolutionUniform >= 0 && viewport != null) {
+                GLES30.glUniform1i(lutNativeResolutionUniform,
+                        viewport[2] == packing.width && viewport[3] == packing.height ? 1 : 0);
+            }
+            if (lutColorimetryUniform >= 0) {
+                GLES30.glUniform4i(lutColorimetryUniform,
+                        tenBit ? 1 : 0, packing.colorRange, hdr ? 2 : packing.colorSpace, hdr ? 1 : 0);
+            }
+        }
+        if (mode == UpscalingPolicy.Mode.FSR1) {
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(prog, "sharpness"), FsrConstants.rcas(sharpnessSetting));
+        } else if (mode == UpscalingPolicy.Mode.SGSR1) {
+            GLES30.glUniform4fv(GLES30.glGetUniformLocation(prog, "viewportInfo"), 1,
+                    SgsrConstants.viewport(pictureWidth, pictureHeight), 0);
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(prog, "edgeSharpness"),
+                    SgsrConstants.edgeSharpness(sharpnessSetting));
+        }
+        int samplerLoc = GLES30.glGetUniformLocation(prog, "colorLut");
+        if (samplerLoc >= 0) GLES30.glUniform1i(samplerLoc, 2);
+        lutEnabledUniform = GLES30.glGetUniformLocation(prog, "lutEnabled");
+        lutForHdrUniform = GLES30.glGetUniformLocation(prog, "lutForHdr");
+        lutDomainMinUniform = GLES30.glGetUniformLocation(prog, "lutDomainMin");
+        lutDomainInvSpanUniform = GLES30.glGetUniformLocation(prog, "lutDomainInvSpan");
+        lutSizeUniform = GLES30.glGetUniformLocation(prog, "lutSize");
+        if (lutEnabledUniform >= 0) GLES30.glUniform1i(lutEnabledUniform, 0);
+        if (lutForHdrUniform >= 0) GLES30.glUniform1i(lutForHdrUniform, 0);
+        if (lutDomainMinUniform >= 0) GLES30.glUniform3f(lutDomainMinUniform, 0f, 0f, 0f);
+        if (lutDomainInvSpanUniform >= 0) GLES30.glUniform3f(lutDomainInvSpanUniform, 1f, 1f, 1f);
+        if (lutSizeUniform >= 0) GLES30.glUniform1f(lutSizeUniform, 2f);
+        return lutEnabledUniform >= 0;
+    }
+
+    private void discardColorLutOnGlThread() {
+        lutUploaded = false;
+        lutEnabled = false;
+        lutForHdr = false;
+        if (lutTexture != 0) {
+            int[] tex = {lutTexture};
+            GLES30.glDeleteTextures(1, tex, 0);
+            lutTexture = 0;
+        }
+        applyLutUniformState();
+    }
+
+    private boolean uploadColorLutOnGlThread(int lutSize, float[] domainMin, float[] domainMax, byte[] rgba16f,
+                                             boolean forHdr, boolean enabled) throws IOException {
+        // Immediately bypass any prior display's calibration so a failed replacement never leaves
+        // an old display's LUT active.
+        lutUploaded = false;
+        lutEnabled = false;
+        lutForHdr = false;
+        colorLutActive = false;
+        float[] invSpan = new float[3];
+        for (int c = 0; c < 3; c++) {
+            float span = domainMax[c] - domainMin[c];
+            if (!Float.isFinite(span) || span < 1e-5f || !Float.isFinite(1f / span)) {
+                discardColorLutOnGlThread();
+                return false;
+            }
+            invSpan[c] = 1f / span;
+        }
+        if (!ensureLutFinalProgram()) {
+            discardColorLutOnGlThread();
+            return false;
+        }
+        ByteBuffer direct = ByteBuffer.allocateDirect(rgba16f.length).order(ByteOrder.nativeOrder());
+        direct.put(rgba16f);
+        direct.flip();
+        while (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
+            // Drain any unrelated prior GL error before checking the 3D LUT upload.
+        }
+        int[] ids = new int[1];
+        GLES30.glGenTextures(1, ids, 0);
+        int newTexture = ids[0];
+        if (newTexture == 0) {
+            LimeLog.warning("GLES 3D LUT texture allocation failed");
+            discardColorLutOnGlThread();
+            return false;
+        }
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE2);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, newTexture);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAX_LEVEL, 0);
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4);
+        GLES30.glTexImage3D(GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA16F, lutSize, lutSize, lutSize, 0,
+                GLES30.GL_RGBA, GLES30.GL_HALF_FLOAT, direct);
+        int uploadErr = GLES30.glGetError();
+        if (uploadErr != GLES30.GL_NO_ERROR) {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, 0);
+            GLES30.glDeleteTextures(1, ids, 0);
+            GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+            LimeLog.warning("GLES 3D LUT texture upload returned GL error 0x" + Integer.toHexString(uploadErr));
+            discardColorLutOnGlThread();
+            return false;
+        }
+        if (lutTexture != 0) {
+            int[] oldIds = {lutTexture};
+            GLES30.glDeleteTextures(1, oldIds, 0);
+        }
+        lutTexture = newTexture;
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glUseProgram(lutFinalProgram);
+        if (lutDomainMinUniform >= 0) GLES30.glUniform3f(lutDomainMinUniform, domainMin[0], domainMin[1], domainMin[2]);
+        if (lutDomainInvSpanUniform >= 0) GLES30.glUniform3f(lutDomainInvSpanUniform, invSpan[0], invSpan[1], invSpan[2]);
+        if (lutSizeUniform >= 0) GLES30.glUniform1f(lutSizeUniform, (float) lutSize);
+        lutUploaded = true;
+        lutForHdr = forHdr;
+        lutEnabled = enabled;
+        applyLutUniformState();
+        LimeLog.info("GLES 3D LUT uploaded (" + lutSize + "x" + lutSize + "x" + lutSize + " RGBA16F)");
+        return true;
+    }
+
+    private void applyLutUniformState() {
+        boolean domainMatches = packing != null ? (hdr == lutForHdr) : !lutForHdr;
+        boolean active = lutUploaded && lutEnabled && lutTexture != 0 && domainMatches && lutFinalProgram != 0;
+        if (lutFinalProgram != 0 && lutEnabledUniform >= 0) {
+            GLES30.glUseProgram(lutFinalProgram);
+            GLES30.glUniform1i(lutEnabledUniform, active ? 1 : 0);
+            if (lutForHdrUniform >= 0) GLES30.glUniform1i(lutForHdrUniform, lutForHdr ? 1 : 0);
+        }
+        colorLutActive = active;
+    }
+
     /** The HUD mask texture on unit 1, empty until the host sends one. */
     private void initializeFrameWarp() {
         warpUniform = GLES30.glGetUniformLocation(upscaleProgram, "warp");
@@ -350,6 +712,8 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
         warpV2.locate(upscaleProgram);
         GLES30.glGenTextures(1, size, 0);
         maskTexture = size[0];
+        maskGeneration = -1;
+        maskWidth = maskHeight = 0;
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1);
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, maskTexture);
         textureParameters(GLES30.GL_TEXTURE_2D, GLES30.GL_NEAREST);
@@ -358,10 +722,18 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
     }
 
     // To the texture bound on unit 1, which keeps the mask bound.
-    private static void uploadMask(int width, int height, ByteBuffer cells) {
+    private void uploadMask(int width, int height, ByteBuffer cells) {
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1);
-        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R8, width, height, 0, GLES30.GL_RED,
-                GLES30.GL_UNSIGNED_BYTE, cells);
+        if (width == maskWidth && height == maskHeight) {
+            GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, width, height, GLES30.GL_RED,
+                    GLES30.GL_UNSIGNED_BYTE, cells);
+        } else {
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R8, width, height, 0, GLES30.GL_RED,
+                    GLES30.GL_UNSIGNED_BYTE, cells);
+            require(GLES30.glGetError() == GLES30.GL_NO_ERROR, "HUD mask allocation");
+            maskWidth = width;
+            maskHeight = height;
+        }
     }
 
     /** Takes a newer HUD mask, if the host sent one, onto the mask texture. */
@@ -391,7 +763,7 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
      * Sets the shift for the picture with decoder time ptsUs, drawn now, and the lens terms the rest of it is turned
      * through; the program is in use.
      */
-    private void applyWarp(long ptsUs) {
+    private void applyWarp(long ptsUs, int warpUniform, int lensUniform, GlesFrameWarpV2 warpV2) {
         // Read before the shift, so input sent while it is worked out shows as new at the next refresh
         int inputSeq = (int) MoonBridge.frameWarpInputState();
         int code = MoonBridge.frameWarpForPts(ptsUs, warpOut);
@@ -400,6 +772,8 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
         if (code >= 0 && code != maskGeneration) refreshMask();
         drawnShiftX = active ? warpOut[2] : 0f;
         drawnShiftY = active ? warpOut[3] : 0f;
+        drawnH00 = active ? warpOut[6] : 1f;
+        drawnH11 = active ? warpOut[7] : 1f;
         drawnCrossH01 = GlesFrameWarpV2.value(active, warpOut, 2);
         drawnCrossH10 = GlesFrameWarpV2.value(active, warpOut, 3);
         drawnActive = active;
@@ -479,7 +853,12 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
         refreshFollowsNs = frameTimeNanos;
         // A redraw stamped now would queue behind a picture asked for a later refresh.
         // Retire a completed pipelined fence without blocking before deciding whether to skip.
-        if (fence != 0) pollFenceNonBlocking();
+        // If a decoded frame was waiting on that fence, draw it immediately because retiring the
+        // fence removes pollCompletion.
+        if (fence != 0 && pollFenceNonBlocking() && frameAvailable) {
+            drawFrame();
+            return;
+        }
         if (fence != 0 || frameAvailable || frameTimeNanos < lastTargetNs + refreshPeriodNs() / 2 ||
                 frames.oldestReleaseNs() != 0) return;
         try {
@@ -488,7 +867,19 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
             boolean active = code != MoonBridge.FRAME_WARP_INACTIVE;
             if (!needsRedraw(drawnShiftX, drawnShiftY, drawnCrossH01, drawnCrossH10,
                     active ? warpOut[2] : 0f, active ? warpOut[3] : 0f,
-                    GlesFrameWarpV2.value(active, warpOut, 2), GlesFrameWarpV2.value(active, warpOut, 3))) return;
+                    GlesFrameWarpV2.value(active, warpOut, 2), GlesFrameWarpV2.value(active, warpOut, 3))
+                    && Math.abs((active ? warpOut[6] : 1f) - drawnH00) < REDRAW_CROSS
+                    && Math.abs((active ? warpOut[7] : 1f) - drawnH11) < REDRAW_CROSS) {
+                if (!active && shouldDisarmZeroShift(drawnShiftX, drawnShiftY, drawnCrossH01, drawnCrossH10)) {
+                    drawnActive = false;
+                    refreshFollowsNs = 0;
+                    if (choreographer != null && refreshPosted) {
+                        choreographer.removeFrameCallback(warpRefresh);
+                        refreshPosted = false;
+                    }
+                }
+                return;
+            }
             long nowNs = System.nanoTime();
             workStartNs = nowNs;
             gpuStartNs = nowNs;
@@ -606,10 +997,16 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
     }
 
     private void updateNativeResolution() {
-        if (packing != null && nativeResolutionUniform >= 0) {
-            GLES30.glUseProgram(upscaleProgram);
-            GLES30.glUniform1i(nativeResolutionUniform,
-                    viewport[2] == packing.width && viewport[3] == packing.height ? 1 : 0);
+        if (packing != null) {
+            int nativeFlag = viewport[2] == packing.width && viewport[3] == packing.height ? 1 : 0;
+            if (nativeResolutionUniform >= 0) {
+                GLES30.glUseProgram(upscaleProgram);
+                GLES30.glUniform1i(nativeResolutionUniform, nativeFlag);
+            }
+            if (lutFinalProgram != 0 && lutNativeResolutionUniform >= 0) {
+                GLES30.glUseProgram(lutFinalProgram);
+                GLES30.glUniform1i(lutNativeResolutionUniform, nativeFlag);
+            }
         }
     }
 
@@ -637,13 +1034,13 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
             if (!frames.consume(texture.getTimestamp(), frame)) return;
             workStartNs = frame[0];
             gpuStartNs = System.nanoTime();
+            pictureNs = gpuStartNs;
             pendingDrops = (int) frame[2];
-            if (surfaceSizeDirty || gpuStartNs - lastSurfaceQueryNs >= SURFACE_QUERY_INTERVAL_NS) {
-                surfaceSizeDirty = false;
+            if (gpuStartNs - lastSurfaceQueryNs >= SURFACE_QUERY_INTERVAL_NS) {
                 lastSurfaceQueryNs = gpuStartNs;
                 querySurfaceSize();
                 if (size[0] != surfaceWidth || size[1] != surfaceHeight) {
-                    if (packing == null && !frameWarp) {
+                    if (packing == null && !frameWarp && !colorLutOnly) {
                         policy.fail(UpscalingPolicy.Reason.SIZE_CHANGED);
                         return;
                     }
@@ -664,7 +1061,7 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
                 // With the host's model locked, shown at the next refresh rather than at a later one the pacing asked
                 // for: the shift is taken as it is drawn, and would miss the turn until then, a step at every picture
                 // (as VulkanRenderer::presentsAhead()). A draw that finds the model newly locked is shown as asked.
-                if (drawnActive) presentNs = Math.min(presentNs, System.nanoTime());
+                if (drawnActive) presentNs = Math.min(presentNs, gpuStartNs);
             }
             render(frame[3], presentNs);
         } catch (RuntimeException e) {
@@ -673,7 +1070,7 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
         }
     }
 
-    /** Draws the latched picture and presents it at presentNs; ptsUs is its decoder time, for Frame Warp. */
+    /** Draws the latched picture and presents it at presentNs; ptsUs is its decoder time ({@link #needsPts}). */
     private void render(long ptsUs, long presentNs) {
         boolean checkErrors = BuildConfig.DEBUG || ++drawnFrames % ERROR_CHECK_INTERVAL == 0;
         drawUpscaled(ptsUs, checkErrors);
@@ -681,6 +1078,9 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
         require(fence != 0, "GPU completion fence");
         require(EGLExt.eglPresentationTimeANDROID(display, window, presentNs), "EGL presentation time");
         if (frameWarp) lastTargetNs = presentNs > 0 ? presentNs : System.nanoTime();
+        PackedHdr10Plus metadata = hdr10Plus;
+        // The LUT changes the PQ values HDR10+ describes, as in VulkanRenderer::passHdr10Plus.
+        if (metadata != null) metadata.present(ptsUs, hdr && !colorLutActive);
         require(EGL14.eglSwapBuffers(display, window), "EGL swap");
         submitDurationNs = System.nanoTime() - gpuStartNs;
         // Pipeline fence retirement 1 frame deep; fallback timer retires static frames before STALL_LIMIT_NS.
@@ -689,28 +1089,64 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
 
     /** The single-pass (or FSR's two-pass) draw of the latched picture into the window. */
     private void drawUpscaled(long ptsUs, boolean checkErrors) {
+        boolean useLut = colorLutActive && lutFinalProgram != 0;
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, sourceTexture);
-        GLES30.glUseProgram(upscaleProgram);
-        GLES30.glUniformMatrix4fv(transformUniform, 1, false, transform, 0);
-        if (frameWarp) applyWarp(ptsUs);
-        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer);
         if (mode == UpscalingPolicy.Mode.FSR1) {
+            GLES30.glUseProgram(upscaleProgram);
+            GLES30.glUniformMatrix4fv(transformUniform, 1, false, transform, 0);
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer);
             GLES30.glInvalidateFramebuffer(GLES30.GL_FRAMEBUFFER, 1, COLOR_ATTACHMENT0, 0);
             GLES30.glViewport(0, 0, viewport[2], viewport[3]);
             GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
             GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
-            GLES30.glUseProgram(rcasProgram);
+            GLES30.glUseProgram(useLut ? lutFinalProgram : rcasProgram);
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, intermediateTexture);
+        } else if (useLut) {
+            GLES30.glUseProgram(lutFinalProgram);
+            GLES30.glUniformMatrix4fv(lutTransformUniform, 1, false, transform, 0);
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer);
+        } else {
+            GLES30.glUseProgram(upscaleProgram);
+            GLES30.glUniformMatrix4fv(transformUniform, 1, false, transform, 0);
+            GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, framebuffer);
         }
         GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
         GLES30.glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        // Sample input after preparing the output surface, immediately before the picture draw.
+        if (frameWarp && mode != UpscalingPolicy.Mode.FSR1) {
+            if (useLut) applyWarp(ptsUs, lutWarpUniform, lutLensUniform, lutWarpV2);
+            else applyWarp(ptsUs, warpUniform, lensUniform, warpV2);
+        }
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+        lensChanged = false;
+        if (lens.open()) drawLens(useLut);
         if (checkErrors) require(GLES30.glGetError() == GLES30.GL_NO_ERROR, "Upscaling draw");
     }
 
-    private void pollFenceNonBlocking() {
-        if (closed || paused || fence == 0 || policy.getReason() != UpscalingPolicy.Reason.NONE) return;
+    /** The magnifier: the last draw once more with the program still in use, enlarged and cut to the lens. */
+    private void drawLens(boolean useLut) {
+        int[] pass = lens.glPass(viewport, surfaceWidth, surfaceHeight, maxViewport);
+        if (pass == null) return;
+        // Packed 4:4:4 at its own size reads one pixel for one: enlarged, it has to interpolate.
+        int nativeUniform = useLut ? lutNativeResolutionUniform : nativeResolutionUniform;
+        boolean interpolate = packing != null && nativeUniform >= 0 &&
+                viewport[2] == packing.width && viewport[3] == packing.height;
+        if (interpolate) GLES30.glUniform1i(nativeUniform, 0);
+        GLES30.glEnable(GLES30.GL_SCISSOR_TEST);
+        GLES30.glScissor(pass[4], pass[5], pass[6], pass[7]);
+        GLES30.glViewport(pass[0], pass[1], pass[2], pass[3]);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+        GLES30.glDisable(GLES30.GL_SCISSOR_TEST);
+        if (interpolate) GLES30.glUniform1i(nativeUniform, 1);
+    }
+
+    static boolean shouldDisarmZeroShift(float drawnX, float drawnY, float drawnH01, float drawnH10) {
+        return drawnX == 0f && drawnY == 0f && drawnH01 == 0f && drawnH10 == 0f;
+    }
+
+    private boolean pollFenceNonBlocking() {
+        if (closed || paused || fence == 0 || policy.getReason() != UpscalingPolicy.Reason.NONE) return false;
         int status = GLES30.glClientWaitSync(fence, 0, 0);
         if (status == GLES30.GL_ALREADY_SIGNALED || status == GLES30.GL_CONDITION_SATISFIED) {
             handler.removeCallbacks(pollCompletion);
@@ -718,7 +1154,9 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
             fence = 0;
             workStartNs = 0;
             policy.recordFrame(submitDurationNs, pendingDrops);
+            return true;
         }
+        return false;
     }
 
     /** Retires the pending draw's fence in FENCE_WAIT_NS slices so a lost fence cannot hang this thread. */
@@ -777,6 +1215,12 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
         GLES30.glUseProgram(upscaleProgram);
         GLES30.glUniform4i(GLES30.glGetUniformLocation(upscaleProgram, "colorimetry"),
                 tenBit ? 1 : 0, packing.colorRange, hdr ? 2 : packing.colorSpace, hdr ? 1 : 0);
+        if (lutFinalProgram != 0 && lutColorimetryUniform >= 0) {
+            GLES30.glUseProgram(lutFinalProgram);
+            GLES30.glUniform4i(lutColorimetryUniform,
+                    tenBit ? 1 : 0, packing.colorRange, hdr ? 2 : packing.colorSpace, hdr ? 1 : 0);
+        }
+        applyLutUniformState();
         if (!tenBit) return;
         String extensions = EGL14.eglQueryString(display, EGL14.EGL_EXTENSIONS);
         ByteBuffer metadata = hdr && hdrMetadata != null && hdrMetadata.length >= 24 ?
@@ -820,6 +1264,7 @@ final class GlesUpscaler implements AutoCloseable, SurfaceTexture.OnFrameAvailab
             if (choreographer != null) choreographer.removeFrameCallback(warpRefresh);
             if (inputSurface != null) inputSurface.release();
             if (texture != null) texture.release();
+            if (hdr10Plus != null) hdr10Plus.close();
             if (display != EGL14.EGL_NO_DISPLAY) {
                 if (fence != 0) GLES30.glDeleteSync(fence);
                 // The context owns the programs, textures and framebuffer.

@@ -296,17 +296,110 @@ public class GameMouseInputTest {
         }
     }
 
+    /** DeX names no button with a press: what Android takes away mid-drag ends the click as letting go does. */
+    @Test
+    public void aDexDragThatAndroidCancelsLetsTheButtonGo() {
+        for (int end : new int[] {MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP}) {
+            RecordingConnection connection = new RecordingConnection();
+            Game game = game(connection);
+            ReflectionHelpers.setField(game, "inputCaptureProvider", new InputCaptureProvider() {
+                @Override public boolean isCapturingActive() { return true; }
+            });
+            GameMouseInput mouse = new GameMouseInput(game);
+            for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, end,
+                    MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_MOVE}) {
+                mouseEvent(mouse, action, 0, 12290);
+            }
+            assertEquals(Arrays.asList(MouseButtonPacket.BUTTON_LEFT + ":down", MouseButtonPacket.BUTTON_LEFT + ":up"),
+                    connection.mouseButtons);
+        }
+    }
+
     private static void mouseEvent(GameMouseInput mouse, int action, int buttons) {
+        mouseEvent(mouse, action, buttons, InputDevice.SOURCE_MOUSE_RELATIVE);
+    }
+
+    private static void mouseEvent(GameMouseInput mouse, int action, int buttons, int source) {
         MotionEvent.PointerProperties[] props = {new MotionEvent.PointerProperties()};
         props[0].id = 0;
         props[0].toolType = MotionEvent.TOOL_TYPE_MOUSE;
         MotionEvent.PointerCoords[] coords = {new MotionEvent.PointerCoords()};
         MotionEvent event = MotionEvent.obtain(1000, 1000, action, 1, props, coords,
-                0, buttons, 1, 1, 0, 0, InputDevice.SOURCE_MOUSE_RELATIVE, 0);
+                0, buttons, 1, 1, 0, 0, source, 0);
         try {
-            mouse.handleMouseOrStylusEvent(null, event, InputDevice.SOURCE_MOUSE_RELATIVE, null);
+            mouse.handleMouseOrStylusEvent(null, event, source, null);
         } finally {
             event.recycle();
+        }
+    }
+
+    private static MotionEvent touchpadMotion(int action, int actionIndex, long time,
+                                               int[] ids, float[][] points) {
+        MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[points.length];
+        MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[points.length];
+        for (int i = 0; i < points.length; i++) {
+            props[i] = new MotionEvent.PointerProperties();
+            props[i].id = ids[i];
+            props[i].toolType = MotionEvent.TOOL_TYPE_FINGER;
+            coords[i] = new MotionEvent.PointerCoords();
+            coords[i].x = points[i][0];
+            coords[i].y = points[i][1];
+        }
+        int masked = action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP
+                ? action | (actionIndex << MotionEvent.ACTION_POINTER_INDEX_SHIFT) : action;
+        return MotionEvent.obtain(1000, time, masked, points.length, props, coords, 0, 0, 1, 1,
+                0, 0, InputDevice.SOURCE_TOUCHPAD, 0);
+    }
+
+    private static void sendPhysicalTouchpad(GamePhysicalTouchpad touchpad, MotionEvent event) {
+        try {
+            touchpad.handleFingerEvent(event);
+        } finally {
+            event.recycle();
+        }
+    }
+
+    @Test
+    public void liftingAThirdFingerDoesNotJumpThePhysicalTouchpad() {
+        for (int firstLift : new int[] {0, 1}) {
+            RecordingConnection connection = new RecordingConnection();
+            Game game = game(connection);
+            PreferenceConfiguration prefs = ReflectionHelpers.getField(game, "prefConfig");
+            prefs.nativeTouchpad = false;
+            // A bare settings object has 0 here, and every scroll would be 0.
+            prefs.mouseSpeed = 100;
+            ReflectionHelpers.setField(game, "inputCaptureProvider", new InputCaptureProvider() {
+                @Override public boolean isCapturingActive() { return true; }
+            });
+            GamePhysicalTouchpad touchpad = new GamePhysicalTouchpad(game);
+            touchpad.initializeContexts();
+            float[] a = {200, 150}, b = {200, 250}, c = {200, 350};
+            sendPhysicalTouchpad(touchpad, touchpadMotion(MotionEvent.ACTION_DOWN, 0, 1010,
+                    new int[] {0}, new float[][] {a}));
+            sendPhysicalTouchpad(touchpad, touchpadMotion(MotionEvent.ACTION_POINTER_DOWN, 1, 1010,
+                    new int[] {0, 1}, new float[][] {a, b}));
+            sendPhysicalTouchpad(touchpad, touchpadMotion(MotionEvent.ACTION_POINTER_DOWN, 2, 1010,
+                    new int[] {0, 1, 2}, new float[][] {a, b, c}));
+            sendPhysicalTouchpad(touchpad, touchpadMotion(MotionEvent.ACTION_POINTER_UP, firstLift, 1400,
+                    new int[] {0, 1, 2}, new float[][] {a, b, c}));
+            int[] restIds;
+            float[][] rest;
+            if (firstLift == 0) {
+                restIds = new int[] {1, 2};
+                rest = new float[][] {b, c};
+            } else {
+                restIds = new int[] {0, 2};
+                rest = new float[][] {a, c};
+            }
+            float[][] moved = new float[][] {
+                    {rest[0][0], rest[0][1] + 40},
+                    {rest[1][0], rest[1][1] + 40}
+            };
+            sendPhysicalTouchpad(touchpad, touchpadMotion(MotionEvent.ACTION_MOVE, 0, 1420,
+                    restIds, moved));
+            int total = 0;
+            for (short amount : connection.vScrolls) total += Math.abs(amount);
+            assertTrue("first lift " + firstLift + " scrolled " + total, total > 0 && total <= 2);
         }
     }
 
@@ -348,6 +441,20 @@ public class GameMouseInputTest {
             assertArrayEquals(new int[] {9, 14}, connection.moves.get(0));
         } finally {
             move.recycle();
+        }
+
+        // Scrolling turns with the axes (nightjar#250).
+        coords[0].setAxisValue(MotionEvent.AXIS_RELATIVE_X, 0f);
+        coords[0].setAxisValue(MotionEvent.AXIS_RELATIVE_Y, 0f);
+        coords[0].setAxisValue(MotionEvent.AXIS_VSCROLL, 1f);
+        MotionEvent scroll = MotionEvent.obtain(1000, 1010, MotionEvent.ACTION_SCROLL, 1, props, coords,
+                0, 0, 1, 1, 0, 0, composite, 0);
+        try {
+            mouse.handleMouseOrStylusEvent(null, scroll, composite, touchpad);
+            assertTrue(connection.vScrolls.isEmpty());
+            assertEquals(Arrays.asList((short) 120), connection.hScrolls);
+        } finally {
+            scroll.recycle();
         }
     }
 
@@ -1034,6 +1141,102 @@ public class GameMouseInputTest {
         assertTrue("Switching to SOURCE_MOUSE_RELATIVE must keep physicalMouseActive latched",
                 game.touchInput.physicalMouseActive());
         assertTrue("Switching to SOURCE_MOUSE_RELATIVE must keep local mouse cursor enabled",
+                pointer.isMouseLocalCursor());
+    }
+
+    @Test
+    public void physicalMouseClassifierRejectsVirtualOrFinger12290AndGamepadRelativeAndTracksCompositeExternalMice()
+            throws Exception {
+        // Real gamepad sending SOURCE_MOUSE_RELATIVE must not latch physical mouse mode.
+        assertFalse(GameMouseInput.isPhysicalMouseEventCandidate(
+                InputDevice.SOURCE_MOUSE_RELATIVE, MotionEvent.ACTION_MOVE, 0, MotionEvent.TOOL_TYPE_UNKNOWN,
+                true, false, true,
+                InputDevice.SOURCE_MOUSE_RELATIVE | InputDevice.SOURCE_GAMEPAD,
+                false, true, "Wireless Controller"));
+
+        // Touch/finger or virtual pointer emitting 12290 (SOURCE_TOUCHSCREEN | SOURCE_MOUSE) must not
+        // latch physical mouse mode and strip the host OS cursor on idd-push (#222), whether internal,
+        // external / pre-Android-10, or missing an InputDevice.
+        assertFalse(GameMouseInput.isPhysicalMouseEventCandidate(
+                12290, MotionEvent.ACTION_MOVE, 0, MotionEvent.TOOL_TYPE_FINGER,
+                true, false, false,
+                InputDevice.SOURCE_TOUCHSCREEN | InputDevice.SOURCE_MOUSE,
+                false, false, "Lenovo Touchscreen"));
+        assertFalse(GameMouseInput.isPhysicalMouseEventCandidate(
+                12290, MotionEvent.ACTION_MOVE, 0, MotionEvent.TOOL_TYPE_FINGER,
+                true, false, true,
+                InputDevice.SOURCE_TOUCHSCREEN | InputDevice.SOURCE_MOUSE,
+                false, false, "External Touchscreen"));
+        assertFalse(GameMouseInput.isPhysicalMouseEventCandidate(
+                12290, MotionEvent.ACTION_MOVE, 0, MotionEvent.TOOL_TYPE_FINGER,
+                false, false, false, 0,
+                false, false, null));
+        assertFalse(GameMouseInput.isPhysicalMouseEventCandidate(
+                12290, MotionEvent.ACTION_HOVER_MOVE, 0, MotionEvent.TOOL_TYPE_MOUSE,
+                true, true, false,
+                InputDevice.SOURCE_TOUCHSCREEN | InputDevice.SOURCE_MOUSE,
+                false, false, "Virtual Pointer Bridge"));
+
+        // External composite gaming mice (e.g. 2.4 GHz mouse exposing SOURCE_JOYSTICK without sticks)
+        // must count as attached external mice so unplugging them clears physicalMouseActive() and
+        // restores host OS cursor compositing instead of leaving 0x5540 stuck active (#222).
+        assertTrue(GameMouseInput.isExternalMouseOrRelativeCandidate(
+                false, true, InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_JOYSTICK,
+                false, false, "EWEADN E11 PRO"));
+        assertTrue(GameMouseInput.isExternalMouseOrRelativeCandidate(
+                false, true, InputDevice.SOURCE_MOUSE_RELATIVE | InputDevice.SOURCE_GAMEPAD,
+                false, false, "EWEADN E11 PRO"));
+        assertFalse(GameMouseInput.isExternalMouseOrRelativeCandidate(
+                false, true, InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_GAMEPAD,
+                false, true, "DualSense Wireless Controller"));
+        assertFalse(GameMouseInput.isExternalMouseOrRelativeCandidate(
+                false, true, InputDevice.SOURCE_TOUCHSCREEN | InputDevice.SOURCE_MOUSE,
+                false, false, "sec_touchpad"));
+
+        RecordingConnection connection = new RecordingConnection();
+        Game game = game(connection);
+        PreferenceConfiguration prefs = ReflectionHelpers.getField(game, "prefConfig");
+        prefs.localMouseCursor = true;
+        prefs.mouseMode = com.limelight.preferences.MouseModeChoice.CAPTURED;
+        prefs.width = 1920;
+        prefs.height = 1080;
+        com.limelight.ui.StreamView streamView = new com.limelight.ui.StreamView(game);
+        streamView.layout(0, 0, 1920, 1080);
+        ReflectionHelpers.setField(game, "streamView", streamView);
+        ReflectionHelpers.setField(game, "grabbedInput", true);
+        com.limelight.ui.LocalCursorView cursorView = new com.limelight.ui.LocalCursorView(game);
+        com.limelight.binding.input.touch.TrackpadPointer pointer =
+                new com.limelight.binding.input.touch.TrackpadPointer(connection, streamView, cursorView, false, null, null);
+        pointer.setReferenceSize(1920, 1080);
+        ReflectionHelpers.setField(game, "trackpadPointer", pointer);
+
+        InputManager im = (InputManager) RuntimeEnvironment.getApplication().getSystemService(Context.INPUT_SERVICE);
+        InputDevice compositeMouse = inputDevice(
+                77, "EWEADN E11 PRO", 0xa8a5, 0x2255, true,
+                InputDevice.SOURCE_MOUSE | InputDevice.SOURCE_JOYSTICK,
+                InputDevice.KEYBOARD_TYPE_NONE);
+        Shadows.shadowOf(im).addInputDevice(compositeMouse);
+        assertTrue("Composite non-gamepad mouse must register as external mouse",
+                game.touchInput.hasExternalMouse());
+        game.touchInput.notePhysicalMouseUsed();
+        assertTrue(game.touchInput.physicalMouseActive());
+        assertTrue(pointer.isMouseLocalCursor());
+
+        // Removing the composite gaming mouse must clear physicalMouseActive() and mouse local cursor.
+        android.util.SparseArray<InputDevice> devices =
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                        ? ReflectionHelpers.callInstanceMethod(Shadows.shadowOf(im), "getInputDevices")
+                        : ReflectionHelpers.callInstanceMethod(
+                                org.robolectric.shadow.api.Shadow.extract(
+                                        ReflectionHelpers.callStaticMethod(
+                                                Class.forName("android.hardware.input.InputManagerGlobal"),
+                                                "getInstance")),
+                                "getInputDevices");
+        devices.remove(compositeMouse.getId());
+        game.touchInput.onInputDevicesChanged();
+        assertFalse("Unplugging composite mouse must clear physicalMouseActive",
+                game.touchInput.physicalMouseActive());
+        assertFalse("Unplugging composite mouse must turn off mouseLocalCursor",
                 pointer.isMouseLocalCursor());
     }
 

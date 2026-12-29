@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.media.MediaFormat;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Process;
@@ -33,6 +34,8 @@ import com.limelight.utils.ProblemReport;
 final class MediaCodecTelemetry {
     // 32 MiB holds ~20-25 minutes of per-frame 60 fps diagnostics before rotating (nightjar#7).
     static final long MAX_LATENCY_CSV_BYTES = 32 * 1024 * 1024;
+    /** A picture of so many packets that its own length says how fast the network brings it. */
+    static final int LARGE_PICTURE_BYTES = 48 * 1024;
 
     private final MediaCodecDecoderRenderer r;
 
@@ -47,6 +50,13 @@ final class MediaCodecTelemetry {
     volatile int largestKeyframeBytes;
     volatile int inputBufferBytes;
     volatile float networkFrameLossPercent;
+    // The loss the controllers, Stream Doctor and the overlay's dot go by, -1 while too few frames came.
+    volatile float judgedFrameLossPercent;
+    volatile float judgedPyroWaveLossPercent;
+    final LossWindow lossWindow = new LossWindow();
+    final LossWindow pyroWaveLossWindow = new LossWindow();
+    // Overlay updates in a row that found frames received and none shown.
+    int unshownTicks;
     final AtomicLong receivedVideoBytes = new AtomicLong();
     private long bitrateWindowStartNs;
     private long bitrateWindowStartBytes;
@@ -79,6 +89,7 @@ final class MediaCodecTelemetry {
     volatile float shownHostProcessingMs = -1;
     final PyroWaveSubmissionTiming pyroWaveSubmissionTiming = new PyroWaveSubmissionTiming();
     ThermalMonitor thermalMonitor;
+    PowerMonitor powerMonitor;
     private volatile boolean clocksEasedByHeat;
     private volatile long videoReceiveBuffer = -1;
 
@@ -96,6 +107,8 @@ final class MediaCodecTelemetry {
     };
     volatile String latencyOverlay = "";
     volatile double[][] latencySummary = new double[10][5];
+    /** The same stages over the last two seconds, for the Statistics lines and the custom HUD. */
+    volatile double[][] recentLatencySummary = new double[10][4];
     volatile String decoderDiagnostics = "";
     volatile String phaseLockOff;
 
@@ -104,12 +117,12 @@ final class MediaCodecTelemetry {
     }
 
     /**
-     * Live 1 Hz flash CSV capture runs only when the user enabled the performance overlay or
-     * explicitly turned on {@code debug.nightjar.latency_csv}; ordinary streams keep recent frames
-     * in {@link FrameLatencyStats}'s bounded in-memory ring and write once at stream end.
+     * The CSV goes to flash every second only while somebody asks for it, with the overlay on Debug or with
+     * {@code debug.nightjar.latency_csv}. Every other stream keeps its last frames in {@link FrameLatencyStats}'s
+     * bounded in-memory ring and writes once at its end.
      */
     boolean liveLatencyCsvEnabled() {
-        if (r.prefs.enablePerfOverlay) {
+        if (r.prefs.enablePerfOverlay && r.perfListener != null && r.perfListener.isDebugOverlay()) {
             return true;
         }
         Boolean cached = latencyCsvDebugSwitch;
@@ -166,6 +179,7 @@ final class MediaCodecTelemetry {
         noteVideoReceiveBuffer(MoonBridge.getVideoReceiveBufferInfo());
         r.thermalLevel = thermalMonitor.level();
         r.hottestThermalLevel = Math.max(r.hottestThermalLevel, r.thermalLevel);
+        if (powerMonitor != null) powerMonitor.tick(thermalMonitor.throttled());
         // Forced max clocks on a hot phone only bring on harder throttling (with Thermal protection on).
         if (ThermalMonitor.forAdaptation(r.prefs.thermalProtection, r.thermalLevel) == ThermalMonitor.HOT &&
                 r.pyroWaveRenderer.hasMaxClocks()) {
@@ -174,6 +188,10 @@ final class MediaCodecTelemetry {
             updateDecoderDiagnostics();
         }
         r.pyroWaveRenderer.pollRenderedFrames(r.frameLatencyStats);
+        if ((r.videoFormat & MoonBridge.VIDEO_FORMAT_MASK_PYROWAVE) != 0) {
+            r.colorLut.pollPyroWaveStatus(r.pyroWaveRenderer);
+            r.vulkanHelper.pollFrameGeneration(r.pyroWaveRenderer::takeFrameGen, r.pyroWaveRenderer::setFrameGenPaused);
+        }
         r.vulkanHelper.pollVulkan();
         r.recovery.recordVendorKeyHang();
         r.recovery.onOutputProgressTick();
@@ -198,9 +216,10 @@ final class MediaCodecTelemetry {
         r.frameLatencyStats.setPresentJitterEnabled(r.prefs.enablePerfOverlay);
         if (r.prefs.enablePerfOverlay) {
             latencySummary = r.frameLatencyStats.summarizeWithMedian();
+            recentLatencySummary = r.frameLatencyStats.summarizeForStatistics(System.nanoTime());
             StringBuilder text = new StringBuilder(formatLatencyOverlay(r.context, latencySummary, shownDecodeTimeMs,
                     (r.videoFormat & MoonBridge.VIDEO_FORMAT_MASK_PYROWAVE) != 0));
-            if (r.latencyCsv == null) {
+            if (liveCsv && r.latencyCsv == null) {
                 text.append('\n').append(r.context.getString(R.string.latency_csv_failed));
             } else if (r.frameLatencyStats.getCsvRowsLost() != 0) {
                 text.append('\n').append(r.context.getString(R.string.latency_csv_lost, r.frameLatencyStats.getCsvRowsLost()));
@@ -255,22 +274,12 @@ final class MediaCodecTelemetry {
                 public void run() {
                     r.latencyHandler.removeCallbacks(r.updateLatencyStats);
                     r.frameLatencyStats.discardPending("stream_ended");
+                    r.writtenTimes.stop();
                     if (r.latencyCsv == null && r.frameLatencyStats.hasCompletedFrames()) {
                         ensureLatencyCsvOpen(true);
                     }
                     flushLatencyCsv();
-                    File dir = r.context.getFilesDir();
-                    File tmp = new File(dir, MediaCodecDecoderRenderer.LATENCY_CSV_NAME + ".tmp");
-                    File prev = new File(dir, MediaCodecDecoderRenderer.LATENCY_CSV_NAME + ".prev");
-                    File out = new File(dir, MediaCodecDecoderRenderer.LATENCY_CSV_NAME);
-                    if (closeLatencyCsv()) {
-                        File source = r.latencyCsvBytes <= FrameLatencyStats.CSV_HEADER.length() && prev.isFile() ? prev : tmp;
-                        if (!source.renameTo(out)) {
-                            LimeLog.warning("Unable to save completed latency CSV");
-                        }
-                    }
-                    tmp.delete();
-                    prev.delete();
+                    publishLatencyCsv();
                     latencyThread.quitSafely();
                 }
             });
@@ -289,17 +298,47 @@ final class MediaCodecTelemetry {
         }
     }
 
+    // Split streams share filesDir across processes. Only the last completed recording has a shared name.
+    private final String recording = MediaCodecDecoderRenderer.LATENCY_CSV_NAME + "." + java.util.UUID.randomUUID();
+
+    File recordingFile(String suffix) {
+        // Process death can skip publication. Keep abandoned rotations reclaimable.
+        return new File(r.context.getCacheDir(), recording + suffix);
+    }
+
+    void publishLatencyCsv() {
+        File tmp = recordingFile(".tmp");
+        File prev = recordingFile(".prev");
+        if (closeLatencyCsv()) {
+            File source = r.latencyCsvBytes <= FrameLatencyStats.CSV_HEADER.length() && prev.isFile() ? prev : tmp;
+            File target = new File(r.context.getFilesDir(), MediaCodecDecoderRenderer.LATENCY_CSV_NAME);
+            // File.renameTo need not replace an existing file on every platform.
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    java.nio.file.Files.move(source.toPath(), target.toPath(),
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                } else if (!source.renameTo(target)) {
+                    throw new IOException("Unable to replace the previous recording");
+                }
+            } catch (IOException e) {
+                LimeLog.warning("Unable to save completed latency CSV: " + e);
+            }
+        }
+        tmp.delete();
+        prev.delete();
+    }
+
     void openLatencyCsv() throws IOException {
         openLatencyCsv(false);
     }
 
     private void openLatencyCsv(boolean resetPrev) throws IOException {
-        File dir = r.context.getFilesDir();
         if (resetPrev) {
-            new File(dir, MediaCodecDecoderRenderer.LATENCY_CSV_NAME + ".prev").delete();
+            recordingFile(".prev").delete();
         }
         r.latencyCsv = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(
-                new File(dir, MediaCodecDecoderRenderer.LATENCY_CSV_NAME + ".tmp")), StandardCharsets.UTF_8));
+                recordingFile(".tmp")), StandardCharsets.UTF_8));
         r.latencyCsv.write(FrameLatencyStats.CSV_HEADER);
         r.latencyCsvBytes = FrameLatencyStats.CSV_HEADER.length();
     }
@@ -309,9 +348,8 @@ final class MediaCodecTelemetry {
             try {
                 if (r.frameLatencyStats.hasCompletedFrames() && r.latencyCsvBytes >= MAX_LATENCY_CSV_BYTES) {
                     closeLatencyCsv();
-                    File dir = r.context.getFilesDir();
-                    File tmp = new File(dir, MediaCodecDecoderRenderer.LATENCY_CSV_NAME + ".tmp");
-                    File prev = new File(dir, MediaCodecDecoderRenderer.LATENCY_CSV_NAME + ".prev");
+                    File tmp = recordingFile(".tmp");
+                    File prev = recordingFile(".prev");
                     if (prev.exists()) prev.delete();
                     if (!tmp.renameTo(prev)) {
                         LimeLog.warning("Unable to rotate previous latency CSV");
@@ -346,8 +384,6 @@ final class MediaCodecTelemetry {
         synchronized (r.codecRecoveryMonitor) {
             reason = markDecoderFailed(reason);
             if (reason == null) return;
-            r.codecRecoveryThreadQuiescedFlags = 0;
-            r.codecRecoveryMonitor.notifyAll();
         }
         reportDecoderFailure(reason, cause);
     }
@@ -361,8 +397,7 @@ final class MediaCodecTelemetry {
             }
             r.decoderFailure = reason;
             decoderFailedWithVulkan = r.vulkanRenderer != null;
-            r.stopping = true;
-            r.codecRecoveryType.set(MediaCodecDecoderRenderer.CR_RECOVERY_TYPE_NONE);
+            r.recovery.stop();
             return reason;
         }
     }
@@ -428,10 +463,40 @@ final class MediaCodecTelemetry {
         return text.toString();
     }
 
-    float getPyroWaveLossPercent() { return Math.max(networkFrameLossPercent, pyroWaveLossPercent); }
     float getPyroWaveQueueDelayMs() { return pyroWaveQueueDelayMs; }
     float getDecodeTimeMs() { return decodeTimeMs; }
     float getQueueDelayMs() { return queueDelayMs; }
+
+    // Large pictures' bytes and time on the way, first packet to last, since the stream started. Written by the thread
+    // that takes the pictures, read once a second.
+    private volatile long largeBytes, largeUs;
+    // The device reports when pictures reach the screen. It stays so for the stream: one way of measuring at a time.
+    private boolean measuresScreen;
+
+    /** A complete picture, from its first packet to its last. Only one of many packets says how fast the way is. */
+    void onCompletePicture(int bytes, long receiveTimeUs, long enqueueTimeUs) {
+        if (bytes < LARGE_PICTURE_BYTES || receiveTimeUs <= 0 || enqueueTimeUs <= receiveTimeUs) return;
+        largeBytes += bytes;
+        largeUs += enqueueTimeUs - receiveTimeUs;
+    }
+
+    private com.limelight.utils.StreamHealth.Pictures pictures(double[][] timing, float shownFps) {
+        if (timing[FrameLatencyStats.SCREEN_STAGE][0] > 0) measuresScreen = true;
+        else if (shownFps < 0) measuresScreen = false;
+        return new com.limelight.utils.StreamHealth.Pictures(shownMs(timing, measuresScreen), measuresScreen,
+                largeBytes, largeUs, thermalMonitor != null);
+    }
+
+    /** A picture's usual time from complete to the screen, or to the hand-off; -1 when a part of it is not known. */
+    static float shownMs(double[][] timing, boolean onScreen) {
+        int[] parts = onScreen ? new int[] {0, 1, FrameLatencyStats.SCREEN_STAGE} : new int[] {3};
+        double total = 0;
+        for (int stage : parts) {
+            if (timing[stage][0] <= 0) return -1;
+            total += timing[stage][1];
+        }
+        return (float) total;
+    }
 
     com.limelight.utils.StreamHealth.Sample healthSample(long nowMs, int fps, float jitterMs) {
         r.vulkanHelper.drainVulkanPresentReports(r.vulkanRenderer);
@@ -446,7 +511,8 @@ final class MediaCodecTelemetry {
                 jitterMs, r.getDecodeTimeMs(), hostP95Ms,
                 timing[2][0] > 0 ? (float) timing[2][2] : -1, rates[0], rates[1], rates[2], r.getThermalLevel(),
                 hostReports, r.lateFrames.tick(lateFramesNowUs(nowNs)),
-                timing[FrameLatencyStats.SCREEN_STAGE][0] > 0 ? (float) timing[FrameLatencyStats.SCREEN_STAGE][2] : -1);
+                timing[FrameLatencyStats.SCREEN_STAGE][0] > 0 ? (float) timing[FrameLatencyStats.SCREEN_STAGE][2] : -1,
+                pictures(timing, rates[FrameLatencyStats.PRESENTED_STAGE]), r.lateFrames.channelScan());
     }
 
     void skipHealthSample() {
@@ -473,8 +539,21 @@ final class MediaCodecTelemetry {
     String thermalStats() {
         float headroom = thermalMonitor.headroom();
         int state = thermalState(r.thermalLevel, r.heatHoldsBitrate, r.heatEasesLoad || clocksEasedByHeat);
+        String battery = batteryLine();
         return r.context.getString(R.string.perf_overlay_thermal, r.context.getString(state)) +
-                (headroom >= 0 ? String.format(Locale.US, " (%.2f)", headroom) : "");
+                (headroom >= 0 ? String.format(Locale.US, " (%.2f)", headroom) : "") +
+                (battery == null ? "" : "\n" + battery);
+    }
+
+    /** "Phone heat: hot, easing load" while the device is warm or hot, else null. */
+    String heatLine() {
+        return r.thermalLevel == ThermalMonitor.NORMAL ? null : r.context.getString(R.string.perf_overlay_thermal,
+                r.context.getString(thermalState(r.thermalLevel, r.heatHoldsBitrate, r.heatEasesLoad || clocksEasedByHeat)));
+    }
+
+    /** What the stream takes from the battery, or null. */
+    String batteryLine() {
+        return powerMonitor == null ? null : powerMonitor.line();
     }
 
     static int thermalState(int level, boolean holdsBitrate, boolean easesLoad) {
@@ -541,7 +620,7 @@ final class MediaCodecTelemetry {
                         (r.session.lowLatencyKeysExperimental
                                 ? "\nVendor keys not run on this hardware" : "");
         ProblemReport.setDecoderDiagnostics(r.initialWidth + "x" + r.initialHeight + " @ " + r.refreshRate + " FPS\n" +
-                decoderDiagnostics + keyReport);
+                decoderDiagnostics + keyReport + '\n' + r.codecSelector.partialFrames);
     }
 
     static String describeKeys(List<String> keys) {
@@ -602,12 +681,26 @@ final class MediaCodecTelemetry {
         shownHostProcessingMs = lastTwo.getHostProcessingMs();
         networkFrameLossPercent = r.activeWindowVideoStats.totalFrames == 0 ? 0 :
                 (float) r.activeWindowVideoStats.framesLost / r.activeWindowVideoStats.totalFrames * 100;
-        overlayFps = lastTwo.getFps();
+        judgeLoss(lastTwo.getFps());
 
         r.globalVideoStats.add(r.activeWindowVideoStats);
         lastWindowVideoStats.copy(r.activeWindowVideoStats);
         r.activeWindowVideoStats.clear();
         r.activeWindowVideoStats.measurementStartTimestamp = SystemClock.uptimeMillis();
+    }
+
+    // Decides which of the ended window's loss may be judged, and gives the overlay its two windows.
+    private void judgeLoss(VideoStatsFps shown) {
+        VideoStats window = r.activeWindowVideoStats;
+        float before = judgedFrameLossPercent;
+        float judged = lossWindow.judge(window.totalFrames, window.framesLost, networkFrameLossPercent);
+        judgedPyroWaveLossPercent = pyroWaveLossWindow.judge(window.totalFrames, window.framesLost,
+                Math.max(networkFrameLossPercent, pyroWaveLossPercent));
+        judgedFrameLossPercent = judged;
+        // The dot goes by the loss of both windows, as the text beside it says it, unless one of them had too
+        // few frames to judge.
+        shown.judgedLossPercent = before < 0 || judged < 0 ? judged : shown.lossPercent;
+        overlayFps = shown;
     }
 
     int getAverageDecoderLatency() {

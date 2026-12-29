@@ -7,10 +7,12 @@ import android.content.Intent;
 import android.hardware.usb.UsbManager;
 import android.hardware.input.InputManager;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import com.limelight.binding.input.driver.AbstractController;
 import com.limelight.binding.input.driver.UsbDriverService;
 import com.limelight.binding.input.driver.UsbPads;
+import com.limelight.binding.input.driver.WiredXboxRumble;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.StreamConfiguration;
 import com.limelight.nvstream.http.ComputerDetails;
@@ -278,6 +280,98 @@ public class ControllerPreparationTest {
         }
     }
 
+    private static void addRemoteWithGamepadButton(Activity activity) {
+        addInputDeviceWithKeys(activity, 3, true, InputDevice.SOURCE_DPAD | InputDevice.SOURCE_GAMEPAD,
+                "Composite", 0, 0, InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC,
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_TV_INPUT, KeyEvent.KEYCODE_BUTTON_A);
+    }
+
+    /** What the connecting screen and the Control Center's hint go by: a remote is not the controller a game needs. */
+    @Test public void aRemoteThatClaimsToBeAGamepadIsNotNamedAsAController() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            addInputDeviceWithKeys(activity.get(), 2, true, InputDevice.SOURCE_DPAD | InputDevice.SOURCE_GAMEPAD,
+                    "Android TV Remote", 0, 0, InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC);
+            assertFalse(com.limelight.ui.StreamMenuHint.hasGamepad());
+            addRemoteWithGamepadButton(activity.get());
+            assertFalse("not even with a face button", com.limelight.ui.StreamMenuHint.hasGamepad());
+            addInputDevice(activity.get(), 4, true, InputDevice.SOURCE_GAMEPAD | InputDevice.SOURCE_DPAD);
+            assertTrue("a pad without sticks still is one", com.limelight.ui.StreamMenuHint.hasGamepad());
+        }
+    }
+
+    @Test public void sharedPlayerModeStillAcceptsCompositeButtonOnlyPadsAtLaunch() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            addRemoteWithGamepadButton(activity.get());
+            PreferenceConfiguration prefs = new PreferenceConfiguration();
+            prefs.multiController = false;
+            ControllerHandler handler = new ControllerHandler(activity.get(), new Connection(73), null, prefs);
+            try {
+                assertTrue(handler.hasExternalControllers());
+                assertTrue(handler.prepareControllersForLaunch().startsWith("0:"));
+                assertEquals(0, contexts(handler).get(3).controllerNumber);
+            } finally { handler.destroy(); }
+        }
+    }
+
+    @Test public void remoteWithAdvertisedGamepadButtonLeavesBothPlayersToPads() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            addRemoteWithGamepadButton(activity.get());
+            PreferenceConfiguration prefs = new PreferenceConfiguration();
+            prefs.multiController = true;
+            Connection connection = new Connection(73);
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null, prefs);
+            try {
+                assertFalse(handler.hasExternalControllers());
+                assertTrue(handler.classifier.externalControllerModels().isEmpty());
+                assertTrue(com.limelight.LimeLog.getRedactedLog().contains("face=true center=true tv=true assist=false volume=false deferred=true"));
+                addInputDevice(activity.get(), 2, true, JOYPAD);
+                assertEquals(1, handler.prepareControllersForLaunch().split(",").length);
+                handler.resendControllerArrivals();
+                handler.onInputDeviceAdded(3);
+                addInputDevice(activity.get(), 4, true, JOYPAD);
+                handler.onInputDeviceAdded(4);
+                assertEquals(2, handler.prepareControllersForLaunch().split(",").length);
+                handler.resendControllerArrivals();
+                assertEquals(3, connection.activeMask);
+                assertEquals(0, contexts(handler).get(2).controllerNumber);
+                assertEquals(1, contexts(handler).get(4).controllerNumber);
+                assertFalse(contexts(handler).containsKey(3));
+
+                MotionEvent hat = MotionEvent.obtain(90, 90, MotionEvent.ACTION_MOVE, 0, 0, 0, 1, 1, 0, 0, 3, 0);
+                org.robolectric.Shadows.shadowOf((android.view.InputEvent) hat).setDevice(InputDevice.getDevice(3));
+                try {
+                    handler.handleMotionEvent(hat);
+                    assertFalse(contexts(handler).containsKey(3));
+                } finally { hat.recycle(); }
+
+                // A genuine pad with the same layout can join on its first gamepad button.
+                KeyEvent button = new KeyEvent(100, 100, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BUTTON_A,
+                        0, 0, 3, 0, 0, InputDevice.SOURCE_GAMEPAD);
+                org.robolectric.Shadows.shadowOf(button).setDevice(InputDevice.getDevice(3));
+                KeyEvent fallback = KeyEvent.changeFlags(button, KeyEvent.FLAG_FALLBACK);
+                org.robolectric.Shadows.shadowOf(fallback).setDevice(InputDevice.getDevice(3));
+                handler.handleButtonDown(fallback);
+                assertFalse(contexts(handler).containsKey(3));
+                KeyEvent repeat = KeyEvent.changeTimeRepeat(button, 150, 1);
+                org.robolectric.Shadows.shadowOf(repeat).setDevice(InputDevice.getDevice(3));
+                handler.handleButtonDown(repeat);
+                KeyEvent release = KeyEvent.changeAction(button, KeyEvent.ACTION_UP);
+                org.robolectric.Shadows.shadowOf(release).setDevice(InputDevice.getDevice(3));
+                handler.handleButtonUp(release);
+                assertFalse(contexts(handler).containsKey(3));
+                assertTrue(handler.handleButtonDown(button));
+                assertEquals(2, contexts(handler).get(3).controllerNumber);
+                assertEquals(7, connection.activeMask);
+                assertTrue(connection.events.contains("input 2 " + ControllerPacket.A_FLAG));
+                handler.onInputDeviceRemoved(3);
+                handler.onInputDeviceAdded(3);
+                handler.handleButtonDown(repeat);
+                assertFalse(contexts(handler).containsKey(3));
+                assertEquals(3, connection.activeMask);
+            } finally { handler.destroy(); }
+        }
+    }
+
     @Test public void usbControllerIsAssignedAheadOfExternalButtonOnlyPad() {
         // nightjar#318: real USB-driver pads claim slots before external button-only pads (fight sticks / NES pads).
         try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
@@ -468,9 +562,7 @@ public class ControllerPreparationTest {
     // Android 13 registers the USB service's unexported receiver without a manifest permission.
     @Config(sdk = 33)
     @Test public void aDualSenseWhoseDriverFailedToStartDoesNotHoldTheLaunch() throws Exception {
-        // The test runs the main looper; the SHIELD accessory service is not on this device.
-        org.robolectric.Shadows.shadowOf(org.robolectric.RuntimeEnvironment.getApplication()).declareComponentUnbindable(
-                new android.content.ComponentName("com.nvidia.blakepairing", "com.nvidia.blakepairing.AccessoryService"));
+        noShieldAccessories();
         try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
             android.preference.PreferenceManager.getDefaultSharedPreferences(activity.get()).edit()
                     .putBoolean("checkbox_usb_dualsense", true).commit();
@@ -498,6 +590,109 @@ public class ControllerPreparationTest {
             } finally {
                 worker.shutdownNow();
                 service.destroy();
+                handler.destroy();
+            }
+        }
+    }
+
+    @Test public void aWiredXboxPadNightjarMakesVibrateIsInTheLaunchList() throws Exception {
+        launchWithTheUsbDriver(false);
+    }
+
+    @Test public void aWiredXboxPadOnTheUsbDriverAlwaysIsInTheLaunchList() throws Exception {
+        launchWithTheUsbDriver(true);
+    }
+
+    /** From Android's entry over the gap, in which nobody reports the pad, to the driver's own. */
+    private void launchWithTheUsbDriver(boolean always) throws Exception {
+        noShieldAccessories();
+        // Android gives an app its own permission, Robolectric does not.
+        android.app.Application app = org.robolectric.RuntimeEnvironment.getApplication();
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(app.getPackageName() + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION");
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            android.preference.PreferenceManager.getDefaultSharedPreferences(activity.get()).edit()
+                    .putBoolean("checkbox_usb_driver", true).putBoolean("checkbox_usb_bind_all", always).commit();
+            UsbPads.Connection.reset();
+            UsbPads.Connection.sendIdleReports();
+            android.hardware.usb.UsbDevice pad = UsbPads.xboxOne("/dev/bus/usb/002/005");
+            usbManager(activity.get()).addOrUpdateUsbDevice(pad, true);
+            addInputDevice(activity.get(), 5, true, JOYPAD, "Microsoft X-Box One pad", pad.getVendorId(), pad.getProductId());
+            if (!always) WiredXboxRumble.remember(activity.get(), pad, true);
+            Connection connection = new Connection(73);
+            ControllerHandler handler = new ControllerHandler(activity.get(), connection, null,
+                    PreferenceConfiguration.readPreferences(activity.get()));
+            handler.usbDriverBound = true;
+            ServiceController<UsbDriverService> service = Robolectric.buildService(UsbDriverService.class).create();
+            ExecutorService worker = Executors.newSingleThreadExecutor();
+            try {
+                Future<String> launch = worker.submit(handler::prepareControllersForLaunch);
+                assertStillWaiting("the service hasn't started yet", launch);
+                UsbDriverService.UsbDriverBinder binder = (UsbDriverService.UsbDriverBinder) service.get().onBind(new Intent());
+                binder.setListener(handler);
+                binder.takeForRumble(device -> { });
+                binder.start();
+                ReflectionHelpers.<android.util.SparseArray<InputDevice>>getField(
+                        activity.get().getSystemService(Context.INPUT_SERVICE), "mInputDevices").remove(5);
+                assertStillWaiting("Android lists it no more, and the driver doesn't report it yet", launch);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!launch.isDone() && System.nanoTime() < deadline) {
+                    ShadowLooper.idleMainLooper();
+                    Thread.sleep(10);
+                }
+                assertTrue(launch.isDone());
+                assertTrue(launch.get(), launch.get().startsWith("0:" + MoonBridge.LI_CTYPE_XBOX + ":"));
+                assertFalse("once", launch.get().contains(","));
+            } finally {
+                worker.shutdownNow();
+                service.destroy();
+                handler.destroy();
+            }
+        }
+    }
+
+    /** For a test that runs the main looper: the SHIELD accessory service is not on this device. */
+    private static void noShieldAccessories() {
+        org.robolectric.Shadows.shadowOf(org.robolectric.RuntimeEnvironment.getApplication()).declareComponentUnbindable(
+                new android.content.ComponentName("com.nvidia.blakepairing", "com.nvidia.blakepairing.AccessoryService"));
+    }
+
+    private static void assertStillWaiting(String why, Future<String> launch) throws Exception {
+        try {
+            launch.get(300, TimeUnit.MILLISECONDS);
+            fail(why);
+        } catch (TimeoutException expected) {
+        }
+    }
+
+    @Test public void aWiredXboxPadTheDriverWillNotReportDoesNotHoldTheLaunch() throws Exception {
+        noShieldAccessories();
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            android.hardware.usb.UsbDevice pad = UsbPads.xboxOne("/dev/bus/usb/002/006");
+            usbManager(activity.get()).addOrUpdateUsbDevice(pad, true);
+            addInputDevice(activity.get(), 5, true, JOYPAD, "Microsoft X-Box One pad", pad.getVendorId(), pad.getProductId());
+            PreferenceConfiguration prefs = new PreferenceConfiguration();
+            prefs.usbDriver = prefs.sendControllers = true;
+            ControllerHandler handler = new ControllerHandler(activity.get(), new Connection(73), null, prefs);
+            ExecutorService worker = Executors.newSingleThreadExecutor();
+            try {
+                handler.usbDriverBound = true;
+                assertFalse("not answered yet: it stays with Android",
+                        worker.submit(handler::prepareControllersForLaunch).get(1, TimeUnit.SECONDS).isEmpty());
+                WiredXboxRumble.remember(activity.get(), pad, true);
+                handler.usbDriverBound = false;
+                assertFalse("a stream without the driver",
+                        worker.submit(handler::prepareControllersForLaunch).get(1, TimeUnit.SECONDS).isEmpty());
+                handler.usbDriverBound = true;
+                handler.deviceStartFailed(pad.getDeviceId());
+                assertFalse("its driver couldn't start",
+                        worker.submit(handler::prepareControllersForLaunch).get(1, TimeUnit.SECONDS).isEmpty());
+                handler.failedUsbDevices.clear();
+                Future<String> launch = worker.submit(handler::prepareControllersForLaunch);
+                assertStillWaiting("the driver is on its way", launch);
+                ShadowLooper.idleMainLooper(2600, TimeUnit.MILLISECONDS);
+                assertFalse("and never for longer than for the others", launch.get(2, TimeUnit.SECONDS).isEmpty());
+            } finally {
+                worker.shutdownNow();
                 handler.destroy();
             }
         }
@@ -632,6 +827,57 @@ public class ControllerPreparationTest {
                 assertEquals(0, pad.audioBindings);
                 assertEquals(0, pad.audioPackets);
                 context.destroy();
+            } finally { handler.destroy(); }
+        }
+    }
+
+    @Test public void aHeldStreamKeepsControllerNegotiationButDropsPadAndCompanionPlayback() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            ControllerHandler handler = handler(activity.get(), new Connection(73));
+            class WiredPad extends Pad {
+                int cleared, triggers;
+                @Override public void discardGameOutput() { cleared++; }
+                @Override public void setAdaptiveTriggers(byte flags, byte l, byte r, byte[] left, byte[] right) { triggers++; }
+            }
+            class Companion implements com.limelight.binding.input.haptics.WaveformHapticsSink {
+                int queued;
+                public boolean isOperational() { return true; }
+                public void offer(int sequence, byte[] pcm) { queued++; }
+                public void discardPlayback() { queued = 0; }
+                public boolean isPlaybackActive() { return queued != 0; }
+                public void setOnPlaybackChanged(java.util.function.Consumer<Boolean> listener) {}
+                public boolean canTest() { return false; }
+                public boolean isTesting() { return false; }
+                public void testChannels() {}
+                public void cancelTest() {}
+                public void stop() { fail("a hold must keep the USB route"); }
+            }
+            WiredPad pad = new WiredPad();
+            Companion companion = new Companion();
+            ControllerHandler.UsbDeviceContext context = handler.new UsbDeviceContext();
+            context.device = pad;
+            context.assignedControllerNumber = true;
+            handler.usbDeviceContexts.put(pad.getControllerId(), context);
+            try {
+                context.sendControllerArrival();
+                handler.companionWaveformSinks.put((short) 1, companion);
+                for (int step = 0; step < 3; step++) {
+                    if (step > 0) handler.holdGameOutput(step == 1);
+                    handler.handleControllerAudio(0x5533, new byte[] {1, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0});
+                    handler.handleControllerAudio(0x5535, new byte[] {1, 3, 0, 0, 3, 0, 0, 0});
+                    handler.handleControllerHaptics((short) 0, step, new byte[4]);
+                    handler.handleControllerHaptics((short) 1, step, new byte[4]);
+                    handler.handleSetAdaptiveTriggers((short) 0, (byte) 12, (byte) 2, (byte) 3, new byte[10], new byte[10]);
+                    assertEquals(step != 1, handler.headphoneAudioSink().active());
+                    assertEquals(step != 1, handler.routeHeadphoneAudio(new short[2], 2, 1));
+                    int played = step == 2 ? 2 : 1;
+                    assertEquals(step == 0 ? 0 : 1, pad.cleared);
+                    assertEquals(played, pad.waveforms);
+                    assertEquals(played, pad.headphonePackets);
+                    assertEquals(played, pad.triggers);
+                    assertEquals("control messages still reach the pad", step + 1 + played, pad.audioPackets);
+                    assertEquals("old companion samples must be gone", step == 1 ? 0 : 1, companion.queued);
+                }
             } finally { handler.destroy(); }
         }
     }
@@ -923,6 +1169,93 @@ public class ControllerPreparationTest {
                 handler.destroy();
             }
         }
+    }
+
+    /**
+     * A DualSense Edge's paddles have other scan codes than other pads', left before right. One stored game plays the
+     * same over Android's own path and our USB driver, also when the PC says only later which game it is.
+     */
+    @Test public void anEdgesPaddlesFollowTheGameTheSameOverBluetoothAndUsb() {
+        final int rightScan = 0x2c3, leftScan = 0x2c2;
+        int right = ControllerButtonMap.sourceForKey(0, rightScan), left = ControllerButtonMap.sourceForKey(0, leftScan);
+        com.limelight.preferences.ControllerMapLayers.Scope game =
+                com.limelight.preferences.ControllerMapLayers.Scope.game("pc", "game", null, 7);
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            String model = ControllerButtonMap.deviceKey(0x054c, 0x0df2, null);
+            ControllerButtonMap main = new ControllerButtonMap(model);
+            main.put(right, KeyEvent.KEYCODE_BUTTON_X);
+            main.put(left, KeyEvent.KEYCODE_BUTTON_X);
+            main.save(activity.get(), model);
+            activity.get().getSharedPreferences("ControllerMapLayers", Context.MODE_PRIVATE).edit().putString("pc/uuid:game",
+                    "{\"" + model + "\":{\"b" + right + "\":" + KeyEvent.KEYCODE_BUTTON_B
+                            + ",\"b" + left + "\":" + KeyEvent.KEYCODE_BUTTON_Y + "}}").commit();
+            PreferenceConfiguration prefs = new PreferenceConfiguration();
+            prefs.multiController = true;
+            int x = ControllerPacket.X_FLAG, b = ControllerPacket.B_FLAG, y = ControllerPacket.Y_FLAG;
+            try {
+                Connection usb = new Connection(73);
+                ControllerHandler handler = new ControllerHandler(activity.get(), usb, null, prefs);
+                try {
+                    handler.deviceAdded(new EdgeOverUsb());
+                    for (boolean known : new boolean[] {false, true}) {
+                        if (known) handler.setMapScope(game);
+                        handler.reportControllerState(43, ControllerPacket.PADDLE1_FLAG, 0, 0, 0, 0, 0, 0);
+                        assertEquals("input 0 " + (known ? b : x), lastEvent(usb));
+                        handler.reportControllerState(43, 0, 0, 0, 0, 0, 0, 0);
+                        handler.reportControllerState(43, ControllerPacket.PADDLE2_FLAG, 0, 0, 0, 0, 0, 0);
+                        assertEquals("input 0 " + (known ? y : x), lastEvent(usb));
+                        handler.reportControllerState(43, 0, 0, 0, 0, 0, 0, 0);
+                    }
+                } finally { handler.destroy(); }
+
+                addInputDevice(activity.get(), 5, true, JOYPAD, "DualSense Edge Wireless Controller", 0x054c, 0x0df2);
+                Connection bluetooth = new Connection(73);
+                handler = new ControllerHandler(activity.get(), bluetooth, null, prefs);
+                try {
+                    handler.prepareControllersForLaunch();
+                    long time = 1000;
+                    for (boolean known : new boolean[] {false, true}) {
+                        if (known) handler.setMapScope(game);
+                        for (int scan : new int[] {rightScan, leftScan}) {
+                            assertTrue(handler.handleButtonDown(paddle(KeyEvent.ACTION_DOWN, time, scan)));
+                            assertEquals("input 0 " + (!known ? x : scan == rightScan ? b : y), lastEvent(bluetooth));
+                            assertTrue(handler.handleButtonUp(paddle(KeyEvent.ACTION_UP, time, scan)));
+                            assertEquals("input 0 0", lastEvent(bluetooth));
+                            time += 1000;
+                        }
+                    }
+                } finally { handler.destroy(); }
+            } finally {
+                for (String store : new String[] {"ControllerButtonMaps", "ControllerMapLayers"}) {
+                    activity.get().getSharedPreferences(store, Context.MODE_PRIVATE).edit().clear().commit();
+                }
+            }
+        }
+    }
+
+    private static String lastEvent(Connection connection) {
+        return connection.events.get(connection.events.size() - 1);
+    }
+
+    private static KeyEvent paddle(int action, long downTime, int scanCode) {
+        // Both events share a down time. A zero-duration tap defers release into the next assertion.
+        long eventTime = action == KeyEvent.ACTION_DOWN ? downTime : downTime + 200;
+        KeyEvent event = new KeyEvent(downTime, eventTime, action, KeyEvent.KEYCODE_UNKNOWN, 0, 0, 5, scanCode, 0,
+                InputDevice.SOURCE_GAMEPAD);
+        org.robolectric.Shadows.shadowOf(event).setDevice(InputDevice.getDevice(5));
+        return event;
+    }
+
+    private static final class EdgeOverUsb extends AbstractController {
+        EdgeOverUsb() {
+            super(43, null, 0x054c, 0x0df2);
+            type = MoonBridge.LI_CTYPE_PS;
+            supportedButtonFlags = ControllerPacket.PADDLE1_FLAG | ControllerPacket.PADDLE2_FLAG;
+        }
+        @Override public boolean start() { return true; }
+        @Override public void stop() { }
+        @Override public void rumble(short low, short high) { }
+        @Override public void rumbleTriggers(short left, short right) { }
     }
 
     @Test public void emulatedControllerOverridesPerControllerConnectAsWhileAutoPreservesIt() {

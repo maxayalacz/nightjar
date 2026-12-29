@@ -217,7 +217,8 @@ public class OpenPlayTest {
                     assertEquals(ok.getBoolean("disarm"), OpenPlayModel.streamEndDisarms(request.getLong("connected_ms"), request.getBoolean("left_by_player")));
                     break;
                 case "timing":
-                    assertArrayEquals(new long[] {ok.getLong("countdown_ms"), ok.getLong("settled_ms")}, OpenPlayModel.timing());
+                    assertArrayEquals(new long[] {ok.getLong("countdown_ms"), ok.getLong("settled_ms"),
+                            ok.getLong("network_settle_ms")}, OpenPlayModel.timing());
                     break;
                 // Settings' "When Nightjar opens" reads and writes the pair in Java, held here to the shared mapping.
                 case "start_screen":
@@ -234,5 +235,15 @@ public class OpenPlayTest {
                 fail("unknown op " + request);
             }
         }
+    }
+
+    /** The list of games is not even opened: an earlier version's list stays where it is until a screen needs it. */
+    @Test
+    public void aStartThatOpensNoGameDoesNotReadTheGamesPlayedLast() {
+        ConsoleRepository.resetForTests();
+        SharedPreferences earlier = context.getSharedPreferences("console_recents", Context.MODE_PRIVATE);
+        earlier.edit().putString("recents", "[]").commit();
+        assertNull(OpenPlay.atEntry(context, launcher(), false, true));
+        assertTrue(earlier.contains("recents"));
     }
 }

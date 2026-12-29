@@ -9,6 +9,7 @@ import static org.junit.Assert.assertTrue;
 import android.app.Application;
 import android.content.Context;
 
+import com.limelight.binding.input.pad.PadVisibility;
 import com.limelight.nvstream.jni.NightjarJni;
 
 import org.json.JSONArray;
@@ -25,6 +26,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -55,7 +58,7 @@ public class GameInfoModelTest {
 
     @Test
     public void cleanSendsTheContractsRequestAndReadsItsAnswer() throws Exception {
-        for (int nth = 0; nth < 3; nth++) {
+        for (int nth = 0; nth < 4; nth++) {
             JSONObject c = caseOf("clean", nth);
             JSONObject request = c.getJSONObject("request");
             GameInfoModel.Cleaned cleaned = GameInfoModel.clean(request.getString("name"),
@@ -66,6 +69,31 @@ public class GameInfoModelTest {
             assertEquals(ok.getString("clean"), cleaned.clean);
             assertEquals(ok.getString("key"), cleaned.key);
             assertEquals(ok.isNull("steam") ? null : (Long) ok.getLong("steam"), cleaned.steam);
+            assertEquals(ok.getBoolean("game"), cleaned.game);
+        }
+    }
+
+    /** What hides the touch controls over a desktop and what is never looked up are the same entries. */
+    @Test
+    public void everyDesktopIsAnEntryThatIsNoGame() throws Exception {
+        for (String name : new String[] {"Desktop", "Desktop 1", "Desktop (Virtual Display)", "Windows Desktop", "Remote Desktop",
+                "Virtual Display", "Virtual Display 2", "Virtual Desktop", "PC desktop", "mstsc.exe", "Explorer", "Desktop only",
+                "Cyberpunk 2077", "Desktop Dungeons", "Desktop Goose"}) {
+            assertEquals(name, PadVisibility.isDesktopAppName(name), !GameInfoModel.clean(name, null, null, null).game);
+        }
+        assertFalse(GameInfoModel.clean("Steam Big Picture", null, null, null).game);
+    }
+
+    @Test
+    public void thePicturesAPcBringsItselfAreTheContracts() throws Exception {
+        JSONArray pictures = caseOf("built_in", 0).getJSONObject("response").getJSONObject("ok").getJSONArray("pictures");
+        Map<Long, Set<String>> known = GameInfoModel.builtInPictures();
+        int count = 0;
+        for (Set<String> digests : known.values()) count += digests.size();
+        assertEquals(pictures.length(), count);
+        for (int i = 0; i < pictures.length(); i++) {
+            JSONObject picture = pictures.getJSONObject(i);
+            assertTrue(known.get(picture.getLong("bytes")).contains(picture.getString("sha256")));
         }
     }
 
@@ -231,6 +259,43 @@ public class GameInfoModelTest {
         return new GameInfoModel.Reply(404, "", null);
     }
 
+    @Test
+    public void steamUsesOnlyAnExplicitStoreIdAndCachesOnlyTheRequestedGamesFacts() throws Exception {
+        File dir = temp();
+        GameInfoModel.Keys none = new GameInfoModel.Keys("", "", "");
+        AtomicInteger sent = new AtomicInteger();
+        GameInfo.Game game = new GameInfo.Game("My private title", null, "steam", "7");
+        GameInfo info = new GameInfo(dir, plan -> { throw new AssertionError("no automatic request"); }, () -> none, false);
+        assertEquals(Long.valueOf(7), GameInfo.steamId(game));
+        assertNull(GameInfo.steamId(new GameInfo.Game("Steam game 7", null, null, null)));
+        assertNull(GameInfo.steamId(new GameInfo.Game("Steam game 7", "steam:0", null, null)));
+        assertNull(info.cachedFacts(game));
+        String body = "{\"7\":{\"success\":true,\"data\":{\"steam_appid\":7,\"name\":\"Test\","
+                + "\"short_description\":\"On a boat.\",\"publishers\":[\"Paper\"]}}}";
+        JSONObject facts = info.fetchSteam(7, plan -> {
+            sent.incrementAndGet();
+            assertEquals("GET", plan.optString("method"));
+            assertTrue(plan.optString("url").startsWith("https://store.steampowered.com/api/appdetails?appids=7&"));
+            assertEquals(2, plan.length());
+            assertFalse(plan.toString().contains("private"));
+            return new GameInfoModel.Reply(200, body, null);
+        });
+        assertEquals(1, sent.get());
+        assertNotNull(facts);
+        assertEquals("Paper", GameInfoModel.details(facts).publisher);
+        assertEquals("On a boat.", new GameInfo(dir, null, () -> none, false).cachedFacts(game).getString("summary"));
+        // An older background lookup can finish after the player's press and be cached too.
+        JSONObject old = new JSONObject().put("facts", new JSONObject().put("summary", "Earlier result"));
+        Files.write(new File(dir, GameInfoModel.files("steam:7", null)[0]).toPath(),
+                old.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        GameInfo configured = new GameInfo(dir, plan -> { throw new AssertionError("cache only"); }, () -> IGDB, false);
+        assertEquals("On a boat.", configured.cachedFacts(game).getString("summary"));
+        assertNull(info.fetchSteam(8, plan -> new GameInfoModel.Reply(200, body, null)));
+        assertNull(info.fetchSteam(7, plan -> new GameInfoModel.Reply(301, body, null)));
+        assertNull(info.cachedSteam(8L));
+        assertNotNull("a failed refresh leaves the local copy", info.cachedSteam(7L));
+    }
+
     private static File temp() throws Exception {
         File dir = Files.createTempDirectory("game-info-test").toFile();
         dir.deleteOnExit();
@@ -323,7 +388,7 @@ public class GameInfoModelTest {
         info.cover(DOOM, file -> called[0] = true);
         info.facts(DOOM, facts -> called[0] = true);
         info.prefetchFacts(Collections.singletonList(DOOM), () -> called[0] = true);
-        Thread.sleep(100);
+        flushExecutors(info);
         assertFalse(called[0]);
 
         Context context = org.robolectric.RuntimeEnvironment.getApplication();
@@ -333,6 +398,19 @@ public class GameInfoModelTest {
         assertNull(new GameInfo(temp(), request -> {
             throw new AssertionError("IGDB is off");
         }, () -> new GameInfoModel.Keys("k", "", ""), false).resolve(DOOM, false, true));
+    }
+
+    @Test
+    public void thePcsDesktopIsNeverLookedUpByItself() throws Exception {
+        GameInfo info = new GameInfo(temp(), request -> {
+            throw new AssertionError("a search for \"Desktop\" finds other games");
+        }, () -> new GameInfoModel.Keys("k", "i", "s"), false);
+        for (String entry : new String[] {"Desktop", "Steam Big Picture"}) {
+            GameInfo.Entry found = info.resolve(new GameInfo.Game(entry, null, null, null), true, true);
+            assertEquals("not_found", found.record.getString("art"));
+            assertEquals("not_found", found.record.getString("info"));
+            assertNull(found.image);
+        }
     }
 
     private static JSONObject facts(String genre, long seconds) throws Exception {
@@ -382,13 +460,20 @@ public class GameInfoModelTest {
                 .put("hastily", 72000).put("normally", 86400);
         List<String> lines = GameInfo.describe(context, facts);
         assertEquals(Arrays.asList("Genres: Shooter · Adventure", "Themes: Horror",
-                "Time to beat: Story 20 h · Story + extras 24 h"), lines);
+                "Time to beat: Story 20\u00a0h · Story + extras 24\u00a0h"), lines);
         assertTrue(GameInfo.describe(context, null).isEmpty());
     }
 
     private static boolean waitFor(java.util.function.BooleanSupplier condition) throws Exception {
-        for (int i = 0; i < 100 && !condition.getAsBoolean(); i++) Thread.sleep(50);
+        for (int i = 0; i < 1000 && !condition.getAsBoolean(); i++) Thread.sleep(5);
         return condition.getAsBoolean();
+    }
+
+    private static void flushExecutors(GameInfo info) throws Exception {
+        for (String field : new String[] {"readers", "prefetchExecutor", "executor"}) {
+            java.util.concurrent.ExecutorService ex = org.robolectric.util.ReflectionHelpers.getField(info, field);
+            if (ex != null) ex.submit(() -> { }).get(5, java.util.concurrent.TimeUnit.SECONDS);
+        }
     }
 
     @Test
@@ -452,7 +537,7 @@ public class GameInfoModelTest {
         int afterFirst = sends.get();
         // The same keys: the game is not asked again.
         info.prefetchFacts(Collections.singletonList(DOOM), () -> { });
-        Thread.sleep(200);
+        flushExecutors(info);
         assertEquals(afterFirst, sends.get());
         // New keys: asked again.
         now[0] = new GameInfoModel.Keys("", "id2", "secret2");
@@ -569,7 +654,7 @@ public class GameInfoModelTest {
             assertTrue(firstLookupEntered.await(2, java.util.concurrent.TimeUnit.SECONDS));
             java.util.concurrent.Future<GameInfo.Entry> facts = pool.submit(() -> info.resolve(DOOM, false, true));
             java.util.concurrent.Future<GameInfo.Entry> art2 = pool.submit(() -> info.resolve(DOOM, true, false));
-            Thread.sleep(50);
+            Thread.sleep(15);
             releaseFirstLookup.countDown();
 
             assertNotNull(art1.get(5, java.util.concurrent.TimeUnit.SECONDS));
@@ -630,7 +715,7 @@ public class GameInfoModelTest {
         }
         gateRelease.countDown();
         assertTrue(waitFor(() -> lookups.getOrDefault("Gamma", new AtomicInteger()).get() >= 1));
-        Thread.sleep(100);
+        flushExecutors(info);
         assertEquals(1, lookups.get("Alpha").get());
         assertEquals(1, lookups.get("Beta").get());
         assertEquals(1, lookups.get("Gamma").get());
@@ -668,9 +753,33 @@ public class GameInfoModelTest {
         assertTrue(secondGate.await(2, java.util.concurrent.TimeUnit.SECONDS));
         cancelable.cancelPrefetch();
         secondRelease.countDown();
-        Thread.sleep(150);
+        flushExecutors(cancelable);
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
         assertNull("queued item after cancelPrefetch must not run", lookups.get("Two"));
         assertEquals("cancelled callback must not fire", 0, canceledCallbacks.get());
+    }
+
+    @Test
+    public void theGameOfASteamNumberNeedsNoSearch() throws Exception {
+        GameInfoModel.Keys keys = new GameInfoModel.Keys("abc", "", "");
+        List<String> urls = new ArrayList<>();
+        GameInfoModel.Answer<GameInfoModel.FoundGames> found = GameInfoModel.findGames(request -> {
+            urls.add(request.optString("url"));
+            return new GameInfoModel.Reply(200, "{\"success\":true,\"data\":{\"id\":5,\"name\":\"Hades\",\"release_date\":1600300800}}", null);
+        }, keys, "Hades", 1145360L);
+        assertEquals(1, urls.size());
+        assertTrue(urls.get(0), urls.get(0).endsWith("/games/steam/1145360"));
+        assertEquals("Hades (2020)", found.got.first.label());
+
+        // Unknown there: the words find it, the game of that very name first.
+        urls.clear();
+        found = GameInfoModel.findGames(request -> {
+            urls.add(request.optString("url"));
+            return urls.size() == 1 ? new GameInfoModel.Reply(404, "", null) : new GameInfoModel.Reply(200,
+                    "{\"success\":true,\"data\":[{\"id\":2,\"name\":\"Hades II\"},{\"id\":1,\"name\":\"Hades\"}]}", null);
+        }, keys, "Hades", 1145360L);
+        assertEquals(2, urls.size());
+        assertEquals(2, found.got.games.size());
+        assertEquals("Hades", found.got.first.label());
     }
 }

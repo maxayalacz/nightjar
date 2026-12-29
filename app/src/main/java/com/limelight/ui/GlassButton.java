@@ -18,10 +18,11 @@ import com.limelight.R;
  * Focus rings it with the same ring as a cover, ink on the moon; the ring and the glow lie outside its bounds.
  */
 public class GlassButton extends MaterialButton {
-    private final boolean moon;
+    private boolean moon;
+    private boolean danger;
     private final FocusRing focusRing;
     private final Paint glow = new Paint(Paint.FILTER_BITMAP_FLAG);
-    private final float glowBlur;
+    private final float glowBlur = 0f;
     private final float focusScale;
     private final float pressScale;
     private final Runnable invalidator = this::invalidate;
@@ -43,7 +44,6 @@ public class GlassButton extends MaterialButton {
         a.recycle();
         android.content.res.Resources res = context.getResources();
         boolean highContrast = AppTheme.isHighContrast(context);
-        glowBlur = moon && !highContrast ? res.getDimension(R.dimen.glass_play_glow) : 0f;
         boolean reduced = Motion.reduced(context);
         focusScale = reduced ? 1f : ResourcesCompat.getFloat(res, R.dimen.nj_focus_scale_control);
         pressScale = reduced ? 1f : 0.97f;
@@ -99,6 +99,7 @@ public class GlassButton extends MaterialButton {
 
     /** Visually isolated outlined soft-danger treatment for destructive actions such as Quit game. */
     public void setDanger() {
+        danger = true;
         int danger = 0xFFFF6B6B;
         setTextColor(danger);
         setIconTint(android.content.res.ColorStateList.valueOf(danger));
@@ -133,12 +134,18 @@ public class GlassButton extends MaterialButton {
         float w = getWidth();
         float h = getHeight();
         float r = h / 2f;
-        if (glowBlur > 0f) {
-            GlassShadow shadow = GlassShadow.get(r, glowBlur, invalidator);
-            if (shadow != null) shadow.draw(canvas, 0, 0, w, h, glow);
-        }
         if (isFocused()) focusRing.drawHalo(canvas, 0, 0, w, h, r);
         super.draw(canvas);
         if (isFocused()) focusRing.drawRing(canvas, 0, 0, w, h, r);
+    }
+
+    public void setMoon(boolean moon) {
+        if (this.moon == moon) return;
+        this.moon = moon;
+        refreshTheme();
+    }
+
+    public boolean isDanger() {
+        return danger;
     }
 }

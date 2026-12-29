@@ -19,14 +19,12 @@ import android.widget.TextView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.widget.SearchView;
 
-import com.google.android.material.appbar.MaterialToolbar;
 import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.backup.ClientBackupManager;
 import com.limelight.binding.video.GpuDriverStore;
 import com.limelight.ui.NightjarActivity;
 import com.limelight.ui.ShellBar;
-import com.limelight.ui.TopAppBar;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.UiHelper;
 
@@ -47,16 +45,10 @@ import java.util.Set;
  * coordination, search, and preference panes.
  */
 public class StreamSettings extends NightjarActivity {
-    /** A TV lays out Settings' screens at {@link com.limelight.ui.AppTheme#TV_COMPACT_PERCENT} of the interface size. */
-    @Override
-    protected boolean compactOnTelevision() {
-        return true;
-    }
-
     static final int EXPORT_LATENCY_REQUEST = 1;
     private static final String STATE_SECTION = "section";
     private static final String STATE_MORE_OPEN = "more_open";
-    /** Opens this section of {@link #SECTIONS} instead of the list; an unknown name opens the list. */
+    /** Opens this section of {@link #SECTIONS} instead of the list of sections, or Quick settings for an unknown one. */
     public static final String EXTRA_SECTION = "com.limelight.preferences.SECTION";
     /** The key of the setting to scroll to and select once the section shows; see {@link #open}. */
     public static final String EXTRA_FOCUS_KEY = "com.limelight.preferences.FOCUS_KEY";
@@ -72,25 +64,34 @@ public class StreamSettings extends NightjarActivity {
     static final String HOST_DISPLAY_KEY = "host_display_location";
     /** A saved PC's PyroWave frame pace, opened from Debug › Diagnostics. */
     static final String PACE_CALIBRATION_KEY = "pace_calibration";
+    /** Clears persisted VendorKeyHangs records when at least one decoder dropped vendor keys after a hang. */
+    static final String RESET_VENDOR_KEY_HANGS_KEY = "reset_vendor_key_hangs";
     /** Opens the interactive 3-step HDR display calibration screen. */
     static final String HDR_CALIBRATION_KEY = "hdr_calibration";
-    /** The Automatic bitrate switch: stores nothing itself, it shows and sets whether the bitrate is the user's. */
+    /** Opens the per-display client-side 3D color LUT manager. */
+    static final String COLOR_LUT_KEY = "color_lut";
     static final String AUTOMATIC_BITRATE_KEY = "automatic_bitrate";
+
+    /** Links from older versions may name a switch now folded into a picker. */
+    static String currentKey(String key) {
+        if (com.limelight.console.HomeSettings.PREF_KEY.equals(key)) return com.limelight.console.OpenPlay.SETTING;
+        return AUTOMATIC_BITRATE_KEY.equals(key) || AutoBitrateChoice.SETTINGS_KEY.equals(key)
+                ? PreferenceConfiguration.BITRATE_PREF_STRING : key;
+    }
     // Top-level screen keys (preferences_root.xml) and the preference categories each one shows. The last one
     // of each holds only its More row (MORE_PREFIX).
     static final Map<String, String[]> SECTIONS = new LinkedHashMap<>();
     static {
-        // Each section: its main rows (untitled), its More row, then the folded rows in their groups. Desktop
-        // Nightjar draws the same sections, groups and order. "simple" is the simple layer (SimpleProfile): its
-        // six rows are all main, and the settings screen shows them before the sections that hold the detail.
-        SECTIONS.put("simple", new String[] {"category_simple_main"});
+        // The first page also borrows the live bitrate, sound and control rows (SettingsEssentials).
+        SECTIONS.put("essentials", new String[] {"category_simple_main"});
         SECTIONS.put("video", new String[] {"category_video_main", "category_more_video", "category_basic_settings"});
         SECTIONS.put("display", new String[] {"category_display_main", "category_more_display", "category_display_refresh",
                 "category_upscaling", "category_host_display"});
         // The controller editor: every controller setting in one place, directly in the top-level rail;
         // a game page and the Control Center's Controller module open it too (CONTROLLER_SECTION).
         SECTIONS.put("controller", new String[] {"category_controller_main", "category_more_controller",
-                "category_gamepad_settings", "category_stream_menu", "category_usb_controllers"});
+                "category_controller_shortcuts", "category_gamepad_settings", "category_stream_menu",
+                "category_usb_controllers"});
         SECTIONS.put("input", new String[] {"category_input_main", "category_more_input", "category_input_settings",
                 "category_keyboard_shortcuts", "category_onscreen_controls"});
         SECTIONS.put("audio", new String[] {"category_audio_main", "category_more_audio", "category_audio_settings"});
@@ -110,7 +111,7 @@ public class StreamSettings extends NightjarActivity {
      */
     static final String MORE_PREFIX = "more_";
     /**
-     * The overview's "More settings" row. The list of sections is simple first: Recommended, Controller,
+     * The overview's "More settings" row. The first sections are Quick settings, Controller,
      * Touch &amp; keyboard, Audio and App show, and this row unfolds {@link #RAIL_FOLDED} in place. It stores no setting.
      */
     static final String RAIL_MORE_KEY = "more_sections";
@@ -119,9 +120,6 @@ public class StreamSettings extends NightjarActivity {
     /** The overview's rows behind {@link #RAIL_MORE_KEY}, in their order: the presets, Profiles and the sections of detail. */
     static final List<String> RAIL_FOLDED = Arrays.asList(
             "stream_presets", "stream_profiles", "video", "display", "streaming", "advanced", "debug");
-    /** The sections in the overview's order, which the phone's chips follow: the ones that always show, then the folded ones. */
-    static final List<String> RAIL_SECTIONS = Arrays.asList(
-            "simple", "controller", "input", "audio", "app", "video", "display", "streaming", "advanced", "debug");
     /** The controller editor's section: the overview rail, a game page and the Control Center open it. */
     public static final String CONTROLLER_SECTION = "controller";
     /** The overview's Profiles row, under the presets: profiles hold values from every section. */
@@ -134,7 +132,7 @@ public class StreamSettings extends NightjarActivity {
     /** The sections whose More row is open: all their rows show. */
     final Set<String> moreOpen = new HashSet<>();
     /**
-     * Rows that do nothing now (SettingRules.WHEN_ROWS) that a search result or a link opened: they show for this
+     * Rows that do nothing now (SettingRules.leavesWhenIdle) that a search result or a link opened: they show for this
      * visit, so the value they hold can be seen and changed.
      */
     final Set<String> revealed = new HashSet<>();
@@ -152,7 +150,10 @@ public class StreamSettings extends NightjarActivity {
     boolean anyRtxVideoPc;
     /** A saved PC advertises per-game emulated controller overrides (GamepadOverrideVersion). */
     boolean anyGamepadOverridePc;
-    MaterialToolbar toolbar;
+    /** This device exposes a MediaTek hardware video decoder (probed off the UI thread). */
+    boolean hasMediaTekDecoder;
+    /** This device has an AV1 hardware decoder a stream can use (probed with it). */
+    boolean hasAv1Decoder;
     String searchQuery = "";
     SearchView searchView;
     String searchResultKey;
@@ -160,6 +161,14 @@ public class StreamSettings extends NightjarActivity {
     boolean twoPane;
     /** The row named by searchResultKey takes focus once selected: a deep link, or a search result picked in the content pane. */
     boolean focusRow;
+    /** The page whose list came last, null before the first: with keys a new page's list takes the focus the window gave to what is over it. */
+    String listedPage;
+
+    /** The page one pane shows, by name: a section, the list of them, or a search's results. Beside its sections a wide screen has one page. */
+    String shownPage() {
+        return twoPane ? "" : searchQuery.isEmpty() ? String.valueOf(section) : "results";
+    }
+
     String returnSearchQuery;
     TextView contextLabel;
     /** Pending section preview during TV D-pad rail navigation (kept on activity for test inspection). */
@@ -181,7 +190,7 @@ public class StreamSettings extends NightjarActivity {
     static List<String> mainKeys(Context context, String section) {
         int tier;
         switch (section) {
-            case "simple": tier = R.array.settings_tier_simple; break;
+            case SettingsEssentials.SECTION: tier = R.array.settings_tier_essentials; break;
             case "video": tier = R.array.settings_tier_video; break;
             case "display": tier = R.array.settings_tier_display; break;
             case "input": tier = R.array.settings_tier_input; break;
@@ -210,6 +219,7 @@ public class StreamSettings extends NightjarActivity {
     /** The intent for {@link #open}; {@code section} and {@code focusKey} may be null. */
     public static Intent intent(Context context, String section, String focusKey) {
         Intent intent = new Intent(context, StreamSettings.class);
+        focusKey = currentKey(focusKey);
         if (normalizeSection(section) == null && focusKey != null) section = sectionOfKey(context, focusKey);
         if (section != null) intent.putExtra(EXTRA_SECTION, section);
         if (focusKey != null) intent.putExtra(EXTRA_FOCUS_KEY, focusKey);
@@ -218,8 +228,8 @@ public class StreamSettings extends NightjarActivity {
 
     /**
      * Opens Settings on {@code section} (a key of {@link #SECTIONS}) with the setting {@code focusKey} selected.
-     * Without a (known) section the one that holds the key is used; with neither the list opens. Back returns to
-     * the caller.
+     * Without a (known) section the one that holds the key is used, or Essentials for an unknown key; with neither the list
+     * opens, beside Essentials on a wide screen. Back returns to the caller.
      */
     public static void open(Context context, String section, String focusKey) {
         Intent intent = intent(context, section, focusKey);
@@ -311,15 +321,15 @@ public class StreamSettings extends NightjarActivity {
         return "debug".equals(section) || SettingRules.debugShown(this, PreferenceManager.getDefaultSharedPreferences(this));
     }
 
-    /** What this device has that rows act on (SettingRules.whenApplies). */
+    /** What this device has that rows act on (SettingRules.idle). */
     SettingDevices devices() {
         if (devices == null) devices = SettingDevices.of(this);
         return devices;
     }
 
     /**
-     * Shows the search field under the top app bar and focuses it; search stays out of the way until asked for. A search
-     * left for a section or by Back comes back as it was, its query and its results.
+     * Focuses the search field, which a phone shows only then. A search left for a section or by Back comes back as it was, its
+     * query and its results.
      */
     public void openSearch() {
         nav.openSearch();
@@ -346,12 +356,15 @@ public class StreamSettings extends NightjarActivity {
     static String normalizeSection(String section) {
         // Restore navigation saved by versions that placed these controls in a separate section.
         if ("developer".equals(section)) return "advanced";
-        return section != null && SECTIONS.containsKey(section) ? section : null;
+        if ("simple".equals(section)) return SettingsEssentials.SECTION;
+        return section != null && (SettingsEssentials.SECTION.equals(section) || SettingsCustomized.SECTION.equals(section)
+                || SECTIONS.containsKey(section)) ? section : null;
     }
 
     static int sectionTitle(String section) {
         switch (section) {
-            case "simple": return R.string.settings_section_simple;
+            case SettingsEssentials.SECTION: return R.string.settings_essentials;
+            case SettingsCustomized.SECTION: return R.string.settings_customized;
             case "video": return R.string.settings_section_video;
             case "display": return R.string.settings_section_display;
             case "input": return R.string.settings_section_input;
@@ -396,6 +409,9 @@ public class StreamSettings extends NightjarActivity {
         moreOpen.addAll(nav.rememberedMore());
         if (savedInstanceState != null) {
             section = normalizeSection(savedInstanceState.getString(STATE_SECTION));
+            nav.unpicked = savedInstanceState.getBoolean("unpicked");
+            // A wide page has to show something; one pane starts on the list.
+            if (nav.unpicked && !twoPane) section = null;
             searchQuery = savedInstanceState.getString("search", "");
             returnSearchQuery = savedInstanceState.getString("return_search");
             nav.returnSearchSection = normalizeSection(savedInstanceState.getString("return_section"));
@@ -407,16 +423,19 @@ public class StreamSettings extends NightjarActivity {
             if (shownRows != null) revealed.addAll(shownRows);
         } else {
             String named = getIntent().getStringExtra(EXTRA_SECTION);
-            String focusKey = getIntent().getStringExtra(EXTRA_FOCUS_KEY);
+            String focusKey = currentKey(getIntent().getStringExtra(EXTRA_FOCUS_KEY));
             section = normalizeSection(named);
             // A link whose section is missing or unknown finds it from the setting it names.
             String keySection = focusKey == null ? null : sectionOfKey(this, focusKey);
-            if (section == null) section = keySection;
+            if (section == null || ("advanced".equals(keySection) && "video".equals(section))
+                    || ("app".equals(keySection) && com.limelight.console.OpenPlay.SETTING.equals(focusKey))) section = keySection;
             if (focusKey != null && keySection == null) LimeLog.warning("Settings link to an unknown setting: " + focusKey);
             else if (named != null && normalizeSection(named) == null) LimeLog.warning("Settings link to an unknown section: " + named);
             // A deep link names the setting to land on; it only makes sense inside a section.
             if (section != null) searchResultKey = focusKey;
-            if (SettingRules.WHEN_ROWS.contains(focusKey)) revealed.add(focusKey);
+            else section = twoPane || focusKey != null ? SettingsEssentials.SECTION : null;
+            nav.unpicked = twoPane && named == null && focusKey == null;
+            if (SettingRules.leavesWhenIdle(focusKey)) revealed.add(focusKey);
             nav.unfoldFor(keySection, focusKey);
             nav.enterPane = focusRow = searchResultKey != null;
         }
@@ -441,16 +460,13 @@ public class StreamSettings extends NightjarActivity {
                 if (!inTouchMode) nav.placeFirstFocus();
             });
         }
-        rail = SettingsRail.attach(this);
-        nav.dropMisplacedPanes();
-        toolbar = TopAppBar.configure(this, R.id.settings_toolbar, getString(R.string.settings), 0);
-        TopAppBar.setUpNavigation(toolbar, R.id.settings_back, v -> nav.navigateBack());
-        ui.setUpGlass();
-        // Search sits at the end of the tab row: Right from the last tab reaches it, also where the bar ends in a wall (TV).
-        findViewById(R.id.shell_settings).setNextFocusRightId(R.id.settings_search_button);
         contextLabel = findViewById(R.id.settings_context);
         searchView = findViewById(R.id.settings_search);
+        rail = SettingsRail.attach(this);
+        nav.dropMisplacedPanes();
+        ui.setUpGlass();
         nav.bindSearchView(searchView);
+        if (twoPane && searchQuery.isEmpty()) ui.searchTakesFocus(false);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() { nav.navigateBack(); }
         });
@@ -505,7 +521,6 @@ public class StreamSettings extends NightjarActivity {
             sectionsPane.setAlpha(1f);
             sectionsPane.setVisibility(View.VISIBLE);
         }
-        ui.updateChips();
     }
 
     @Override
@@ -589,10 +604,6 @@ public class StreamSettings extends NightjarActivity {
         return nav.handlePaneKeyAfterSuper(event);
     }
 
-    static boolean hasRail(Activity activity) {
-        return StreamSettingsChrome.hasRail(activity);
-    }
-
     static boolean showsValueAtEnd(Preference preference) {
         return StreamSettingsChrome.showsValueAtEnd(preference);
     }
@@ -633,10 +644,6 @@ public class StreamSettings extends NightjarActivity {
 
         static boolean fitsPanel(String size, String panel) {
             return StreamSettingsDisplayOptions.fitsPanel(size, panel);
-        }
-
-        static void setAutomaticBitrate(SharedPreferences prefs, boolean automatic) {
-            StreamSettingsDisplayOptions.setAutomaticBitrate(prefs, automatic);
         }
 
         static void resetBitrateToDefault(SharedPreferences prefs, String res, String fps, String codec) {

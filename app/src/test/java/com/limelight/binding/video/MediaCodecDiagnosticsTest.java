@@ -56,6 +56,27 @@ public class MediaCodecDiagnosticsTest {
     }
 
     @Test
+    public void lastStreamToFinishPublishesOnlyItsOwnRows() throws Exception {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
+            MediaCodecDecoderRenderer first = new MediaCodecDecoderRenderer(activity.get(), new PreferenceConfiguration(),
+                    null, 0, false, false, "", null);
+            MediaCodecDecoderRenderer second = new MediaCodecDecoderRenderer(activity.get(), new PreferenceConfiguration(),
+                    null, 0, false, false, "", null);
+            File out = new File(activity.get().getFilesDir(), MediaCodecDecoderRenderer.LATENCY_CSV_NAME);
+            first.telemetry.openLatencyCsv();
+            first.latencyCsv.write("first\n");
+            second.telemetry.openLatencyCsv();
+            second.latencyCsv.write("second\n");
+            first.telemetry.publishLatencyCsv();
+            assertEquals(FrameLatencyStats.CSV_HEADER + "first\n", new String(Files.readAllBytes(out.toPath()), StandardCharsets.UTF_8));
+            second.latencyCsv.write("last\n");
+            second.telemetry.publishLatencyCsv();
+            assertEquals(FrameLatencyStats.CSV_HEADER + "second\nlast\n", new String(Files.readAllBytes(out.toPath()), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
     public void latencyCaptureRotatesOnlyWhenNewCompletedFramesAreAvailable() throws Exception {
         try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
             ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
@@ -64,7 +85,7 @@ public class MediaCodecDiagnosticsTest {
             prefs.videoFormat = PreferenceConfiguration.FormatOption.AUTO;
             MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(activity.get(), prefs,
                     null, 0, false, false, "", null);
-            File capture = new File(activity.get().getFilesDir(), MediaCodecDecoderRenderer.LATENCY_CSV_NAME + ".tmp");
+            File capture = renderer.telemetry.recordingFile(".tmp");
             ReflectionHelpers.callInstanceMethod(renderer, "openLatencyCsv");
             BufferedWriter writer = ReflectionHelpers.getField(renderer, "latencyCsv");
             writer.flush();
@@ -136,7 +157,7 @@ public class MediaCodecDiagnosticsTest {
 
             // a rollover right before stream end with empty .tmp must preserve .prev as the final CSV.
             java.io.File files = activity.get().getFilesDir();
-            java.io.File prev = new java.io.File(files, MediaCodecDecoderRenderer.LATENCY_CSV_NAME + ".prev");
+            java.io.File prev = renderer.telemetry.recordingFile(".prev");
             java.io.File out = new java.io.File(files, MediaCodecDecoderRenderer.LATENCY_CSV_NAME);
             prev.delete();
             out.delete();
@@ -144,14 +165,7 @@ public class MediaCodecDiagnosticsTest {
             java.nio.file.Files.write(prev.toPath(),
                     (FrameLatencyStats.CSV_HEADER + "1,2,3\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             ReflectionHelpers.setField(renderer, "latencyCsvBytes", FrameLatencyStats.CSV_HEADER.length());
-            // Simulate stopLatencyThread final promotion when .tmp has only header.
-            renderer.telemetry.closeLatencyCsv();
-            java.io.File tmp = new java.io.File(files, MediaCodecDecoderRenderer.LATENCY_CSV_NAME + ".tmp");
-            java.io.File source = ((Number) ReflectionHelpers.getField(renderer, "latencyCsvBytes")).longValue()
-                    <= FrameLatencyStats.CSV_HEADER.length() && prev.isFile() ? prev : tmp;
-            assertTrue(source.renameTo(out));
-            tmp.delete();
-            prev.delete();
+            renderer.telemetry.publishLatencyCsv();
             String finalCsv = new String(java.nio.file.Files.readAllBytes(out.toPath()),
                     java.nio.charset.StandardCharsets.UTF_8);
             assertTrue(finalCsv.contains("1,2,3"));
@@ -224,12 +238,14 @@ public class MediaCodecDiagnosticsTest {
             ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
             PreferenceConfiguration prefs = new PreferenceConfiguration();
             prefs.enablePerfOverlay = false;
+            Overlay overlay = new Overlay();
+            overlay.debug = true;
             MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(activity.get(), prefs,
-                    null, 0, false, false, "", null);
+                    null, 0, false, false, "", overlay);
             renderer.telemetry.thermalMonitor = new ThermalMonitor(activity.get());
             renderer.latencyHandler = new android.os.Handler(android.os.Looper.getMainLooper());
             try {
-                // Simulate >68 s of streaming at 60 FPS (>4096 completed frames) while live CSV is off.
+                // Simulate >68 s of streaming at 60 fps (>4096 completed frames) while live CSV is off.
                 renderer.frameLatencyStats.setLiveCsvCaptureEnabled(false);
                 for (int i = 0; i < 5000; i++) {
                     long base = (i + 1L) * 16_000_000L;
@@ -276,14 +292,57 @@ public class MediaCodecDiagnosticsTest {
     }
 
     @Test
+    public void onlyTheDebugOverlayWritesTheTimingsDuringTheStream() {
+        try (ActivityController<Activity> activity = Robolectric.buildActivity(Activity.class).create()) {
+            ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
+            PreferenceConfiguration prefs = new PreferenceConfiguration();
+            prefs.enablePerfOverlay = true;
+            Overlay overlay = new Overlay();
+            MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(activity.get(), prefs,
+                    null, 0, false, false, "", overlay);
+            renderer.telemetry.thermalMonitor = new ThermalMonitor(activity.get());
+            renderer.latencyHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+            File capture = renderer.telemetry.recordingFile(".tmp");
+            try {
+                renderer.telemetry.updateLatencyCsvAndOverlay();
+                assertNull("an overlay to glance at writes no file", renderer.latencyCsv);
+                assertFalse(capture.exists());
+                assertFalse("and that is no failure: " + renderer.telemetry.latencyOverlay,
+                        renderer.telemetry.latencyOverlay.contains(activity.get().getString(
+                                com.limelight.R.string.latency_csv_failed)));
+
+                overlay.debug = true;
+                renderer.telemetry.updateLatencyCsvAndOverlay();
+                assertNotNull(renderer.latencyCsv);
+                assertTrue(capture.exists());
+            } finally {
+                renderer.latencyHandler.removeCallbacksAndMessages(null);
+                renderer.telemetry.closeLatencyCsv();
+            }
+        }
+    }
+
+    /** The overlay on the stream's screen. */
+    private static final class Overlay implements PerfOverlayListener {
+        boolean debug;
+
+        @Override public void onPerfUpdate(String video, String network, String decode, CharSequence statisticsText,
+                                           CharSequence compactText, CharSequence microText) {}
+
+        @Override public boolean isDebugOverlay() {
+            return debug;
+        }
+    }
+
+    @Test
     public void audioDiagnosticsLineFormatsOpusPcmAndBitstreams() {
-        assertEquals("Audio: Opus · 128 kbps · stereo · 48 kHz · 16-bit",
+        assertEquals("Audio: Opus · 0.128 Mbps · stereo · 48 kHz · 16-bit",
                 MediaCodecOverlayReport.formatAudioDiagnosticsLine(
                         com.limelight.nvstream.jni.MoonBridge.AUDIO_CODEC_OPUS, 128, 2, 48_000, 16));
-        assertEquals("Audio: PCM · 1536 kbps · 5.1 · 48 kHz · 16-bit",
+        assertEquals("Audio: PCM · 1.536 Mbps · 5.1 · 48 kHz · 16-bit",
                 MediaCodecOverlayReport.formatAudioDiagnosticsLine(
                         com.limelight.nvstream.jni.MoonBridge.AUDIO_CODEC_PCM, 1536, 6, 48_000, 16));
-        assertEquals("Audio: E-AC-3 · 640 kbps · 5.1 · 48 kHz",
+        assertEquals("Audio: E-AC-3 · 0.64 Mbps · 5.1 · 48 kHz",
                 MediaCodecOverlayReport.formatAudioDiagnosticsLine(
                         com.limelight.nvstream.jni.MoonBridge.AUDIO_CODEC_EAC3, 640, 6, 48_000, 0));
         assertEquals(null, MediaCodecOverlayReport.formatAudioDiagnosticsLine(0, 0, 0, 0, 0));
@@ -295,8 +354,10 @@ public class MediaCodecDiagnosticsTest {
             ReflectionHelpers.setStaticField(MediaCodecHelper.class, "initialized", true);
             PreferenceConfiguration prefs = new PreferenceConfiguration();
             prefs.enablePerfOverlay = false;
+            Overlay overlay = new Overlay();
+            overlay.debug = true;
             MediaCodecDecoderRenderer renderer = new MediaCodecDecoderRenderer(activity.get(), prefs,
-                    null, 0, false, false, "", null);
+                    null, 0, false, false, "", overlay);
             try {
                 org.robolectric.shadows.ShadowSystemProperties.override("debug.nightjar.latency_csv", "0");
                 assertFalse(renderer.telemetry.liveLatencyCsvEnabled());

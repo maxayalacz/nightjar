@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_using_main">Obowiązują ustawienia główne</string>
+    <string name="settings_scope_game">Zmiany dotyczą tylko tej gry.</string>
+    <string name="settings_scope_pc">Zmiany dotyczą tylko tego komputera.</string>
+    <string name="settings_from_main">Z ustawień głównych</string>
+    <string name="settings_show_details">Pokaż szczegóły</string>
+    <string name="settings_hide_details">Ukryj szczegóły</string>
+    <string name="settings_essentials">Szybkie ustawienia</string>
+    <string name="settings_customized">Zmienione ustawienia</string>
+    <string name="settings_customized_empty">Wszystkie ustawienia mają wartości domyślne</string>
+    <string name="settings_customized_empty_help">Tu pojawiają się ustawienia zmienione względem domyślnych.</string>
+    <string name="settings_only_changes">Tylko zmienione tutaj ustawienia są niestandardowe.</string>
+    <string name="settings_overrides">Ustawienia niestandardowe i profile</string>
+    <string name="settings_reset_overrides">Użyj ustawień domyślnych</string>
+    <string name="game_uses_defaults">Używa ustawień domyślnych</string>
+    <string name="game_uses_overrides">Dostosuj dla tej gry</string>
+    <string name="game_uses_pc">Używa ustawień tego komputera</string>
+    <string name="settings_quick_sound">Dźwięk</string>
+    <string name="settings_quick_controls">Sterowanie</string>
+    <string name="bitrate_mode_auto">Automatycznie</string>
+    <string name="bitrate_mode_sooner">Dostosuj wcześniej</string>
+    <string name="bitrate_mode_manual">Ręcznie</string>
+</resources>

@@ -22,17 +22,45 @@ void VulkanRenderer::waitIdle() {
         return;
     }
     std::lock_guard<std::mutex> lock(queueMutex_);
-    vk_.vkDeviceWaitIdle(device_);
+    const VkResult idle = vk_.vkDeviceWaitIdle(device_);
+    if (idle == VK_ERROR_DEVICE_LOST) {
+        deviceLost_ = true;
+        if (!quit_) {
+            setFatal("the GPU was lost (waiting for idle)");
+        }
+    }
+    else if (idle != VK_SUCCESS) {
+        ALOGE("vkDeviceWaitIdle failed (%d); marking GPU wedged", idle);
+        wedged_ = true;
+        if (!quit_) {
+            setFatal("waiting for the GPU to go idle failed (" + std::to_string(idle) + ")");
+        }
+    }
 }
 
 bool VulkanRenderer::drainFences(uint64_t budgetNs) {
     const int64_t deadlineNs = nowNs() + static_cast<int64_t>(budgetNs);
-    for (int i = 0; i < kFramesInFlight; i++) {
+    for (int i = 0; i < framesInFlight_; i++) {
         if (!fences_[i]) {
             continue;
         }
         const int64_t leftNs = std::max<int64_t>(deadlineNs - nowNs(), 0);
         const VkResult result = vk_.vkWaitForFences(device_, 1, &fences_[i], VK_TRUE, static_cast<uint64_t>(leftNs));
+        if (result == VK_ERROR_DEVICE_LOST) {
+            deviceLost_ = true;
+            return true;
+        }
+        if (result != VK_SUCCESS) {
+            return false;
+        }
+    }
+    for (const auto& abandoned : abandonedLutUploads_) {
+        if (!abandoned.fence) {
+            continue;
+        }
+        const int64_t leftNs = std::max<int64_t>(deadlineNs - nowNs(), 0);
+        const VkResult result =
+                vk_.vkWaitForFences(device_, 1, &abandoned.fence, VK_TRUE, static_cast<uint64_t>(leftNs));
         if (result == VK_ERROR_DEVICE_LOST) {
             deviceLost_ = true;
             return true;
@@ -136,7 +164,8 @@ void VulkanRenderer::resetDecodeSemaphore(int slot) {
 bool VulkanRenderer::createImageReader() {
     media_status_t status = ndk_->AImageReader_newWithUsage(
             config_.streamWidth, config_.streamHeight, AIMAGE_FORMAT_PRIVATE,
-            AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE, kMaxReaderImages, &reader_);
+            AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE,
+            kMaxReaderImages + (config_.frameGen ? kFrameGenReaderImages : 0), &reader_);
     if (status != AMEDIA_OK) {
         ALOGE("AImageReader_newWithUsage failed: %d", status);
         return false;
@@ -170,6 +199,8 @@ VulkanRenderer::~VulkanRenderer() {
     }
     pending.clear();
 
+    // Its thread is done before the wait for the GPU, and before anything it uses goes
+    if (frameGen_) frameGen_->stop();
     bool leakDevice = false;
     if (device_) {
         if (deviceLost_) {
@@ -204,6 +235,10 @@ VulkanRenderer::~VulkanRenderer() {
                 if (idle == VK_ERROR_DEVICE_LOST) {
                     deviceLost_ = true;
                 }
+                else if (idle != VK_SUCCESS) {
+                    ALOGE("vkDeviceWaitIdle failed (%d); leaking the device so in-flight GPU work is not freed", idle);
+                    leakDevice = true;
+                }
                 ALOGW("The GPU %s after %lld ms (%d)", idle == VK_SUCCESS ? "finished" : "gave up",
                       static_cast<long long>((nowNs() - startNs) / 1'000'000), idle);
             }
@@ -216,6 +251,10 @@ VulkanRenderer::~VulkanRenderer() {
         }
         else {
             waitIdle();
+            if (wedged_ && !deviceLost_) {
+                ALOGE("Device idle wait failed at teardown; leaking the device so in-flight GPU work is not freed");
+                leakDevice = true;
+            }
         }
     }
     current_.reset();
@@ -224,6 +263,7 @@ VulkanRenderer::~VulkanRenderer() {
     }
 
     if (leakDevice) {
+        (void) frameGen_.release();
         // Nothing of the device, its instance or the surface is touched: they may still be in use
         instance_ = VK_NULL_HANDLE;
     }
@@ -231,8 +271,10 @@ VulkanRenderer::~VulkanRenderer() {
         // What stop() left alone if the GPU was wedged (a no-op otherwise)
         releaseOutput();
         destroyConversion();
+        frameGen_.reset();
         destroyWarpResources();
-        for (int i = 0; i < kFramesInFlight; i++) {
+        destroyLutResources();
+        for (int i = 0; i < framesInFlight_; i++) {
             if (fences_[i]) vk_.vkDestroyFence(device_, fences_[i], nullptr);
             if (imageAcquired_[i]) vk_.vkDestroySemaphore(device_, imageAcquired_[i], nullptr);
             if (decodeDone_[i]) vk_.vkDestroySemaphore(device_, decodeDone_[i], nullptr);
@@ -261,11 +303,17 @@ void VulkanRenderer::releaseOutput() {
         destroySwapchain();
         if (renderPass_) {
             destroyPipelines();
+            std::lock_guard<std::mutex> genLock(genMutex_);
             vk_.vkDestroyRenderPass(device_, renderPass_, nullptr);
             renderPass_ = VK_NULL_HANDLE;
         }
     }
     if (surface_) {
+        // A surviving SurfaceView can go straight back to MediaCodec. Restore
+        // its queue after retiring the image, while Vulkan still owns the window.
+        if (frontBuffer_ && outputWindow_ && !nwds::restoreBufferQueue(outputWindow_)) {
+            ALOGW("Could not restore the window queue after front-buffer rendering");
+        }
         vk_.vkDestroySurfaceKHR(instance_, surface_, nullptr);
         surface_ = VK_NULL_HANDLE;
     }
@@ -277,6 +325,7 @@ void VulkanRenderer::stop() {
         return;
     }
     stopped_ = true;
+    if (frameGen_) frameGen_->quit();
 
     if (renderThread_.joinable()) {
         quit_ = true;
@@ -289,8 +338,11 @@ void VulkanRenderer::stop() {
     renderStopped_ = true;
     alignedDraws_.clear();
     if (device_) {
+        drawPictureBelow();  // Stays on screen when the layer goes
         waitIdle();
     }
+    // Even with a GPU that never finished: what draws on the window next is below the layer
+    detachLinearLayer();
     // A GPU that never finished is left alone; destroying what it is using would be worse. The
     // destructor waits for it up to kWedgedWaitSeconds and then releases these, or leaks them if
     // it still has not finished.
@@ -338,6 +390,9 @@ void VulkanRenderer::setHdrMode(bool enabled, const uint8_t* metadata, size_t me
             // missing light level falls back to the display's peak.
             parsed.vk.maxContentLightLevel = v[10] != 0 ? v[10] : v[8];
             parsed.vk.maxFrameAverageLightLevel = v[11] != 0 ? v[11] : v[8];
+            parsed.state = v[8] != 0 ? HdrMetadataState::kGiven : HdrMetadataState::kNone;
+            parsed.ownMaxCll = v[10] == 0;
+            parsed.ownMaxFall = v[11] == 0;
 
             if (v[10] != 0) {
                 parsed.contentPeakNits = v[10];
@@ -345,6 +400,9 @@ void VulkanRenderer::setHdrMode(bool enabled, const uint8_t* metadata, size_t me
             else if (v[8] != 0) {
                 parsed.contentPeakNits = v[8];
             }
+        }
+        else {
+            parsed.state = HdrMetadataState::kPlaceholder;
         }
     }
 
@@ -369,6 +427,8 @@ void VulkanRenderer::setHdrMode(bool enabled, const uint8_t* metadata, size_t me
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (enabled == hdrEnabled_ && metadataEqual(hdrMetadata_, parsed)) {
+            // The same picture; only what the report says about it can differ
+            hdrMetadata_ = parsed;
             return;
         }
         hdrEnabled_ = enabled;
@@ -401,6 +461,11 @@ void VulkanRenderer::setAdaptiveRefresh(bool adaptive) {
     pacer_.setAdaptiveRefresh(adaptive);
 }
 
+void VulkanRenderer::setStreamFrameRateMilliHz(int fpsMilliHz) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    pacer_.setStreamFrameRateMilliHz(fpsMilliHz);
+}
+
 std::string VulkanRenderer::rendererText() {
     std::lock_guard<std::mutex> lock(mutex_);
 
@@ -415,7 +480,17 @@ std::string VulkanRenderer::diagnosticsText() {
     char text[96];
     snprintf(text, sizeof(text), "; waits over half a refresh since the start: image %u, GPU %u",
              slowAcquires_.load(std::memory_order_relaxed), slowFenceWaits_.load(std::memory_order_relaxed));
-    return "Vulkan output " + swapchainDescription_ + text;
+    const int hdr10Plus = hdr10PlusState();
+    const bool hdr10 = outputHdr() && config_.hdrTransfer == kHdrTransferPq;
+    const HdrMetadata& given = hdrMetadata_;
+    return "Vulkan output " + swapchainDescription_ +
+            hdr10PlusReport(hdr10, hdr10Plus == kHdr10PlusPassed, hdr10Plus == kHdr10PlusRefused) +
+            text + conversionDescription_ +
+            (hdr10 && !conversionDescription_.empty() ?
+                     hdrMetadataReport(hasHdrMetadataExt_ ? given.state : HdrMetadataState::kUnsupported,
+                                       given.vk.maxLuminance, given.vk.minLuminance, given.vk.maxContentLightLevel,
+                                       given.ownMaxCll, given.vk.maxFrameAverageLightLevel, given.ownMaxFall) :
+                     std::string());
 }
 
 std::string VulkanRenderer::pacingText() {

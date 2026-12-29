@@ -205,15 +205,16 @@ public class HostStreamProfileTest {
 
     @Test
     public void bitrateIsEnteredInMbpsAndStoredInKbps() {
-        assertEquals(280000, HostStreamProfile.parseBitrateMbps("280"));
-        assertEquals(10500, HostStreamProfile.parseBitrateMbps("10,5"));
-        assertEquals(500, HostStreamProfile.parseBitrateMbps(" 0.5 "));
-        assertEquals(1600000, HostStreamProfile.parseBitrateMbps("1600"));
-        assertEquals(8000000, HostStreamProfile.parseBitrateMbps("8000"));
+        int pyroWave = HostStreamProfile.PYROWAVE_MAX_BITRATE_KBPS;
+        assertEquals(280000, HostStreamProfile.parseBitrateMbps("280", pyroWave));
+        assertEquals(10500, HostStreamProfile.parseBitrateMbps("10,5", pyroWave));
+        assertEquals(500, HostStreamProfile.parseBitrateMbps(" 0.5 ", pyroWave));
+        assertEquals(1600000, HostStreamProfile.parseBitrateMbps("1600", pyroWave));
+        assertEquals(8000000, HostStreamProfile.parseBitrateMbps("8000", pyroWave));
         assertEquals("10", HostStreamProfile.formatBitrateMbps(10000));
         assertEquals("12.345", HostStreamProfile.formatBitrateMbps(12345));
         for (String value : new String[] {"0.4", "8000.001", "1.0005", "NaN", ""}) {
-            assertThrows(value, IllegalArgumentException.class, () -> HostStreamProfile.parseBitrateMbps(value));
+            assertThrows(value, IllegalArgumentException.class, () -> HostStreamProfile.parseBitrateMbps(value, pyroWave));
         }
     }
 
@@ -383,7 +384,8 @@ public class HostStreamProfileTest {
         HostStreamProfile full = HostStreamProfile.deserialize("v2;res=1920x1080;refresh=6000;bitrate=20000;" +
                 "scale=150;dpi=175;codec=FORCE_AV1;virtual=true;hdr=true;full_range=true;yuv444=true;vrr=false;" +
                 "upscaling=FSR1;sharpness=60;pacing=balanced;rtx_hdr=true;rtx_video=false;hdr_format=hdr10;host_audio=true;mute_audio=false;gamepad=steam;" +
-                "sdr10=true;frame_warp=true;vulkan_render=true;osc=false;gyro_fallback=true;touch_mode=2;audio=51");
+                "sdr10=true;frame_warp=true;frame_generation=own;vulkan_render=true;osc=false;gyro_fallback=true;touch_mode=2;audio=51;" +
+                "usb_auto_forwarding=false");
         assertEquals(HostStreamProfile.Field.values().length, full.count());
         HostStreamProfile copy = new HostStreamProfile();
         for (HostStreamProfile.Field field : HostStreamProfile.Field.values()) {

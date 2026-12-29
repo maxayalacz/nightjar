@@ -51,6 +51,8 @@ public final class HostStreamProfile {
     public Boolean playHostAudio;
     /** Silence this device independently of whether sound also plays on the PC. */
     public Boolean muteAudio;
+    /** Use the saved Automatic device list for this stream. Null inherits the layer below. */
+    public Boolean usbAutoForwarding;
     /**
      * Emulated controller override (e.g. "auto", "steam", "vhf_ds4"); null inherits from the
      * layer below, while "auto" explicitly restores automatic / PC's setting over an outer layer.
@@ -60,6 +62,8 @@ public final class HostStreamProfile {
     public Boolean sdr10bit;
     /** Frame Warp override; null follows the layers below. */
     public Boolean frameWarp;
+    /** Frame generation override; null follows the layers below. */
+    public FrameGenerationChoice frameGeneration;
     /** Render through Vulkan override; null follows the layers below. */
     public Boolean vulkanRender;
     /** On-screen gamepad overlay override; null follows the layers below. */
@@ -75,11 +79,11 @@ public final class HostStreamProfile {
     public enum Field {
         RESOLUTION, REFRESH, BITRATE, CODEC, UPSCALING, SHARPNESS, HDR, VRR, YUV444, FULL_RANGE, PACING,
         VIRTUAL_DISPLAY, RENDER_SCALE, DISPLAY_SCALE, RTX_HDR, RTX_VIDEO, HDR_FORMAT, PLAY_HOST_AUDIO, MUTE_AUDIO,
-        EMULATED_CONTROLLER, SDR_10BIT, FRAME_WARP, VULKAN_RENDER, ONSCREEN_CONTROLLER, GAMEPAD_MOTION_FALLBACK,
-        TOUCH_MODE, AUDIO_CONFIG
+        EMULATED_CONTROLLER, SDR_10BIT, FRAME_WARP, FRAME_GENERATION, VULKAN_RENDER, ONSCREEN_CONTROLLER,
+        GAMEPAD_MOTION_FALLBACK, TOUCH_MODE, AUDIO_CONFIG, USB_AUTO_FORWARDING
     }
 
-    static final String[] PACING_VALUES = {"latency", "balanced", "cap-fps", "smoothness"};
+    static final String[] PACING_VALUES = {"ultra", "latency", "balanced", "cap-fps", "smoothness"};
     static final String[] AUDIO_CONFIG_VALUES = {"2", "51", "71", "714"};
 
     public HostStreamProfile() {
@@ -126,11 +130,11 @@ public final class HostStreamProfile {
         }
     }
 
-    /** Parses Mbps with up to three decimals into kbps. */
-    static int parseBitrateMbps(String text) {
+    /** Parses Mbps with up to three decimals into kbps, at most {@code maxKbps}. */
+    static int parseBitrateMbps(String text, int maxKbps) {
         try {
             return requireRange(new BigDecimal(text.trim().replace(',', '.'))
-                    .movePointRight(3).intValueExact(), 500, PYROWAVE_MAX_BITRATE_KBPS);
+                    .movePointRight(3).intValueExact(), 500, maxKbps);
         } catch (ArithmeticException e) {
             throw new IllegalArgumentException("Bitrate needs at most three decimal places", e);
         }
@@ -149,9 +153,9 @@ public final class HostStreamProfile {
                 displayScale == null && codec == null && virtualDisplay == null && hdr == null && fullRange == null &&
                 yuv444 == null && vrr == null && upscalingMode == null && upscalingSharpness == null && pacing == null &&
                 rtxHdr == null && rtxVideo == null && hdrFormat == null &&
-                playHostAudio == null && muteAudio == null && emulatedController == null &&
-                sdr10bit == null && frameWarp == null && vulkanRender == null && onscreenController == null &&
-                gamepadMotionFallback == null && touchMode == null && audioConfig == null;
+                playHostAudio == null && muteAudio == null && emulatedController == null && usbAutoForwarding == null &&
+                sdr10bit == null && frameWarp == null && frameGeneration == null && vulkanRender == null &&
+                onscreenController == null && gamepadMotionFallback == null && touchMode == null && audioConfig == null;
     }
 
     public boolean has(Field field) {
@@ -174,9 +178,11 @@ public final class HostStreamProfile {
             case HDR_FORMAT: return hdrFormat != null;
             case PLAY_HOST_AUDIO: return playHostAudio != null;
             case MUTE_AUDIO: return muteAudio != null;
+            case USB_AUTO_FORWARDING: return usbAutoForwarding != null;
             case EMULATED_CONTROLLER: return emulatedController != null;
             case SDR_10BIT: return sdr10bit != null;
             case FRAME_WARP: return frameWarp != null;
+            case FRAME_GENERATION: return frameGeneration != null;
             case VULKAN_RENDER: return vulkanRender != null;
             case ONSCREEN_CONTROLLER: return onscreenController != null;
             case GAMEPAD_MOTION_FALLBACK: return gamepadMotionFallback != null;
@@ -211,9 +217,11 @@ public final class HostStreamProfile {
             case HDR_FORMAT: hdrFormat = from.hdrFormat; break;
             case PLAY_HOST_AUDIO: playHostAudio = from.playHostAudio; break;
             case MUTE_AUDIO: muteAudio = from.muteAudio; break;
+            case USB_AUTO_FORWARDING: usbAutoForwarding = from.usbAutoForwarding; break;
             case EMULATED_CONTROLLER: emulatedController = from.emulatedController; break;
             case SDR_10BIT: sdr10bit = from.sdr10bit; break;
             case FRAME_WARP: frameWarp = from.frameWarp; break;
+            case FRAME_GENERATION: frameGeneration = from.frameGeneration; break;
             case VULKAN_RENDER: vulkanRender = from.vulkanRender; break;
             case ONSCREEN_CONTROLLER: onscreenController = from.onscreenController; break;
             case GAMEPAD_MOTION_FALLBACK: gamepadMotionFallback = from.gamepadMotionFallback; break;
@@ -286,10 +294,6 @@ public final class HostStreamProfile {
         return RTX_ENHANCE_HOST;
     }
 
-    public boolean setsResolution() {
-        return nativeResolution != null;
-    }
-
     /** Puts this PC's own values over the global settings in {@code config}. */
     void applyTo(PreferenceConfiguration config) {
         if (nativeResolution != null) {
@@ -319,14 +323,16 @@ public final class HostStreamProfile {
         if (vrr != null) config.vrr = vrr;
         if (upscalingMode != null) config.upscalingMode = upscalingMode;
         if (upscalingSharpness != null) config.upscalingSharpness = upscalingSharpness;
-        if (pacing != null) config.framePacing = PreferenceConfiguration.framePacingValue(pacing);
+        if (pacing != null) config.setFramePacing(pacing);
         if (rtxHdr != null) config.rtxHdr = enhancementToBoolean(rtxHdr);
         if (rtxVideo != null) config.rtxVideo = enhancementToBoolean(rtxVideo);
         if (playHostAudio != null) config.playHostAudio = playHostAudio;
         if (muteAudio != null) config.muteAudio = muteAudio;
+        if (usbAutoForwarding != null) config.usbAutoForwarding = usbAutoForwarding;
         if (emulatedController != null) config.emulatedController = EmulatedControllerPolicy.normalize(emulatedController);
         if (sdr10bit != null) config.enableSdr10Bit = sdr10bit;
         if (frameWarp != null) config.frameWarp = frameWarp;
+        if (frameGeneration != null) config.frameGeneration = frameGeneration;
         if (vulkanRender != null) config.vulkanRender = vulkanRender;
         if (onscreenController != null) config.onscreenController = onscreenController;
         if (gamepadMotionFallback != null) config.gamepadMotionSensorsFallbackToDevice = gamepadMotionFallback;
@@ -367,12 +373,14 @@ public final class HostStreamProfile {
         if (rtxVideo != null && rtxVideo.equals(enhancementFromBoolean(global.rtxVideo))) rtxVideo = null;
         if (playHostAudio != null && playHostAudio == global.playHostAudio) playHostAudio = null;
         if (muteAudio != null && muteAudio == global.muteAudio) muteAudio = null;
+        if (usbAutoForwarding != null && usbAutoForwarding == global.usbAutoForwarding) usbAutoForwarding = null;
         if (emulatedController != null && EmulatedControllerPolicy.normalize(emulatedController)
                 .equals(EmulatedControllerPolicy.normalize(global.emulatedController))) {
             emulatedController = null;
         }
         if (sdr10bit != null && sdr10bit == global.enableSdr10Bit) sdr10bit = null;
         if (frameWarp != null && frameWarp == global.frameWarp) frameWarp = null;
+        if (frameGeneration == global.frameGeneration) frameGeneration = null;
         if (vulkanRender != null && vulkanRender == global.vulkanRender) vulkanRender = null;
         if (onscreenController != null && onscreenController == global.onscreenController) onscreenController = null;
         if (gamepadMotionFallback != null && gamepadMotionFallback == global.gamepadMotionSensorsFallbackToDevice) {
@@ -403,14 +411,22 @@ public final class HostStreamProfile {
         if (vrr != null) out.append(";vrr=").append(vrr);
         if (upscalingMode != null) out.append(";upscaling=").append(upscalingMode.name());
         if (upscalingSharpness != null) out.append(";sharpness=").append(upscalingSharpness);
-        if (pacing != null) out.append(";pacing=").append(pacing);
+        // Before 8.1.3 a whole layer with an unknown pacing was refused where streams read it. An unknown
+        // key was not, so there Ultra low latency is Low latency and the other values stay.
+        if (FramePacingChoice.isUltra(pacing)) {
+            out.append(";pacing=").append(FramePacingChoice.LATENCY).append(";pacing_ultra=true");
+        } else if (pacing != null) {
+            out.append(";pacing=").append(pacing);
+        }
         if (rtxHdr != null) out.append(";rtx_hdr=").append(rtxHdr);
         if (rtxVideo != null) out.append(";rtx_video=").append(rtxVideo);
         if (playHostAudio != null) out.append(";host_audio=").append(playHostAudio);
         if (muteAudio != null) out.append(";mute_audio=").append(muteAudio);
+        if (usbAutoForwarding != null) out.append(";usb_auto_forwarding=").append(usbAutoForwarding);
         if (emulatedController != null) out.append(";gamepad=").append(EmulatedControllerPolicy.normalize(emulatedController));
         if (sdr10bit != null) out.append(";sdr10=").append(sdr10bit);
         if (frameWarp != null) out.append(";frame_warp=").append(frameWarp);
+        if (frameGeneration != null) out.append(";frame_generation=").append(frameGeneration.value);
         if (vulkanRender != null) out.append(";vulkan_render=").append(vulkanRender);
         if (onscreenController != null) out.append(";osc=").append(onscreenController);
         if (gamepadMotionFallback != null) out.append(";gyro_fallback=").append(gamepadMotionFallback);
@@ -523,6 +539,11 @@ public final class HostStreamProfile {
             case "pacing":
                 profile.pacing = requirePacing(field);
                 break;
+            case "pacing_ultra":
+                if (parseBoolean(field) && FramePacingChoice.LATENCY.equals(profile.pacing)) {
+                    profile.pacing = FramePacingChoice.ULTRA;
+                }
+                break;
             case "real_vrr":
             case "host_times":
             case "newest":
@@ -541,6 +562,9 @@ public final class HostStreamProfile {
             case "mute_audio":
                 profile.muteAudio = parseBoolean(field);
                 break;
+            case "usb_auto_forwarding":
+                profile.usbAutoForwarding = parseBoolean(field);
+                break;
             case "gamepad":
                 profile.emulatedController = EmulatedControllerPolicy.requireStored(field);
                 break;
@@ -549,6 +573,9 @@ public final class HostStreamProfile {
                 break;
             case "frame_warp":
                 profile.frameWarp = parseBoolean(field);
+                break;
+            case "frame_generation":
+                profile.frameGeneration = FrameGenerationChoice.require(field);
                 break;
             case "vulkan_render":
                 profile.vulkanRender = parseBoolean(field);
@@ -606,7 +633,8 @@ public final class HostStreamProfile {
                 || upscalingMode != null || upscalingSharpness != null
                 || pacing != null
                 || rtxHdr != null || rtxVideo != null || hdrFormat != null
-                || sdr10bit != null || frameWarp != null || vulkanRender != null;
+                || sdr10bit != null || frameWarp != null || frameGeneration != null
+                || vulkanRender != null;
         nativeResolution = null;
         width = null;
         height = null;
@@ -624,6 +652,7 @@ public final class HostStreamProfile {
         hdrFormat = null;
         sdr10bit = null;
         frameWarp = null;
+        frameGeneration = null;
         vulkanRender = null;
         return changed;
     }
@@ -655,6 +684,18 @@ public final class HostStreamProfile {
         context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                 .edit().putString(hostUuid, serialize()).apply();
         ClientBackupManager.scheduleAutoSyncIfEnabled(context);
+    }
+
+    /** As {@link #save}, but waits for the storage. False when it did not take the values; the PC then keeps those it had. */
+    boolean saveNow(Context context, String hostUuid) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+        String before = prefs.getString(hostUuid, null);
+        if (!prefs.edit().putString(hostUuid, isEmpty() ? null : serialize()).commit()) {
+            prefs.edit().putString(hostUuid, before).apply();
+            return false;
+        }
+        ClientBackupManager.scheduleAutoSyncIfEnabled(context);
+        return true;
     }
 
     public static void reset(Context context, String hostUuid) {

@@ -20,6 +20,8 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
 import org.robolectric.shadows.ShadowActivityManager;
 import org.robolectric.shadows.ShadowBuild;
 
@@ -101,7 +103,7 @@ public class VulkanRendererBridgeCustomDriverTest {
                            int framePacing, int jitterBuffer, int ditherMode, int colorspace,
                            boolean fullRange, boolean tenBit, boolean hlg, float displayRefreshHz,
                            String codec, String decoderName, String traceDirectory,
-                           boolean frontBuffer, long frameWarpApi,
+                           boolean frontBuffer, long frameWarpApi, long frameGenApi,
                            String customHooksDir, String customDriverDir, String customDriverName) {
             createDriverNames.add(customDriverName);
             if (customDriverName != null) {
@@ -317,6 +319,34 @@ public class VulkanRendererBridgeCustomDriverTest {
         assertFalse(GpuDriverStore.videoImportFailed(context, driver));
     }
 
+    @Implements(value = VulkanRendererBridge.class, isInAndroidSdk = false)
+    public static class FailedRenderer {
+        static String fatalReason;
+
+        @Implementation protected static String nativeFatalReason(long handle) { return fatalReason; }
+    }
+
+    /** nightjar#234: Turnip cannot import Qualcomm's decoded frames. Only that failure sets the driver aside for video. */
+    @Test
+    @Config(shadows = {GpuDriverStoreTest.MaliOnlyGpu.class, FailedRenderer.class})
+    public void onlyARendererThatCannotImportFramesSetsItsCustomDriverAsideForVideo() throws Exception {
+        GpuDriverStore.Driver driver = installPanvk();
+        GpuDriverStore.select(context, driver);
+        VulkanRendererBridge bridge = createBridge();
+        try {
+            FailedRenderer.fatalReason = "submitting a frame to the GPU failed 10 times in a row (-4)";
+            assertEquals(FailedRenderer.fatalReason, bridge.getFatalReason());
+            assertFalse(GpuDriverStore.videoImportFailed(context, driver));
+
+            FailedRenderer.fatalReason = "importing a decoded frame failed 10 times in a row (-3)";
+            assertEquals(FailedRenderer.fatalReason, bridge.getFatalReason());
+            assertTrue(GpuDriverStore.videoImportFailed(context, driver));
+        } finally {
+            FailedRenderer.fatalReason = null;
+            bridge.destroy();
+        }
+    }
+
     @Test
     public void concurrentVulkanProbeAndGpuDriverStoreSelectionNeverDeadlocks() throws Exception {
         GpuDriverStore.Driver panvk = installPanvk();
@@ -434,7 +464,7 @@ public class VulkanRendererBridgeCustomDriverTest {
                 0, 1, 0, 1,
                 false, false, false, 60.0f,
                 "av1", "c2.mtk.av1.decoder", null,
-                false, 0L);
+                false, 0L, 0L);
     }
 
     private GpuDriverStore.Driver installPanvk() throws IOException {

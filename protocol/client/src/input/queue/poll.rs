@@ -5,8 +5,9 @@ use std::time::Instant;
 use rubylight_protocol::direct_input::FLAG_ADDITIVE;
 
 use super::{
-    entry_channel, is_controller_setup_for, is_controller_touch_barrier_for, is_mouse_entry, Entry,
-    InputBatch, InputPacket, InputQueue, InputSink, Pending, TEXT_SETTLE,
+    entry_channel, entry_kind, is_controller_setup_for, is_controller_touch_barrier_for,
+    is_mouse_entry, Entry, InputBatch, InputKind, InputPacket, InputQueue, InputSink, Pending,
+    TEXT_SETTLE,
 };
 use crate::control::wire::Delivery;
 use crate::input::packets::{motion_type, touch_event, InputEvent};
@@ -57,13 +58,16 @@ impl InputQueue {
         out: &mut S,
     ) -> (Option<Instant>, bool) {
         self.mouse_timer_armed = false;
-        let hold_reliable = hold_reliable && !force && !contact_lost;
+        let hold_reliable =
+            hold_reliable && !force && !contact_lost && !self.repeat_carries_events();
         let mut waited_for_window = false;
         if self.holding && !contact_lost {
             if hold_reliable {
+                self.watch.waited_for_window(now);
                 return (None, true);
             }
             self.release_held(out);
+            self.text_ready_at = None;
         }
         let motion_interval = self.motion_interval();
         let relative_interval = self.relative_motion_interval();
@@ -78,12 +82,8 @@ impl InputQueue {
                         index += 1;
                         continue;
                     }
-                    if self
-                        .text_ready_at
-                        .is_some_and(|at| now > at + TEXT_SETTLE)
-                    {
-                        self.text_ready_at = None;
-                    }
+                    // A late wake still satisfies this deadline. Keep it satisfied for later
+                    // text until another key or a change of focus can affect the destination.
                     let at = *self.text_ready_at.get_or_insert(now + TEXT_SETTLE);
                     if now < at {
                         wake = Some(wake.map_or(at, |w| w.min(at)));
@@ -91,21 +91,33 @@ impl InputQueue {
                         continue;
                     }
                 }
-                // Keep text-before-keyboard ordering and never jump a later event past a waiting
-                // key (e.g. a modifier before a click). When `hold_reliable` is active, all
-                // reliable entries already remain in `entries` in order while non-conflicting
-                // unreliable / Direct-UDP entries continue draining.
-                if !hold_reliable
-                    && index > 0
-                    && matches!(
+                // Keep text-before-keyboard/click ordering and never jump a later event past a
+                // waiting key (e.g. a modifier before a click) or a mouse button past waiting text
+                // (so a click cannot overtake text during `TEXT_SETTLE` and unfocus the field).
+                // When `hold_reliable` is active, all reliable entries already remain in `entries`
+                // in order while non-conflicting unreliable / Direct-UDP entries continue draining.
+                if !hold_reliable && index > 0 {
+                    let is_keyboard = matches!(
                         entry,
                         Entry::Event(Pending {
                             event: InputEvent::Keyboard { .. },
                             ..
                         })
-                    )
-                {
-                    break;
+                    );
+                    let is_mouse_button_after_text = matches!(
+                        entry,
+                        Entry::Event(Pending {
+                            event: InputEvent::MouseButton { .. },
+                            ..
+                        }) | Entry::MoveAndClick(..)
+                    ) && self
+                        .entries
+                        .iter()
+                        .take(index)
+                        .any(|e| matches!(e, Entry::Text(_)));
+                    if is_keyboard || is_mouse_button_after_text {
+                        break;
+                    }
                 }
                 if hold_reliable {
                     match entry {
@@ -129,7 +141,12 @@ impl InputQueue {
                                 continue;
                             }
                         }
-                        Entry::RelativeMouse => {
+                        Entry::MoveAndClick(..) => {
+                            waited_for_window = true;
+                            index += 1;
+                            continue;
+                        }
+                        Entry::RelativeMouse(_) => {
                             let use_direct = !self.holding && self.direct_input.is_some();
                             if !use_direct
                                 || self.entries.iter().take(index).any(is_mouse_entry)
@@ -139,7 +156,7 @@ impl InputQueue {
                                 continue;
                             }
                         }
-                        Entry::AbsoluteMouse => {
+                        Entry::AbsoluteMouse(_) => {
                             let use_direct = !self.holding && self.direct_input.is_some();
                             let blocked_before =
                                 self.entries.iter().take(index).any(is_mouse_entry);
@@ -182,21 +199,21 @@ impl InputQueue {
                 }
                 let entry = &self.entries[index];
                 let wait_until = match entry {
-                    Entry::RelativeMouse
+                    Entry::RelativeMouse(_)
                         if !self.entries.iter().skip(index + 1).any(is_mouse_entry) =>
                     {
                         self.last_mouse.map(|t| t + relative_interval)
                     }
-                    Entry::AbsoluteMouse
+                    Entry::AbsoluteMouse(_)
                         if !self.entries.iter().skip(index + 1).any(is_mouse_entry) =>
                     {
                         self.last_mouse.map(|t| t + motion_interval)
                     }
                     Entry::Event(Pending {
-                        event: InputEvent::Pen { event, buttons, .. },
+                        event: InputEvent::Pen { event, tool, buttons, .. },
                         ..
                     }) if touch_event::is_batchable(*event)
-                        && !self.has_non_collapsible_pen_after(index, *event, *buttons) =>
+                        && !self.has_non_collapsible_pen_after(index, *event, *tool, *buttons) =>
                     {
                         self.last_pen.map(|t| t + motion_interval)
                     }
@@ -205,7 +222,7 @@ impl InputQueue {
                 if let Some(at) = wait_until
                     && now < at
                 {
-                    if matches!(entry, Entry::RelativeMouse | Entry::AbsoluteMouse) {
+                    if matches!(entry, Entry::RelativeMouse(_) | Entry::AbsoluteMouse(_)) {
                         self.mouse_timer_armed = true;
                     }
                     wake = Some(wake.map_or(at, |w| w.min(at)));
@@ -216,63 +233,74 @@ impl InputQueue {
                     break;
                 }
             }
-            let entry = self.entries.remove(index).expect("entry at index exists");
+            let (entry, since) = self.entries.remove(index).expect("entry at index exists");
+            let made = entry_kind(&entry);
             match entry {
-                Entry::Event(pending) => {
-                    if let InputEvent::Pen { event, buttons, .. } = pending.event
+                Entry::Event(mut pending) => {
+                    if let InputEvent::Pen { event, tool, buttons, .. } = pending.event
                         && touch_event::is_batchable(event)
                     {
-                        let latest = self.collapse_pen(index, pending, event, buttons);
+                        pending = self.collapse_pen(index, pending, event, tool, buttons);
                         self.last_pen = Some(now);
-                        self.emit(latest, contact_lost, out);
-                        continue;
                     }
-                    if let InputEvent::Keyboard { .. } = pending.event {
-                        // A key event means Windows needs `TEXT_SETTLE` before later text.
+                    // A pointer event bypassing earlier waiting text cannot restart its timer.
+                    if index == 0
+                        && pending.delivery == Delivery::Reliable
+                        && matches!(
+                            pending.event,
+                            InputEvent::Keyboard { .. }
+                                | InputEvent::MouseButton { .. }
+                                | InputEvent::Touch { .. }
+                                | InputEvent::Pen { .. }
+                                | InputEvent::Touchpad { .. }
+                                | InputEvent::TouchpadFrame { .. }
+                        )
+                    {
                         self.text_ready_at = None;
                     }
-                    self.emit(pending, contact_lost, out);
+                    self.emit(pending, made, contact_lost, out);
                 }
-                Entry::Controller { id, state } => {
+                Entry::Controller { id, state, .. } => {
                     if let InputEvent::Controller { number, .. } = state.event {
                         let slot = &mut self.controller_batch[usize::from(number)];
                         if *slot == Some(id) {
                             *slot = None;
                         }
                     }
-                    self.emit(state, contact_lost, out);
+                    self.emit(state, made, contact_lost, out);
                 }
-                Entry::RelativeMouse => {
-                    let split = |remaining: i32| remaining.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                Entry::MoveAndClick((mut x, mut y), _, _)
+                | Entry::RelativeMouse((mut x, mut y)) => {
+                    if let Entry::MoveAndClick(_, button, down) = entry {
+                        let click = Pending::new(InputEvent::MouseButton { button, down });
+                        self.entries.insert(index, Entry::Event(click), since);
+                    }
+                    let split = |remaining: i32| {
+                        remaining.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+                    };
                     let use_direct = !contact_lost && !self.holding && self.direct_input.is_some();
-                    let mut held_back = false;
-                    while self.relative != (0, 0) {
-                        let dx = split(self.relative.0);
-                        let dy = split(self.relative.1);
+                    while (x, y) != (0, 0) {
+                        let (dx, dy) = (split(x), split(y));
                         let event = InputEvent::MouseMove { dx, dy };
-                        if use_direct && self.try_send_direct(&event, FLAG_ADDITIVE) {
-                            self.relative.0 -= i32::from(dx);
-                            self.relative.1 -= i32::from(dy);
-                        } else if hold_reliable {
-                            held_back = true;
-                            waited_for_window = true;
-                            break;
-                        } else {
-                            self.relative.0 -= i32::from(dx);
-                            self.relative.1 -= i32::from(dy);
-                            self.emit(Pending::new(event), contact_lost, out);
+                        if !(use_direct && self.try_send_direct(&event, FLAG_ADDITIVE)) {
+                            if hold_reliable {
+                                break;
+                            }
+                            self.emit(Pending::new(event), made, contact_lost, out);
                         }
+                        x -= i32::from(dx);
+                        y -= i32::from(dy);
                     }
-                    if held_back {
-                        self.entries.insert(index, Entry::RelativeMouse);
+                    if (x, y) != (0, 0) {
+                        self.entries
+                            .insert(index, Entry::RelativeMouse((x, y)), since);
+                        waited_for_window = true;
                         index += 1;
-                    } else {
-                        self.relative_dirty = false;
-                        self.last_mouse = Some(now);
+                        continue;
                     }
+                    self.last_mouse = Some(now);
                 }
-                Entry::AbsoluteMouse => {
-                    let (x, y, width, height) = self.absolute;
+                Entry::AbsoluteMouse((x, y, width, height)) => {
                     // GFE's scaling cannot reach the far edge without the reference size less one.
                     let event = InputEvent::MousePosition {
                         x,
@@ -286,27 +314,26 @@ impl InputQueue {
                         // Keep continuous coalesced absolute motion on Direct UDP so it stays on
                         // one ordered channel instead of interleaving ENet and Direct UDP.
                         if self.try_send_direct(&event, 0) {
-                            self.absolute_dirty = false;
                             self.last_mouse = Some(now);
                         } else if hold_reliable {
-                            self.entries.insert(index, Entry::AbsoluteMouse);
+                            self.entries.insert(index, entry, since);
                             waited_for_window = true;
                             index += 1;
+                            continue;
                         } else {
-                            self.absolute_dirty = false;
                             self.last_mouse = Some(now);
-                            self.emit(Pending::new(event), contact_lost, out);
+                            self.emit(Pending::new(event), made, contact_lost, out);
                         }
                     } else {
                         // Ordered before another queued mouse event (e.g. a click): send reliably
                         // on ENet and also advance the Direct-UDP MousePos watermark so any delayed
                         // earlier direct move cannot snap the cursor back.
-                        if use_direct {
+                        // A numbered position needs no such mark.
+                        if use_direct && self.repeat.is_none() {
                             let _ = self.try_send_direct(&event, 0);
                         }
-                        self.absolute_dirty = false;
                         self.last_mouse = Some(now);
-                        self.emit(Pending::new(event), contact_lost, out);
+                        self.emit(Pending::new(event), made, contact_lost, out);
                     }
                 }
                 Entry::Motion { number, kind } => {
@@ -333,67 +360,86 @@ impl InputQueue {
                             delivery,
                             event,
                         },
+                        made,
                         contact_lost,
                         out,
                     );
                 }
                 Entry::Text(text) => {
-                    // Keep the current settle window alive across bursts of text so consecutive
-                    // text commits flow immediately without re-waiting `TEXT_SETTLE` per commit.
-                    self.text_ready_at = Some(now);
                     if contact_lost {
                         // Text typed while the host is silent would arrive late.
-                        self.note_held();
+                        self.note_held(made);
                         continue;
                     }
                     for code_point in code_points(&text) {
                         self.emit(
                             Pending::new(InputEvent::Text(code_point.to_vec())),
+                            made,
                             contact_lost,
                             out,
                         );
                     }
                 }
             }
+            if !contact_lost {
+                self.watch.left(made, since, now);
+            }
         }
+        if waited_for_window {
+            self.watch.waited_for_window(now);
+        }
+        self.mouse_in_batch = false;
         (wake, waited_for_window)
     }
 
-    fn has_non_collapsible_pen_after(&self, index: usize, event: u8, buttons: u8) -> bool {
+    fn has_non_collapsible_pen_after(
+        &self,
+        index: usize,
+        event: u8,
+        tool: u8,
+        buttons: u8,
+    ) -> bool {
         self.entries.iter().skip(index + 1).any(|next| {
             !matches!(
                 next,
                 Entry::Event(Pending {
-                    event: InputEvent::Pen { event: next_event, buttons: next_buttons, .. },
+                    event: InputEvent::Pen {
+                        event: next_event,
+                        tool: next_tool,
+                        buttons: next_buttons,
+                        ..
+                    },
                     ..
-                }) if *next_event == event && *next_buttons == buttons
+                }) if *next_event == event && *next_tool == tool && *next_buttons == buttons
             )
         })
     }
 
     /// Replaces a pen move or hover with the newest one queued right behind it with the same
-    /// event and buttons.
+    /// event, tool and buttons (moonlight-common-c 1f82657, GPL-3.0).
     fn collapse_pen(
         &mut self,
         index: usize,
         mut pending: Pending,
         event: u8,
+        tool: u8,
         buttons: u8,
     ) -> Pending {
         while let Some(Entry::Event(Pending {
             event:
                 InputEvent::Pen {
                     event: next_event,
+                    tool: next_tool,
                     buttons: next_buttons,
                     ..
                 },
             ..
         })) = self.entries.get(index)
         {
-            if *next_event != event || *next_buttons != buttons {
+            if *next_event != event || *next_tool != tool || *next_buttons != buttons {
                 break;
             }
-            let Some(Entry::Event(next)) = self.entries.remove(index) else {
+            let Some((Entry::Event(next), _)) = self.entries.remove(index) else {
                 unreachable!("entry at index was a pen event");
             };
             // A button change travels reliably; the newer move that carries the same
@@ -407,13 +453,18 @@ impl InputQueue {
         pending
     }
 
-    fn emit<S: InputSink>(&mut self, pending: Pending, contact_lost: bool, out: &mut S) {
+    fn emit<S: InputSink>(
+        &mut self,
+        pending: Pending,
+        kind: Option<InputKind>,
+        contact_lost: bool,
+        out: &mut S,
+    ) {
         if contact_lost {
-            self.hold(pending);
+            self.hold(pending, kind);
             return;
         }
-        note_sent(self.frame_warp.as_deref(), &pending.event);
-        out.push_event(&pending.event, self.sunshine, pending.channel, pending.delivery);
+        self.put(&pending.event, pending.channel, pending.delivery, out);
     }
 }
 
@@ -457,4 +508,47 @@ pub(super) fn code_points(text: &[u8]) -> Vec<&[u8]> {
         i += len;
     }
     points
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::negotiation::HostCapabilities;
+    use crate::input::packets::mouse_button;
+
+    #[test]
+    fn mouse_button_waits_behind_settling_text() {
+        let caps = HostCapabilities {
+            app_version: [7, 1, 431, -1],
+            ..Default::default()
+        };
+        let mut queue = InputQueue::new(&caps);
+        let t0 = Instant::now();
+        let mut out = Vec::new();
+        queue.drain(t0, false, &mut out);
+        out.clear();
+
+        // Queue text followed immediately by a left click.
+        queue.send_text("hi").unwrap();
+        queue.send_mouse_button(mouse_button::LEFT, true).unwrap();
+
+        // During TEXT_SETTLE, the click must NOT overtake the text.
+        let wake = queue.poll(t0, false, &mut out);
+        assert!(out.is_empty(), "click must wait behind settling text");
+        assert_eq!(wake, Some(t0 + TEXT_SETTLE));
+
+        // Once TEXT_SETTLE elapses, text emits strictly before the mouse click.
+        queue.poll(t0 + TEXT_SETTLE, false, &mut out);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].data, InputEvent::Text(b"h".to_vec()).encode(true));
+        assert_eq!(out[1].data, InputEvent::Text(b"i".to_vec()).encode(true));
+        assert_eq!(
+            out[2].data,
+            InputEvent::MouseButton {
+                button: mouse_button::LEFT,
+                down: true,
+            }
+            .encode(true)
+        );
+    }
 }

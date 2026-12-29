@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_using_main">正在使用主设置</string>
+    <string name="settings_scope_game">此处的更改仅对本游戏生效。</string>
+    <string name="settings_scope_pc">此处的更改仅对这台电脑生效。</string>
+    <string name="settings_from_main">来自主设置</string>
+    <string name="settings_show_details">显示详情</string>
+    <string name="settings_hide_details">隐藏详情</string>
+    <string name="settings_essentials">快速设置</string>
+    <string name="settings_customized">已自定义的设置</string>
+    <string name="settings_customized_empty">所有设置都是默认值</string>
+    <string name="settings_customized_empty_help">你更改过默认值的设置会显示在这里。</string>
+    <string name="settings_only_changes">只有在此更改的设置才会自定义。</string>
+    <string name="settings_overrides">自定义设置和配置文件</string>
+    <string name="settings_reset_overrides">使用默认设置</string>
+    <string name="game_uses_defaults">使用默认设置</string>
+    <string name="game_uses_overrides">为此游戏自定义</string>
+    <string name="game_uses_pc">使用此电脑的设置</string>
+    <string name="settings_quick_sound">声音</string>
+    <string name="settings_quick_controls">操控</string>
+    <string name="bitrate_mode_auto">自动</string>
+    <string name="bitrate_mode_sooner">提前调整</string>
+    <string name="bitrate_mode_manual">手动</string>
+</resources>

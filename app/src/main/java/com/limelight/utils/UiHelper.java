@@ -206,46 +206,26 @@ public class UiHelper {
         AdaptiveLayout.attach(activity, rootView);
     }
 
-    public static void showDecoderCrashDialog(Activity activity) {
+    /** Shows the notice of a crash not acknowledged yet; false when there is none. */
+    public static boolean showDecoderCrashDialog(Activity activity) {
         final SharedPreferences prefs = activity.getSharedPreferences("DecoderTombstone", 0);
         com.limelight.binding.video.CrashAccounting.promoteUncleanStreamExit(prefs, android.os.Process.myPid());
         final int crashCount = prefs.getInt("CrashCount", 0);
         int lastNotifiedCrashCount = prefs.getInt("LastNotifiedCrashCount", 0);
 
-        // Remember the last crash count we notified at, so we don't
-        // display the crash dialog every time the app is started until
-        // they stream again
-        if (crashCount != 0 && crashCount != lastNotifiedCrashCount) {
-            if (crashCount % 3 == 0) {
-                // At 3 consecutive crashes, we'll forcefully reset their settings
-                PreferenceConfiguration.resetStreamingSettings(activity);
-                Dialog.displayDialog(activity,
-                        activity.getResources().getString(R.string.title_decoding_reset),
-                        activity.getResources().getString(R.string.message_decoding_reset),
-                        new Runnable() {
-                            @Override
-                            public void run() {
-                                // Mark notification as acknowledged on dismissal
-                                prefs.edit().putInt("LastNotifiedCrashCount", crashCount).apply();
-                            }
-                        });
-            }
-            else {
-                Dialog.displayDialog(activity,
-                        activity.getResources().getString(R.string.title_decoding_error),
-                        activity.getResources().getString(R.string.message_decoding_error),
-                        new Runnable() {
-                            @Override
-                            public void run() {
-                                // Mark notification as acknowledged on dismissal
-                                prefs.edit().putInt("LastNotifiedCrashCount", crashCount).apply();
-                            }
-                        });
-            }
-        }
+        if (crashCount == 0 || crashCount == lastNotifiedCrashCount) return false;
+        // The next stream on this PC can try simpler playback without changing any saved settings.
+        Dialog.displayDialog(activity, activity.getString(R.string.title_decoding_error),
+                activity.getString(R.string.message_decoding_error),
+                () -> prefs.edit().putInt("LastNotifiedCrashCount", crashCount).apply());
+        return true;
     }
 
     public static void displayQuitConfirmationDialog(Activity parent, final Runnable onYes, final Runnable onNo) {
+        displayQuitConfirmationDialog(parent, R.string.applist_quit_confirmation, onYes, onNo);
+    }
+
+    public static void displayQuitConfirmationDialog(Activity parent, int message, final Runnable onYes, final Runnable onNo) {
         DialogInterface.OnClickListener dialogClickListener = new DialogInterface.OnClickListener() {
             @Override
             public void onClick(DialogInterface dialog, int which) {
@@ -267,7 +247,7 @@ public class UiHelper {
 
         // Cancel has the first focus: two A presses must not lose the game's unsaved progress.
         AlertDialog.Builder builder = new NavigationDialogBuilder(parent).startOnCancel();
-        AlertDialog dialog = builder.setMessage(parent.getResources().getString(R.string.applist_quit_confirmation))
+        AlertDialog dialog = builder.setMessage(parent.getResources().getString(message))
                 .setPositiveButton(parent.getResources().getString(R.string.applist_menu_quit), dialogClickListener)
                 .setNegativeButton(parent.getResources().getString(android.R.string.cancel), dialogClickListener)
                 .setOnCancelListener(ignored -> { if (onNo != null) onNo.run(); })
@@ -316,7 +296,7 @@ public class UiHelper {
      */
     public static void markDestructive(AlertDialog dialog) {
         android.widget.Button confirm = dialog.getButton(DialogInterface.BUTTON_POSITIVE);
-        confirm.setBackgroundResource(R.drawable.dialog_button_danger);
+        confirm.setBackgroundResource(R.drawable.button_danger);
         // A pad's first press must not be the one that destroys: focus starts on the way out, not on the red.
         android.view.View safe = dialog.getButton(DialogInterface.BUTTON_NEGATIVE);
         if (android.os.Build.VERSION.SDK_INT >= 26 && safe != null) {

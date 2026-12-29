@@ -64,9 +64,9 @@ public class SettingsInteractionTest {
         try {
             HostStreamSettings.SettingsFragment fragment = (HostStreamSettings.SettingsFragment)
                     controller.get().getFragmentManager().findFragmentById(R.id.host_profile_settings);
-            // The PC's own stream values come first; the display on the PC follows as its own group.
+            // The PC controls are close to the top, then display mode leads its own group.
             android.preference.PreferenceGroup display = (android.preference.PreferenceGroup)
-                    fragment.getPreferenceScreen().getPreference(1);
+                    fragment.getPreferenceScreen().getPreference(3);
             assertEquals(app.getString(R.string.pc_settings_display), display.getTitle().toString());
             assertEquals("host_display", display.getPreference(0).getKey());
             assertTrue(fragment.findPreference("host_display").getSummary().toString()
@@ -180,9 +180,11 @@ public class SettingsInteractionTest {
 
             // A bitrate the user picks stays, even when it equals the current size's default.
             for (int chosen : new int[] {45500, PreferenceConfiguration.getDefaultBitrate("1920x1080", "120")}) {
-                android.preference.Preference bitrate = fragment.findPreference(PreferenceConfiguration.BITRATE_PREF_STRING);
-                assertTrue(bitrate.getOnPreferenceChangeListener().onPreferenceChange(bitrate, chosen));
-                prefs.edit().putInt(PreferenceConfiguration.BITRATE_PREF_STRING, chosen).commit();
+                BitrateSeekBarPreference bitrate = (BitrateSeekBarPreference) fragment.findPreference(
+                        PreferenceConfiguration.BITRATE_PREF_STRING);
+                bitrate.onCreateDialogView().findViewWithTag(BitrateSeekBarPreference.Mode.MANUAL).performClick();
+                bitrate.acceptValue(chosen);
+                assertTrue(PreferenceConfiguration.isBitrateUserSet(prefs));
                 choose(fragment, PreferenceConfiguration.RESOLUTION_PREF_STRING, "1280x720");
                 choose(fragment, PreferenceConfiguration.FPS_PREF_STRING, "60");
                 assertEquals(chosen, prefs.getInt(PreferenceConfiguration.BITRATE_PREF_STRING, 0));
@@ -441,13 +443,14 @@ public class SettingsInteractionTest {
                     android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY));
             decor.layout(0, 0, 1920, 1080);
             android.view.ViewGroup content = screen.findViewById(android.R.id.content);
-            assertTrue("the TV margin is there", content.getPaddingLeft() > 0);
-            android.view.View sky = content.getChildAt(0);
-            assertTrue(sky instanceof com.limelight.ui.StageView);
-            assertEquals("the sky runs past the margin", 0, sky.getLeft());
-            assertEquals(0, sky.getTop());
-            assertEquals(content.getWidth(), sky.getRight());
-            assertEquals(content.getHeight(), sky.getBottom());
+            android.graphics.Rect head = new android.graphics.Rect();
+            android.view.View toolbar = screen.findViewById(R.id.host_profile_toolbar);
+            toolbar.getDrawingRect(head);
+            content.offsetDescendantRectToMyCoords(toolbar, head);
+            assertTrue("the TV margin is there", head.left + toolbar.getPaddingLeft() >= 2 * 48);
+            assertTrue("the page has a flat neutral background",
+                    screen.findViewById(R.id.glass_host).getBackground() instanceof android.graphics.drawable.ColorDrawable);
+            assertFalse("no sky glow behind the page", content.getChildAt(0) instanceof com.limelight.ui.StageView);
 
             HostStreamSettings.SettingsFragment fragment = (HostStreamSettings.SettingsFragment)
                     screen.getFragmentManager().findFragmentById(R.id.host_profile_settings);

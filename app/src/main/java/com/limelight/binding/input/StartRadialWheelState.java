@@ -24,15 +24,18 @@ public final class StartRadialWheelState {
     /** Total number of sectors on the radial quick wheel. */
     public static final int SECTOR_COUNT = 8;
 
-    /** The 8 clockwise sectors starting at North (0 deg). */
+    /**
+     * The wheel's own 8 actions, aligned 1:1 with Nightjar Desktop; {@code index} is the place each has until the player
+     * moves it ({@link WheelSlots}). Everything else in this class counts places, clockwise from North (0 deg).
+     */
     public enum Sector {
         CONTROL_CENTER(0),
         MOUSE_EMULATION(1),
         KEYBOARD(2),
         HUD_CYCLE(3),
-        WINDOWS_KEY(4),
-        GAME_BAR(5),
-        MIC_OR_CLIP(6),
+        SCREENSHOT(4),
+        SAVE_CLIP(5),
+        MIC_MUTE(6),
         DISCONNECT(7);
 
         public final int index;
@@ -76,7 +79,7 @@ public final class StartRadialWheelState {
         PASS,
         /** Released before {@link #HOLD_DELAY_MS}: emit a short Start tap to the host. */
         TAP,
-        /** Released while wheel was open on a valid sector: run {@link #lastCommittedSector()}. */
+        /** Released while the wheel was open on a place: run what sits in {@link #lastCommittedPlace()}. */
         COMMIT_SECTOR,
         /** Released while wheel was open at neutral (or canceled): close wheel cleanly. */
         CANCEL,
@@ -87,7 +90,7 @@ public final class StartRadialWheelState {
     private Phase phase = Phase.IDLE;
     private Object owner;
     private int selectedSector = SECTOR_NONE;
-    private Sector lastCommittedSector;
+    private int lastCommittedPlace = SECTOR_NONE;
     private long disconnectDeadlineMs;
     private int dpadMask;
     private boolean countdownCanceledByStart;
@@ -121,8 +124,18 @@ public final class StartRadialWheelState {
         return selectedSector;
     }
 
-    public synchronized Sector lastCommittedSector() {
-        return lastCommittedSector;
+    public synchronized int lastCommittedPlace() {
+        return lastCommittedPlace;
+    }
+
+    /** A fresh Android key down proves the dismissed press ended while we lacked focus.
+     * Check before routing chords, which bypass the wheel but still send their release here. */
+    public synchronized boolean continuingDismissedStart(Object candidate, boolean repeat) {
+        if (phase != Phase.SWALLOW_UNTIL_UP || owner != candidate) return false;
+        if (repeat) return true;
+        phase = Phase.IDLE;
+        owner = null;
+        return false;
     }
 
     /**
@@ -211,12 +224,12 @@ public final class StartRadialWheelState {
             return StartUpAction.TAP;
         }
         if (phase == Phase.WHEEL_OPEN) {
-            Sector committed = Sector.fromIndex(selectedSector);
+            int committed = selectedSector;
             phase = Phase.IDLE;
             owner = null;
             selectedSector = SECTOR_NONE;
-            if (committed != null) {
-                lastCommittedSector = committed;
+            if (committed != SECTOR_NONE) {
+                lastCommittedPlace = committed;
                 return StartUpAction.COMMIT_SECTOR;
             }
             return StartUpAction.CANCEL;
@@ -310,11 +323,11 @@ public final class StartRadialWheelState {
         return false;
     }
 
-    /** Begins the 2-second cancelable disconnect confirmation countdown. */
-    public synchronized void startDisconnectCountdown(long nowMs) {
+    /** Begins the 2-second cancelable confirmation countdown for the way out in {@code place}. */
+    public synchronized void startDisconnectCountdown(int place, long nowMs) {
         phase = Phase.DISCONNECT_COUNTDOWN;
         owner = null;
-        selectedSector = Sector.DISCONNECT.index;
+        selectedSector = place;
         dpadMask = 0;
         disconnectDeadlineMs = nowMs + DISCONNECT_COUNTDOWN_MS;
     }
@@ -369,7 +382,9 @@ public final class StartRadialWheelState {
      */
     public synchronized boolean dismiss(boolean keepSwallowingIfHeld) {
         boolean wasActive = phase != Phase.IDLE;
-        if (keepSwallowingIfHeld && (phase == Phase.HOLD_PENDING || phase == Phase.WHEEL_OPEN) && owner != null) {
+        if (keepSwallowingIfHeld && phase == Phase.SWALLOW_UNTIL_UP) {
+            // Already dismissed while Start is held: keep swallowing its release.
+        } else if (keepSwallowingIfHeld && (phase == Phase.HOLD_PENDING || phase == Phase.WHEEL_OPEN) && owner != null) {
             phase = Phase.SWALLOW_UNTIL_UP;
         } else {
             phase = Phase.IDLE;

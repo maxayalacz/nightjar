@@ -2,7 +2,6 @@ package com.limelight;
 
 import com.limelight.ui.NightjarActivity;
 import android.widget.FrameLayout;
-import com.limelight.ui.TopAppBar;
 import com.limelight.utils.UiHelper;
 import android.graphics.Bitmap;
 import android.os.Build;
@@ -43,7 +42,7 @@ public class HelpActivity extends NightjarActivity {
             };
         }
 
-        FrameLayout page = TopAppBar.setUpPage(this, R.string.help, this::onBackPressed);
+        FrameLayout page = com.limelight.preferences.SubPage.alone(this, R.string.help, this::onBackPressed);
         try {
             webView = createWebView();
         } catch (android.util.AndroidRuntimeException | UnsatisfiedLinkError e) {
@@ -80,7 +79,12 @@ public class HelpActivity extends NightjarActivity {
                 if (loadingDialog == null) {
                     loadingDialog = SpinnerDialog.displayDialog(HelpActivity.this,
                             getResources().getString(R.string.help_loading_title),
-                            getResources().getString(R.string.help_loading_msg), false);
+                            getResources().getString(R.string.help_loading_msg), () -> {
+                                loadingDialog = null;
+                                if (webView == null || isFinishing() || isDestroyed()) return;
+                                webView.stopLoading();
+                                onBackPressed();
+                            });
                 }
 
                 refreshBackDispatchState();

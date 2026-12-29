@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 
 pub use nightjar_policy::display_profile::DisplayMatcher;
 
-use super::labels;
-use super::migrate::{drop_retired_keys, fold_lower_bitrate, fold_sharp_color, normalize_values};
 use super::Settings;
+use super::labels;
+use super::migrate::{fold_earlier_keys, normalize_values};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
@@ -15,9 +15,7 @@ pub struct Overrides(pub(super) serde_json::Map<String, serde_json::Value>);
 impl<'de> Deserialize<'de> for Overrides {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut values = serde_json::Map::deserialize(deserializer)?;
-        fold_sharp_color(&mut values);
-        fold_lower_bitrate(&mut values);
-        drop_retired_keys(&mut values);
+        fold_earlier_keys(&mut values);
         serde_json::from_value::<Settings>(serde_json::Value::Object(values.clone()))
             .map_err(serde::de::Error::custom)?;
         normalize_values(&mut values);
@@ -53,24 +51,73 @@ impl Overrides {
         }
     }
 
+    /// The value this layer sets for `key`, as the file spells it.
+    pub fn value(&self, key: &str) -> Option<&serde_json::Value> {
+        self.0.get(key)
+    }
+
+    /// Sets `key`, or leaves it to the layer below again.
+    pub fn set(&mut self, key: &str, value: Option<serde_json::Value>) {
+        match value {
+            Some(value) => self.0.insert(key.to_owned(), value),
+            None => self.0.remove(key),
+        };
+    }
+
+    /// Drops the desktop-only client commands from a layer where they must never come from
+    /// (named profiles, restored backups and shared files).
+    pub fn clear_client_commands(&mut self) {
+        self.clear(&nightjar_policy::client_commands::KEYS);
+    }
+
+    /// Whether this layer sets either command, which makes it win as a whole over lower layers.
+    pub fn has_client_command_layer(&self) -> bool {
+        nightjar_policy::client_commands::replaces_pair(
+            self.value("client_command_start").and_then(|v| v.as_str()),
+            self.value("client_command_end").and_then(|v| v.as_str()),
+        )
+    }
+
     pub fn apply(&self, base: &Settings) -> Settings {
+        self.apply_layer(base, true)
+    }
+
+    fn apply_layer(&self, base: &Settings, local: bool) -> Settings {
         if self.0.is_empty() {
             return base.clone();
         }
         let mut applied = base.clone();
+        let mut applied_width_or_height = false;
+        if local && self.has_client_command_layer() {
+            applied.client_command_start.clear();
+            applied.client_command_end.clear();
+            applied.client_command_wait = false;
+        }
         for (key, value) in &self.0 {
-            if let Err(e) = super::override_fields::apply_field(&mut applied, key, value) {
-                // A value this version cannot read is left out with the base's own, not a panic
-                // on the UI thread: a file from a newer Nightjar, or a hand edit, costs its entry.
-                eprintln!("nightjar: ignoring settings overrides this version cannot read: {e}");
-                return base.clone();
+            if !local && nightjar_policy::client_commands::is_key(key) {
+                continue;
+            }
+            match super::override_fields::apply_field(&mut applied, key, value) {
+                Ok(()) => {
+                    if key == "width" || key == "height" {
+                        applied_width_or_height = true;
+                    }
+                }
+                Err(_) if nightjar_policy::client_commands::is_key(key) => continue,
+                Err(e) => {
+                    // Skip only the unreadable entry so valid overrides in the same layer survive
+                    // (matching `store::keep_readable_settings`): a file from a newer Nightjar or a
+                    // hand edit costs only its bad entry.
+                    eprintln!(
+                        "nightjar: ignoring settings override '{key}' this version cannot read: {e}"
+                    );
+                    continue;
+                }
             }
         }
         // Resolution spans `width`, `height`, and `native_scale`: pre-6.4.1 layers that set pixel
         // dimensions without `native_scale` must keep full 100% scale rather than inheriting main's.
-        if (self.0.contains_key("width") || self.0.contains_key("height"))
-            && !self.0.contains_key("native_scale")
-        {
+        if applied_width_or_height && !self.0.contains_key("native_scale") {
             applied.native_scale = 100;
         }
         applied
@@ -81,10 +128,74 @@ impl Overrides {
     }
 }
 
+/// A profile's settings as read: client commands are desktop-only per PC and game, never part of a
+/// named or shared profile.
+fn profile_settings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Overrides, D::Error> {
+    let mut settings = Overrides::deserialize(deserializer)?;
+    settings.clear_client_commands();
+    Ok(settings)
+}
+
+fn write_profile_settings<S: serde::Serializer>(
+    settings: &Overrides,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_map(
+        settings
+            .0
+            .iter()
+            .filter(|(key, _)| !nightjar_policy::client_commands::is_key(key)),
+    )
+}
+
+/// The additional file that needs saving after the stream menu disables native decoding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecoderOverrideFile {
+    Hosts,
+    Profiles,
+}
+
+/// Keep the global opt-out and change only the highest override for this stream.
+pub fn turn_off_native(
+    app: (&str, i32),
+    pc: Option<&mut super::HostRecord>,
+    profile: Option<&mut Profile>,
+    main: &mut Settings,
+) -> Option<DecoderOverrideFile> {
+    const KEY: &[&str] = &["native_decoding"];
+    main.native_decoding = super::NativeDecoding::Off;
+    if let Some(pc) = pc {
+        if let Some(mut own) = pc
+            .app_settings(app.0, app.1)
+            .filter(|own| own.has(KEY))
+            .cloned()
+        {
+            own.capture(main, KEY);
+            pc.save_app_settings(app.0, app.1, own);
+            return Some(DecoderOverrideFile::Hosts);
+        }
+        if let Some(own) = pc.settings.as_mut().filter(|own| own.has(KEY)) {
+            own.capture(main, KEY);
+            return Some(DecoderOverrideFile::Hosts);
+        }
+    }
+    if let Some(profile) = profile.filter(|profile| profile.settings.has(KEY)) {
+        profile.settings.capture(main, KEY);
+        return Some(DecoderOverrideFile::Profiles);
+    }
+    None
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     pub id: u64,
     pub name: String,
+    #[serde(
+        deserialize_with = "profile_settings",
+        serialize_with = "write_profile_settings"
+    )]
     pub settings: Overrides,
     /// The resolution scale in percent this profile keeps, plain data for the stream settings'
     /// scale control; None (every profile saved before 7.0) leaves the resolution to `settings`.
@@ -96,8 +207,19 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub fn new(id: u64, name: impl Into<String>, settings: Overrides) -> Self {
-        Self { id, name: name.into(), settings, resolution_scale_pct: None, display_matcher: None }
+    pub fn apply(&self, base: &Settings) -> Settings {
+        self.settings.apply_layer(base, false)
+    }
+
+    pub fn new(id: u64, name: impl Into<String>, mut settings: Overrides) -> Self {
+        settings.clear_client_commands();
+        Self {
+            id,
+            name: name.into(),
+            settings,
+            resolution_scale_pct: None,
+            display_matcher: None,
+        }
     }
 }
 
@@ -140,7 +262,9 @@ impl Profiles {
     /// the network choice and the profile in use.
     pub fn for_screen(&self) -> Option<u64> {
         nightjar_policy::display_profile::pick(
-            self.entries.iter().map(|p| (p.id, p.display_matcher.as_ref())),
+            self.entries
+                .iter()
+                .map(|p| (p.id, p.display_matcher.as_ref())),
             self.screen.as_ref(),
         )
     }
@@ -161,20 +285,32 @@ impl Profiles {
 
     pub fn settings(&self, base: &Settings, network: crate::network_types::Kind) -> Settings {
         self.profile(network)
-            .map_or_else(|| base.clone(), |p| p.settings.apply(base))
+            .map_or_else(|| base.clone(), |p| p.apply(base))
     }
 
     /// The profile a stream on `network` uses, None for the main settings.
     pub fn profile(&self, network: crate::network_types::Kind) -> Option<&Profile> {
-        self.entries.iter().find(|p| Some(p.id) == self.selected(network))
+        self.entries
+            .iter()
+            .find(|p| Some(p.id) == self.selected(network))
     }
 
-    pub fn bitrate_limit(&self, network: crate::network_types::Kind) -> u32 {
-        if network == crate::network_types::Kind::Mobile {
-            self.mobile_limit_kbps
-        } else {
-            0
+    pub fn profile_mut(&mut self, network: crate::network_types::Kind) -> Option<&mut Profile> {
+        let selected = self.selected(network)?;
+        self.entries.iter_mut().find(|p| p.id == selected)
+    }
+
+    /// What a stream on `network` may use at most, 0 for no limit: on mobile data the lower of the
+    /// limit here and the stream settings' own (`mobile_bitrate_kbps`, iPhone and iPad).
+    pub fn bitrate_limit(&self, network: crate::network_types::Kind, settings: &Settings) -> u32 {
+        if network != crate::network_types::Kind::Mobile {
+            return 0;
         }
+        [self.mobile_limit_kbps, settings.mobile_bitrate_kbps]
+            .into_iter()
+            .filter(|kbps| *kbps > 0)
+            .min()
+            .unwrap_or(0)
     }
 
     pub fn check_name(&self, name: &str, except: Option<u64>) -> Result<(), &'static str> {
@@ -197,7 +333,7 @@ impl Profiles {
         if self.entries.len() >= 50 {
             return Err(labels::PROFILE_LIMIT);
         }
-        let id = self
+        let next = self
             .entries
             .iter()
             .map(|p| p.id)
@@ -205,6 +341,12 @@ impl Profiles {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or(labels::PROFILE_NO_IDS)?;
+        // The time where that is higher: another window may give the next number to a profile of its
+        // own before either sees the other's, and the two would be one in the file.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as u64);
+        let id = next.max(now);
         self.entries.push(Profile::new(id, name.trim(), settings));
         Ok(id)
     }
@@ -231,4 +373,107 @@ impl Profiles {
 #[serde(default)]
 pub struct ScanUntrusted {
     pub displays: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overrides_apply_skips_only_unreadable_entries_and_keeps_valid_ones() {
+        let base = Settings {
+            fps: 60,
+            bitrate_kbps: 20_000,
+            hdr: false,
+            native_scale: 75,
+            ..Default::default()
+        };
+        let overrides = Overrides(serde_json::Map::from_iter([
+            ("fps".to_owned(), serde_json::json!("not-a-number")),
+            ("width".to_owned(), serde_json::json!("bad-width")),
+            (
+                "future_unknown_key".to_owned(),
+                serde_json::json!({ "nested": true }),
+            ),
+            ("bitrate_kbps".to_owned(), serde_json::json!(45_000)),
+            ("hdr".to_owned(), serde_json::json!(true)),
+        ]));
+        let applied = overrides.apply(&base);
+        assert_eq!(applied.fps, 60, "malformed fps must keep base value");
+        assert_eq!(
+            applied.width, base.width,
+            "malformed width must keep base value"
+        );
+        assert_eq!(
+            applied.native_scale, 75,
+            "malformed width must not reset inherited native_scale"
+        );
+        assert_eq!(
+            applied.bitrate_kbps, 45_000,
+            "valid bitrate override must survive"
+        );
+        assert!(applied.hdr, "valid hdr override must survive");
+    }
+
+    #[test]
+    fn a_named_profile_never_carries_client_commands() {
+        use crate::network_types::Kind;
+        let saved = r#"{"entries":[{"id":1,"name":"Couch","settings":{"fps":90,"client_command_start":"taskkill /im steam.exe","client_command_end":"steam.exe","client_command_wait":true}}]}"#;
+        let mut profiles: Profiles = serde_json::from_str(saved).unwrap();
+        assert_eq!(
+            profiles.entries[0].settings.keys().collect::<Vec<_>>(),
+            ["fps"]
+        );
+        let base = Settings {
+            client_command_start: "keep".into(),
+            client_command_end: "cleanup".into(),
+            client_command_wait: true,
+            ..Settings::default()
+        };
+        let applied = profiles.settings(&base, Kind::Other);
+        assert_eq!(
+            (
+                applied.client_command_start.as_str(),
+                applied.client_command_end.as_str(),
+                applied.client_command_wait
+            ),
+            ("keep", "cleanup", true)
+        );
+
+        let forged: Overrides =
+            serde_json::from_str(r#"{"client_command_start":"forged"}"#).unwrap();
+        let id = profiles.create("Forged", forged).unwrap();
+        assert!(
+            !profiles
+                .entries
+                .iter()
+                .find(|profile| profile.id == id)
+                .unwrap()
+                .settings
+                .has_client_command_layer()
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("nightjar-profile-commands-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = super::super::Store::at(dir.clone()).unwrap();
+        let mut dirty = profiles.clone();
+        dirty.entries[0]
+            .settings
+            .set("client_command_end", Some(serde_json::json!("sneaky")));
+        assert!(
+            !serde_json::to_string(&dirty)
+                .unwrap()
+                .contains("client_command")
+        );
+        dirty.active = Some(dirty.entries[0].id);
+        assert_eq!(
+            dirty.settings(&base, Kind::Other).client_command_end,
+            "cleanup"
+        );
+        store.save_profiles(&dirty).unwrap();
+        let text = std::fs::read_to_string(dir.join("profiles.json")).unwrap();
+        assert!(!text.contains("client_command"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -276,6 +276,7 @@ impl Evidence {
                     self.absent(false)
                 }
             }
+            Feature::MotionCover => self.serverinfo_version(self.motion_cover_version),
             // The host reports 0 over plain HTTP and to an unpaired certificate.
             Feature::NativeApi => {
                 if self.native_api_version == -1 {
@@ -391,11 +392,8 @@ impl Evidence {
             // No permission reason: a device without Join co-op still sees the sessions and
             // returns to its own slot; each session says why it cannot take a free one.
             Feature::Coop => self.native_feature(self.coop_offered, None),
-            Feature::NeuralFrameGeneration => {
-                let refused = (!self.view_permission).then_some(Reason::ViewPermission);
-                self.native_feature(self.neural_offered, refused)
-            }
             Feature::MicOnly => self.native_feature(self.mic_only_offered, None),
+            Feature::SpeakersOnly => self.native_feature(self.speakers_only_offered, None),
             Feature::ContinueHere => self.native_feature(self.continue_here_offered, None),
             Feature::PcRestart => self.native_feature(
                 self.restart_offered,
@@ -416,15 +414,31 @@ impl Evidence {
             ),
             // Serverinfo first: a host with the setting off lists neither, and says so before
             // its native capabilities are read.
-            Feature::QuickSuspend => {
+            Feature::QuickSuspend | Feature::PauseAndPlay => {
                 let version = self.serverinfo_version_known(
                     self.quick_suspend_version,
                     i32::from(rubylight_protocol::quick_suspend::SERVERINFO_VERSION),
                 );
                 if version.is_supported() {
-                    self.native_feature(self.quick_suspend_offered, None)
+                    let offered = match feature {
+                        Feature::PauseAndPlay => self.pause_and_play_offered,
+                        _ => self.quick_suspend_offered,
+                    };
+                    self.native_feature(offered, None)
                 } else {
                     version
+                }
+            }
+            Feature::TargetedQuit | Feature::TargetedEnd => {
+                if self.paired && self.game_quit_target.is_some() {
+                    let offered = if feature == Feature::TargetedEnd {
+                        self.targeted_end_offered
+                    } else {
+                        self.targeted_quit_offered
+                    };
+                    self.native_feature(offered, None)
+                } else {
+                    Availability::NEVER
                 }
             }
             // Both: serverinfo says the host keeps clips, the native API that this device may.
@@ -453,6 +467,9 @@ impl Evidence {
             // Read before a launch, from serverinfo; the native feature says the same.
             Feature::LaunchCurtain if self.launch_curtain_offered => Availability::Supported,
             Feature::LaunchCurtain => self.serverinfo_version(self.launch_curtain_version),
+            Feature::HeadphoneSurround => {
+                self.native_feature(self.headphone_surround_offered, None)
+            }
             Feature::HubSync => self.native_feature(self.hub_sync_offered, None),
             // Proven by both serverinfo PartyAudioVersion 1 (the known version) and native `audio.party`.
             Feature::PartyAudio => {
@@ -467,12 +484,10 @@ impl Evidence {
                 }
             }
             Feature::Gf16Fec => self.serverinfo_version(self.fec_gf16_version),
-            Feature::HiResPcm | Feature::AudioRedundancy => {
-                self.serverinfo_version_known(
-                    self.audio_hires_pcm_version,
-                    i32::from(rubylight_protocol::audio_ext::HIRES_PCM_SERVERINFO_VERSION),
-                )
-            }
+            Feature::HiResPcm | Feature::AudioRedundancy => self.serverinfo_version_known(
+                self.audio_hires_pcm_version,
+                i32::from(rubylight_protocol::audio_ext::HIRES_PCM_SERVERINFO_VERSION),
+            ),
             Feature::PakePairing => self.serverinfo_version(self.pairing_pake_version),
             Feature::ChaChaCipher => self.serverinfo_bits(
                 self.session_ciphers,
@@ -483,8 +498,36 @@ impl Evidence {
                 rubylight_protocol::session_cipher::MASK_AEAD_AUDIO_MIC,
             ),
             Feature::AckedLtr => self.serverinfo_version(self.ltr_ack_version),
+            Feature::InputRepeat => self.serverinfo_version(self.input_repeat_version),
             Feature::HdrCalibration => self.serverinfo_version(self.hdr_calibration_version),
             Feature::GamepadOverride => self.serverinfo_version(self.gamepad_override_version),
+            // Informational pre-pairing guidance copy: the explicit known serverinfo version
+            // alone, even unpaired, with no permission or native API half.
+            // A newer guide means we don't know the new console, so don't tell
+            // the user to update a PC that's already newer than this client.
+            Feature::PairingGuide if self.pairing_guide_version == 1 => Availability::Supported,
+            Feature::PairingGuide => self.absent(false),
+            // Both halves: the current native listing and a paired native v1 caller with live
+            // View streams. Launch and Host control never substitute for the listing.
+            Feature::WorkstationWorkspaces => self.native_feature(
+                self.workstation_workspaces_offered,
+                (!self.view_permission).then_some(Reason::ViewPermission),
+            ),
+            Feature::WorkstationControl => self.native_feature(
+                self.workstation_control_offered,
+                (!self.view_permission).then_some(Reason::ViewPermission),
+            ),
+            Feature::WifiKeepAwake => self.serverinfo_version(self.wifi_keepawake_version),
+            Feature::PrivacyCurtain => self.native_feature(self.privacy_curtain_offered, None),
+            Feature::MonitorSwitch => self.native_feature(self.monitor_switch_offered, None),
+            Feature::FrameGeneration => self.native_feature(self.frame_generation_offered, None),
+            Feature::DvrDownload => self.native_feature(self.dvr_download_offered, None),
+            Feature::WorkstationAgent => self.native_feature(self.workstation_agent_offered, None),
+            Feature::GameUpdates => self.native_feature(self.game_updates_offered, None),
+            Feature::ScreenChange => self.serverinfo_version_known(
+                self.screen_change_version,
+                i32::from(rubylight_protocol::screen_change::SERVERINFO_VERSION),
+            ),
         }
     }
 
@@ -583,7 +626,10 @@ mod tests {
         );
 
         evidence.virtual_display_driver_ready = Some(true);
-        assert_eq!(evidence.availability(Feature::HostVrr), Availability::Supported);
+        assert_eq!(
+            evidence.availability(Feature::HostVrr),
+            Availability::Supported
+        );
 
         evidence.virtual_display_capable = Some(false);
         assert_eq!(
@@ -601,7 +647,10 @@ mod tests {
         let mut evidence = rubylight_evidence();
 
         evidence.audio_hires_pcm_version = 1;
-        assert_eq!(evidence.availability(Feature::HiResPcm), Availability::Supported);
+        assert_eq!(
+            evidence.availability(Feature::HiResPcm),
+            Availability::Supported
+        );
         assert_eq!(
             evidence.availability(Feature::AudioRedundancy),
             Availability::Supported

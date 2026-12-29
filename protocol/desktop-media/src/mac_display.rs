@@ -96,17 +96,26 @@ mod cg {
     }
 }
 
-/// The modes CoreGraphics lists for the display holding the global point `(x, y)`, in points as
-/// SDL's display bounds give them on macOS (`CGDisplayBounds`). Empty when no display is there.
+/// CoreGraphics' display holding the global point `(x, y)`, in points as SDL's display bounds give
+/// them on macOS (`CGDisplayBounds`). None when no display is there.
+#[cfg(target_os = "macos")]
+pub fn display_at(x: f64, y: f64) -> Option<u32> {
+    let (mut display, mut count) = (0u32, 0u32);
+    // SAFETY: a CoreGraphics query with valid out-pointers.
+    let error = unsafe { cg::CGGetDisplaysWithPoint(cg::CGPoint { x, y }, 1, &mut display, &mut count) };
+    (error == 0 && count > 0).then_some(display)
+}
+
+/// The modes CoreGraphics lists for the display at `(x, y)` ([`display_at`]). Empty when no display
+/// is there.
 #[cfg(target_os = "macos")]
 pub fn modes_at(x: f64, y: f64) -> Vec<Mode> {
-    let (mut display, mut count) = (0u32, 0u32);
-    // SAFETY: CoreGraphics queries with valid out-pointers; the mode list is copied for this call,
-    // its modes are read while it lives, and it is released once.
+    let Some(display) = display_at(x, y) else {
+        return Vec::new();
+    };
+    // SAFETY: CoreGraphics queries; the mode list is copied for this call, its modes are read while
+    // it lives, and it is released once.
     unsafe {
-        if cg::CGGetDisplaysWithPoint(cg::CGPoint { x, y }, 1, &mut display, &mut count) != 0 || count == 0 {
-            return Vec::new();
-        }
         let list = cg::CGDisplayCopyAllDisplayModes(display, std::ptr::null());
         if list.is_null() {
             return Vec::new();
@@ -151,39 +160,35 @@ impl DisplayTiming {
         self.valid() && self.maximum_refresh_interval - self.minimum_refresh_interval > 0.000_001
     }
 
+    /// Whether the display can refresh at any moment of its range (Adaptive-Sync), not at fixed steps
+    /// of it as ProMotion does: Apple's `displayUpdateGranularity` is 0 then.
+    pub fn any_moment(&self) -> bool {
+        self.variable_refresh() && self.display_update_granularity == 0.0
+    }
+
     /// The slowest and the fastest refresh rate (Hz), of a valid timing.
     pub fn range_hz(&self) -> (f64, f64) {
         (1.0 / self.maximum_refresh_interval, 1.0 / self.minimum_refresh_interval)
     }
+}
 
-    /// Quantizes `desired_secs` onto the ProMotion update grid anchored at `anchor_secs` when the
-    /// display reports a discrete `display_update_granularity` (e.g. 1/240 s on Apple Silicon
-    /// ProMotion panels). Continuous Adaptive-Sync (`granularity == 0`) keeps `desired_secs` as-is.
-    pub fn snap_present_time(&self, desired_secs: f64, anchor_secs: Option<f64>) -> f64 {
-        if !self.valid() || !desired_secs.is_finite() {
-            return desired_secs;
-        }
-        let step = if self.display_update_granularity > 0.0 {
-            self.display_update_granularity
-        } else if !self.variable_refresh() {
-            self.minimum_refresh_interval
-        } else {
-            return desired_secs;
-        };
-        let Some(anchor) = anchor_secs.filter(|a| a.is_finite()) else {
-            return desired_secs;
-        };
-        let steps = ((desired_secs - anchor) / step).ceil();
-        anchor + steps * step
-    }
+/// Whether a stream may use Real VRR on this display. `switch` is `NIGHTJAR_MAC_VRR`: off, or on for
+/// ProMotion too, whose steps make an even stream uneven.
+pub fn real_vrr(timing: Option<DisplayTiming>, switch: Option<bool>) -> bool {
+    timing.is_some_and(|timing| match switch {
+        Some(false) => false,
+        Some(true) => timing.variable_refresh(),
+        None => timing.any_moment(),
+    })
 }
 
 /// One `CADisplayLink` vblank latch sample in `CACurrentMediaTime()` seconds, bridged to
-/// `stream::phase::Phase` so macOS feeds vblank phase lock reports (#116).
+/// `stream::phase::Phase` for macOS and iOS phase lock reports (#116).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DisplayLatch {
     pub timestamp_secs: f64,
     pub target_timestamp_secs: f64,
+    /// Interval at the display's maximum rate. ProMotion may currently run slower.
     pub duration_secs: f64,
 }
 
@@ -214,7 +219,24 @@ impl DisplayLatch {
             return None;
         }
         let latch_us = now_session_us as i64 - (age_secs * 1_000_000.0).round() as i64;
-        let period_ns = (self.duration_secs * 1_000_000_000.0).round() as i64;
+        // CADisplayLink's target and last display time give the current interval.
+        // SlackWindow starts over on a one-nanosecond change, so keep the precise
+        // nominal multiple when only timestamp rounding separates the two.
+        let actual = if self.target_timestamp_secs == self.timestamp_secs {
+            self.duration_secs
+        } else {
+            self.target_timestamp_secs - self.timestamp_secs
+        };
+        if actual <= 0.001 || actual > 0.1 {
+            return None;
+        }
+        let multiple = (actual / self.duration_secs).round() * self.duration_secs;
+        let period_ns = if (actual - multiple).abs() <= 1e-6 {
+            (multiple * 1e9).round() as i64
+        } else {
+            // Fractional rates (e.g. 80 Hz on a 120 Hz panel).
+            (actual * 1e6).round() as i64 * 1000
+        };
         Some((latch_us, period_ns))
     }
 }
@@ -290,6 +312,17 @@ mod tests {
         assert!(adaptive.variable_refresh(), "a granularity of zero is a continuous range");
         let fixed = timing(60, 1.0 / 60.0, 1.0 / 60.0, 1.0 / 60.0);
         assert!(fixed.valid() && !fixed.variable_refresh(), "equal intervals are a fixed refresh");
+    }
+
+    #[test]
+    fn real_vrr_is_for_a_display_that_refreshes_at_any_moment() {
+        let adaptive = Some(timing(144, 1.0 / 144.0, 1.0 / 48.0, 0.0));
+        let promotion = Some(timing(120, 1.0 / 120.0, 1.0 / 24.0, 1.0 / 240.0));
+        let fixed = Some(timing(60, 1.0 / 60.0, 1.0 / 60.0, 0.0));
+        let by_itself = [adaptive, promotion, fixed, None].map(|timing| real_vrr(timing, None));
+        assert_eq!(by_itself, [true, false, false, false]);
+        assert!(!real_vrr(adaptive, Some(false)), "turned off");
+        assert!(real_vrr(promotion, Some(true)) && !real_vrr(fixed, Some(true)), "asked for by hand");
     }
 
     fn mode(pixel_width: u32, pixel_height: u32, native: bool) -> Mode {

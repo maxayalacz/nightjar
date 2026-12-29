@@ -101,21 +101,16 @@ public final class OneUiThemeApplier {
         if (view instanceof CoverCard) {
             ((CoverCard) view).refreshTheme(psv);
         }
-        if (view instanceof PcRow) {
-            ((PcRow) view).refreshTheme(psv);
-        }
         if (view instanceof PcCardSurface) {
             ((PcCardSurface) view).refreshTheme(psv);
         }
         int viewId = view.getId();
         if (viewId == R.id.home_setup_card && !(view instanceof GlassSurface)) {
             applyFrostedCard(view, psv, FlowingAuroraView.CornerMode.ALL, 20f);
-        } else if (viewId == R.id.detail_sheet || viewId == R.id.detail_profile || viewId == R.id.hero_panel) {
+        } else if (viewId == R.id.detail_profile) {
             applyFrostedCard(view, psv, FlowingAuroraView.CornerMode.ALL, 22f);
-        } else if (viewId == R.id.hero_chip_state || viewId == R.id.hero_chip_store) {
-            applyFrostedCard(view, psv, FlowingAuroraView.CornerMode.ALL, 999f);
         } else if (view instanceof androidx.appcompat.widget.SearchView
-                && (viewId == R.id.library_search || viewId == R.id.settings_search)) {
+                && (viewId == R.id.settings_search)) {
             applyFrostedCard(view, psv, FlowingAuroraView.CornerMode.ALL, 18f);
         } else if (view instanceof com.google.android.material.card.MaterialCardView
                 && viewId != R.id.grid_card) {
@@ -131,9 +126,6 @@ public final class OneUiThemeApplier {
             if (view instanceof ListView) {
                 ((ListView) view).setCacheColorHint(Color.TRANSPARENT);
             }
-        }
-        if (viewId == R.id.home_foot_fade || viewId == R.id.pc_foot_fade) {
-            view.setVisibility(View.GONE);
         }
 
         // Theme Chips
@@ -328,7 +320,7 @@ public final class OneUiThemeApplier {
 
     private static boolean isSecondaryText(TextView tv, int currentColor) {
         int id = tv.getId();
-        if (id == android.R.id.summary || id == R.id.home_hero_meta || id == R.id.home_hero_hints) {
+        if (id == android.R.id.summary) {
             return true;
         }
         int alpha = Color.alpha(currentColor);

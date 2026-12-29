@@ -92,7 +92,7 @@ public final class SimpleProfile {
             height = PreferenceConfiguration.getHeightFromResolutionString(nativeResolution);
         }
         boolean hdr = display != null && HdrPolicy.hasHdr10(HdrPolicy.displayHdrTypes(display));
-        // VRR stays the player's opt-in. Balanced, Smoothest, and Lowest delay turn it off in the
+        // VRR stays the player's opt-in. Balanced, Smoothest, and Low delay turn it off in the
         // settings; the opt-in key keeps the value Auto restores, including after the player changed
         // VRR in Display.
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
@@ -118,6 +118,14 @@ public final class SimpleProfile {
         return display != null && HdrPolicy.hasHdr10(HdrPolicy.displayHdrTypes(display));
     }
 
+    /** First start uses the same HDR decision as choosing Auto. Skip the decoder scan on SDR screens. */
+    static boolean automaticHdr(Context context) {
+        if (PreferenceConfiguration.isShieldAtvFirmwareWithBrokenHdr()
+                || !com.limelight.nvstream.jni.NightjarJni.isAvailable() || !hdrOffered(context)) return false;
+        SimpleProfileModel.Values values = SimpleProfileModel.values("auto", "auto", "auto", capabilities(context));
+        return values != null && values.hdr;
+    }
+
     static final class Codecs {
         boolean hevc, av1, hdr;
     }
@@ -127,7 +135,7 @@ public final class SimpleProfile {
      * counts only when a decoder that is not software supports it, and HDR only when that decoder's profile is a
      * 10-bit HDR one. The decoder benchmark is a decode time, not a sustained rate, so it does not cap the stream.
      */
-    private static Codecs codecs() {
+    static Codecs codecs() {
         Codecs known = cachedCodecs;
         if (known != null) return known;
         synchronized (SimpleProfile.class) {
@@ -152,13 +160,10 @@ public final class SimpleProfile {
                 if (info.isEncoder() || !hardware(info)) continue;
                 String[] types = info.getSupportedTypes();
                 for (String type : types) {
-                    if ("video/hevc".equals(type)) {
-                        codecs.hevc = true;
-                        if (main10(info, type)) codecs.hdr = true;
-                    } else if ("video/av01".equals(type)) {
-                        codecs.av1 = true;
-                        if (main10(info, type)) codecs.hdr = true;
-                    }
+                    if ("video/hevc".equals(type)) codecs.hevc = true;
+                    else if ("video/av01".equals(type)) codecs.av1 = true;
+                    else continue;
+                    if (!codecs.hdr && hdr10(info, type)) codecs.hdr = true;
                 }
             }
         } catch (RuntimeException e) {
@@ -174,25 +179,10 @@ public final class SimpleProfile {
         return !name.startsWith("omx.google.") && !name.startsWith("c2.android.") && !name.contains("software");
     }
 
-    /** Whether a decoder's HEVC or AV1 profile carries 10-bit HDR (Main10 and its HDR variants). */
-    private static boolean main10(MediaCodecInfo info, String mime) {
+    private static boolean hdr10(MediaCodecInfo info, String mime) {
         try {
-            MediaCodecInfo.CodecCapabilities capabilities = info.getCapabilitiesForType(mime);
-            for (MediaCodecInfo.CodecProfileLevel level : capabilities.profileLevels) {
-                if ("video/hevc".equals(mime)) {
-                    if ((level.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
-                                    level.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 ||
-                                    level.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus)) {
-                        return true;
-                    }
-                } else if ("video/av01".equals(mime)) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                            (level.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10 ||
-                                    level.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10 ||
-                                    level.profile == MediaCodecInfo.CodecProfileLevel.AV1ProfileMain10HDR10Plus)) {
-                        return true;
-                    }
-                }
+            for (MediaCodecInfo.CodecProfileLevel level : info.getCapabilitiesForType(mime).profileLevels) {
+                if (HdrPolicy.isHdr10Profile(mime, level.profile)) return true;
             }
         } catch (RuntimeException ignored) {
             // A decoder that does not answer for this codec does not count for it.
@@ -233,7 +223,10 @@ public final class SimpleProfile {
         if (SMOOTHNESS.equals(key)) {
             String stored = read(prefs, SMOOTHNESS);
             SimpleProfileModel.Values wanted = SimpleProfileModel.values(stored, "auto", "off", caps);
-            return wanted != null && matchesSmoothness(wanted, cur) ? stored : null;
+            // Settings stored while Low latency was the default keep it, and still read as Auto
+            // (simple_profile::values_beside).
+            boolean keptLatency = "auto".equals(stored) && FramePacingChoice.LATENCY.equals(cur.pacing);
+            return wanted != null && matchesSmoothness(wanted, cur, keptLatency) ? stored : null;
         }
         if (PICTURE.equals(key)) {
             String stored = read(prefs, PICTURE);
@@ -243,8 +236,9 @@ public final class SimpleProfile {
         return null;
     }
 
-    private static boolean matchesSmoothness(SimpleProfileModel.Values wanted, SimpleProfileModel.Current cur) {
-        if (cur.pacing == null || !wanted.pacing.equals(cur.pacing)) return false;
+    private static boolean matchesSmoothness(SimpleProfileModel.Values wanted, SimpleProfileModel.Current cur,
+                                             boolean keptLatency) {
+        if (cur.pacing == null || !wanted.pacing.equals(cur.pacing) && !keptLatency) return false;
         if (wanted.vrr != cur.vrr) return false;
         if (cur.fractionalVsync != null && wanted.fractionalVsync != cur.fractionalVsync) return false;
         return wanted.latencySwitches == cur.latencySwitches
@@ -330,13 +324,14 @@ public final class SimpleProfile {
                     .putBoolean(PreferenceConfiguration.RESOLUTION_FOLLOWS_SCREEN_PREF_STRING, true);
         }
         if (full || !prefs.contains(PreferenceConfiguration.FPS_PREF_STRING)) {
-            editor.putString(PreferenceConfiguration.FPS_PREF_STRING, defaultFps);
+            editor.putString(PreferenceConfiguration.FPS_PREF_STRING, defaultFps)
+                    .putString(TipSettings.AUTO_FPS, defaultFps);
         }
 
         if (writeSmoothness) {
             // Android's stored value for the Smoothest pacing is "smoothness" (FramePacingChoice).
             String pacing = "smoothest".equals(values.pacing) ? "smoothness" : values.pacing;
-            // Remember the player's VRR before Balanced/Smoothest/Lowest delay turns it off; Auto
+            // Remember the player's VRR before Balanced/Smoothest/Low delay turns it off; Auto
             // restores it, also after the player changed VRR in Display since the last choice.
             boolean currentVrr = prefs.getBoolean(PreferenceConfiguration.VRR_PREF_STRING, false);
             boolean lastWritten = prefs.getBoolean(VRR_LAST, currentVrr);
@@ -344,17 +339,15 @@ public final class SimpleProfile {
             if (currentVrr != lastWritten) optIn = currentVrr;
             boolean writeVrr = values.vrr && DisplayFrameRatePolicy.vrrOffered(context);
             editor.putString(PreferenceConfiguration.FRAME_PACING_PREF_STRING, pacing)
+                    .putString(TipSettings.AUTO_PACING, "auto".equals(smoothness) ? pacing : null)
                     .putBoolean(PreferenceConfiguration.VRR_PREF_STRING, writeVrr)
                     .putBoolean(PreferenceConfiguration.FRACTIONAL_VSYNC_PREF_STRING, values.fractionalVsync)
                     .putBoolean(VRR_OPT_IN, optIn)
                     .putBoolean(VRR_LAST, writeVrr)
                     .putBoolean("checkbox_reduce_refresh_rate", values.reduceRefresh)
                     .putBoolean(PreferenceConfiguration.CONTENT_RATE_FRAME_RATE_PREF_STRING, values.contentRate);
-            if (values.latencySwitches) {
-                for (String switchKey : StreamPreset.LATENCY_SWITCHES) {
-                    if (StreamPreset.setsLatencySwitch(switchKey)) editor.putBoolean(switchKey, true);
-                }
-            }
+            // Phone performance hints is opt-in and off by default,
+            // so Recommended profiles do not turn it on behind the player's back.
         }
 
         if (writePicture) {
@@ -382,6 +375,10 @@ public final class SimpleProfile {
         }
 
         // Persist the effective HDR switch without flipping it when another row was picked.
+        if (writeHdr) {
+            if ("auto".equals(hdr)) editor.putBoolean(TipSettings.AUTO_HDR, values.hdr);
+            else editor.remove(TipSettings.AUTO_HDR);
+        }
         editor.putBoolean(PreferenceConfiguration.ENABLE_HDR_PREF_STRING,
                 writeHdr ? values.hdr
                         : prefs.getBoolean(PreferenceConfiguration.ENABLE_HDR_PREF_STRING,
@@ -427,10 +424,9 @@ public final class SimpleProfile {
         }
         Integer fps = storedFps == panelRate ? null : storedFps;
         String pacing = pacing(FramePacingChoice.read(prefs));
+        // Phone performance hints is opt-in (off by default in preferences.xml and PreferenceReader),
+        // so its state does not mark the Recommended Smoothness row as Custom.
         boolean latencySwitches = true;
-        for (String key : StreamPreset.LATENCY_SWITCHES) {
-            if (StreamPreset.setsLatencySwitch(key) && !prefs.getBoolean(key, true)) latencySwitches = false;
-        }
         Integer bitrateMilli = null;
         if (prefs.getBoolean(PreferenceConfiguration.BITRATE_USER_SET_PREF_STRING, false)) {
             String res = (nativeSize && nativeResolution != null) ? nativeResolution
@@ -448,8 +444,7 @@ public final class SimpleProfile {
         String quality = "battery".equals(qualityMode) ? "save-power" : "off".equals(qualityMode) ? "off" : null;
         boolean vrr = DisplayFrameRatePolicy.vrrOffered(context)
                 && prefs.getBoolean(PreferenceConfiguration.VRR_PREF_STRING, false);
-        // The HDR row shows what the stream does: the HDR switch the stream reads, not an Auto the
-        // player never chose. A fresh install leaves that switch off, so the row reads Off.
+        // The stream and this row read the same switch, seeded from Auto only on a fresh install.
         boolean hdr = prefs.getBoolean(PreferenceConfiguration.ENABLE_HDR_PREF_STRING,
                 PreferenceConfiguration.DEFAULT_ENABLE_HDR)
                 && !PreferenceConfiguration.isShieldAtvFirmwareWithBrokenHdr();

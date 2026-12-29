@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
+use nightjar_core::connect::jumbo_memory::JumboPath;
 use nightjar_core::control::ClientMessage;
 use nightjar_core::control::clipboard_sync::{
     ClipboardItem, ClipboardSync, PreparedLocal, Received,
@@ -15,8 +16,9 @@ use nightjar_core::rtsp::MicrophoneState;
 use nightjar_core::sdp::{self, StreamConfig};
 use nightjar_core::session::{
     AudioGauges, HostInfo, InputHandle, Interrupt, NetworkChange, NetworkHint, Session,
-    SessionConfig, VideoGauges,
+    SessionConfig, Timeline, VideoGauges,
 };
+use nightjar_policy::controller::gyro_button::GyroButton;
 use rubylight_protocol::capture_latency::{
     CaptureClockReply, CaptureClockTracker, CaptureLatencyStats, CaptureLatencyTracker,
 };
@@ -96,6 +98,56 @@ impl CaptureLatencyState {
     }
 }
 
+/// Serializes phase-lock report collection, dispatch, reset, and explicit VRR/ARR release so a
+/// concurrent flush can never transmit an obsolete report after `Report::RELEASE`. Locked before
+/// `ENGINE.session` when both are held (same lock order as `clipboard`).
+#[derive(Default)]
+struct PhaseLockState {
+    reports: PhaseLockReports,
+    reported: bool,
+}
+
+impl PhaseLockState {
+    fn reset(&mut self) {
+        self.reports.reset();
+    }
+
+    fn clear_all(&mut self) {
+        self.reports.reset();
+        self.reported = false;
+    }
+
+    fn flush_with(&mut self, now_ms: u64, mut send_fn: impl FnMut(ClientMessage) -> bool) -> bool {
+        let Some(report) = self.reports.take(now_ms) else {
+            return false;
+        };
+        if send_fn(ClientMessage::PhaseLockReport(report)) {
+            self.reported = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn release_with(
+        &mut self,
+        supported: bool,
+        mut send_fn: impl FnMut(ClientMessage) -> bool,
+    ) -> bool {
+        self.reports.reset();
+        if supported
+            && self.reported
+            && send_fn(ClientMessage::PhaseLockReport(
+                rubylight_protocol::phase_lock::Report::RELEASE,
+            ))
+        {
+            self.reported = false;
+            return true;
+        }
+        false
+    }
+}
+
 struct Engine {
     /// Held only for one short call (a query, a send, microphone). Stop takes the session out
     /// before tearing it down, so callbacks that query it while threads join cannot deadlock.
@@ -111,11 +163,14 @@ struct Engine {
     /// it moved, so a stop that landed during the handshake cannot be overwritten by the
     /// publish that follows it.
     stop_generation: AtomicU64,
+    /// Bumped by every [`start`]; a failed start only clears shared stream state (Frame Warp)
+    /// when no newer start has begun since its own.
+    start_sequence: AtomicU64,
     /// Held across a publish (and across `stop`'s clear), so generation check, input,
     /// session and active id move together with stop's clear — never interleaved.
     publish: Mutex<()>,
     interrupt: Mutex<Interrupt>,
-    phase_lock: Mutex<PhaseLockReports>,
+    phase_lock: Mutex<PhaseLockState>,
     phase_lock_lead_us: AtomicI32,
     microphone: Mutex<Option<Microphone>>,
     microphone_state: AtomicI32,
@@ -127,9 +182,9 @@ struct Engine {
     /// The session's video gauges, for the decoder's own calls: MediaCodec's submit runs on the
     /// receive thread under the receiver's lock, so it must not take `session` (another thread
     /// may hold it while it waits for that lock). Never held across another lock.
-    video_gauges: Mutex<Option<VideoGauges>>,
+    video_gauges: RwLock<Option<VideoGauges>>,
     /// Lock-free audio backlog gauge, mirrored with `video_gauges` so per-packet queries skip `session`.
-    audio_gauges: Mutex<Option<AudioGauges>>,
+    audio_gauges: RwLock<Option<AudioGauges>>,
     /// The control message types the host announced, set by the handshake before the video
     /// renderer starts. The session is stored only after every stage ran, and the renderer's
     /// `start` already asks what the host supports (to run the clock sync for the timing CSV).
@@ -140,8 +195,14 @@ struct Engine {
     /// The packed 4:4:4 modes the host's DESCRIBE offered, -1 until the handshake has them.
     /// Set with `host_messages`, so the video setup can read it before the session is stored.
     host_packed444_modes: AtomicI32,
+    /// The Dolby codecs the host would send for this stream's channels, 0 until the handshake.
+    host_dolby: AtomicI32,
     /// The HDR format this stream's ANNOUNCE asked for, 0 until the handshake has it.
     announced_hdr_format: AtomicI32,
+    /// The path the packet size was picked for, from the preflight to the start that follows it.
+    jumbo_path: Mutex<Option<JumboPath>>,
+    /// The launch in progress, from the app's first request to its first frame.
+    launch: Mutex<Arc<Timeline>>,
     /// Clipboard sync (0x5508) from `clipboardSyncStart` until the stream stops. Locked before
     /// `session` when both are.
     clipboard: Mutex<Option<ClipboardSync>>,
@@ -153,9 +214,13 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| Engine {
     sessions: AtomicU64::new(0),
     active_session_id: AtomicU64::new(0),
     stop_generation: AtomicU64::new(0),
+    start_sequence: AtomicU64::new(0),
     publish: Mutex::new(()),
     interrupt: Mutex::new(Interrupt::default()),
-    phase_lock: Mutex::new(PhaseLockReports::default()),
+    phase_lock: Mutex::new(PhaseLockState {
+        reports: PhaseLockReports::default(),
+        reported: false,
+    }),
     phase_lock_lead_us: AtomicI32::new(i32::MIN),
     microphone: Mutex::new(None),
     microphone_state: AtomicI32::new(MIC_STATE_OFF),
@@ -168,14 +233,24 @@ static ENGINE: LazyLock<Engine> = LazyLock::new(|| Engine {
         recent_captures: VecDeque::new(),
         last_clock_sync_probe_us: 0,
     }),
-    video_gauges: Mutex::new(None),
-    audio_gauges: Mutex::new(None),
+    video_gauges: RwLock::new(None),
+    audio_gauges: RwLock::new(None),
     host_messages: Mutex::new(Vec::new()),
     phase_lock_supported: AtomicBool::new(false),
     host_packed444_modes: AtomicI32::new(-1),
+    host_dolby: AtomicI32::new(0),
     announced_hdr_format: AtomicI32::new(0),
+    jumbo_path: Mutex::new(None),
+    launch: Mutex::default(),
     clipboard: Mutex::new(None),
 });
+
+/// The player's "Gyro button", for the next stream.
+static GYRO_BUTTON: Mutex<GyroButton> = Mutex::new(GyroButton::Always);
+
+pub fn set_gyro_button(key: &str) {
+    *lock(&GYRO_BUTTON) = GyroButton::from_key(key);
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|p| p.into_inner())
@@ -183,6 +258,26 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn now_ms() -> u64 {
     platform::monotonic_us() / 1000
+}
+
+/// A launch begins: its steps go to one line when its first frame is decoded.
+pub fn begin_launch() {
+    *lock(&ENGINE.launch) = Arc::default();
+}
+
+/// The launch in progress.
+pub fn launch() -> Arc<Timeline> {
+    lock(&ENGINE.launch).clone()
+}
+
+/// Keeps the path the next stream's packet size was picked for.
+pub fn set_jumbo_path(path: Option<JumboPath>) {
+    *lock(&ENGINE.jumbo_path) = path;
+}
+
+/// Hands that path to the stream which starts now.
+pub fn take_jumbo_path() -> Option<JumboPath> {
+    lock(&ENGINE.jumbo_path).take()
 }
 
 /// Runs `f` on the running session, or returns `default` without one.
@@ -284,13 +379,16 @@ pub fn stream_config(
 
 /// `LiStartConnection`: blocks until the stream runs (0) or a stage failed (its code).
 pub fn start(bridge: Arc<Bridge>, params: StartParams) -> i32 {
+    // Mark this start before stopping, so a previous failed start cannot clear Frame Warp
+    // after this one begins.
+    let start_sequence = ENGINE.start_sequence.fetch_add(1, Ordering::SeqCst) + 1;
     // A stream still stored here was never stopped; stop it first like a new C start would
     // find a stopped core.
     stop();
     // Captured after that stop: any stop from here on bumps the generation, and the
     // publish below refuses (and stops the just-started session) when it moved.
     let start_generation = ENGINE.stop_generation.load(Ordering::SeqCst);
-    *lock(&ENGINE.phase_lock) = PhaseLockReports::default();
+    lock(&ENGINE.phase_lock).clear_all();
     ENGINE.phase_lock_lead_us.store(i32::MIN, Ordering::SeqCst);
     *lock(&ENGINE.microphone) = None;
     ENGINE
@@ -300,6 +398,7 @@ pub fn start(bridge: Arc<Bridge>, params: StartParams) -> i32 {
     *lock(&ENGINE.interrupt) = interrupt.clone();
     set_host_messages(&[]);
     ENGINE.host_packed444_modes.store(-1, Ordering::SeqCst);
+    ENGINE.host_dolby.store(0, Ordering::SeqCst);
     ENGINE.announced_hdr_format.store(0, Ordering::SeqCst);
     ENGINE.capture_timing.store(false, Ordering::SeqCst);
     lock(&ENGINE.capture_latency).reset();
@@ -352,8 +451,13 @@ pub fn start(bridge: Arc<Bridge>, params: StartParams) -> i32 {
         Ok(session) => session,
         Err(error) => {
             platform::error(&format!("Stream start failed: {error}"));
-            set_host_messages(&[]);
-            crate::frame_warp::end();
+            {
+                let _publish = lock(&ENGINE.publish);
+                if ENGINE.start_sequence.load(Ordering::SeqCst) == start_sequence {
+                    set_host_messages(&[]);
+                    crate::frame_warp::end();
+                }
+            }
             bridge.with_env(|env| {
                 let message = env.new_string(format!("Stream start failed: {error}"))?;
                 bridge.void(
@@ -372,67 +476,84 @@ pub fn start(bridge: Arc<Bridge>, params: StartParams) -> i32 {
     let outcome = session.outcome();
     let query_quick_suspend = should_query_quick_suspend(&outcome.host_control_messages);
     platform::info(&format!(
-        "Stream negotiated: format=0x{:x} {}x{} packet={} encryption=0x{:x} control messages {:x?}",
+        "Stream negotiated: format=0x{:x} {}x{} packet={} encryption=0x{:x} wifi_keepawake_ms={} control messages {:x?}",
         outcome.negotiated_video_format,
         outcome.config.width,
         outcome.config.height,
         outcome.config.packet_size,
         outcome.encryption_enabled,
+        outcome.wifi_keepawake_ms,
         outcome.host_control_messages
     ));
-    let microphone_state = match outcome.microphone {
-        _ if !microphone_requested => MIC_STATE_OFF,
-        MicrophoneState::Off => MIC_STATE_OFF,
-        MicrophoneState::NotOffered => MIC_STATE_NOT_OFFERED,
-        MicrophoneState::Unavailable => MIC_STATE_UNAVAILABLE,
+    let (microphone, microphone_state) = match outcome.microphone {
+        _ if !microphone_requested => (None, MIC_STATE_OFF),
+        MicrophoneState::Off => (None, MIC_STATE_OFF),
+        MicrophoneState::NotOffered => (None, MIC_STATE_NOT_OFFERED),
+        MicrophoneState::Unavailable => (None, MIC_STATE_UNAVAILABLE),
         MicrophoneState::On if session.microphone_available() => {
             match opus::Encoder::new_microphone() {
-                Ok(encoder) => {
-                    *lock(&ENGINE.microphone) = Some(Microphone {
+                Ok(encoder) => (
+                    Some(Microphone {
                         encoder,
                         last_frame: None,
                         sent: 0,
                         errors: 0,
-                    });
-                    platform::info("Microphone: ready (encrypted)");
-                    MIC_STATE_READY
-                }
+                    }),
+                    MIC_STATE_READY,
+                ),
                 Err(code) => {
                     platform::error(&format!("Microphone: Opus encoder creation failed: {code}"));
-                    MIC_STATE_UNAVAILABLE
+                    (None, MIC_STATE_UNAVAILABLE)
                 }
             }
         }
-        MicrophoneState::On => MIC_STATE_UNAVAILABLE,
+        MicrophoneState::On => (None, MIC_STATE_UNAVAILABLE),
     };
-    ENGINE
-        .microphone_state
-        .store(microphone_state, Ordering::SeqCst);
     // Before the session is published: no controller arrives before the queue knows.
-    session.input(|q| q.set_controller_identity(controller_identity));
+    session.input(|q| {
+        q.set_controller_identity(controller_identity);
+        q.set_gyro_button(*lock(&GYRO_BUTTON));
+    });
     // Both gates, as on desktop: serverinfo's `PenBarrelRollVersion` (passed
     // in `StartParams`) and the DESCRIBE host capability from the handshake.
     // Android pens carry no roll axis today (`jni_input` sends
     // `ROLL_UNKNOWN`), so this wires the capability without sending rolls.
     session.input(|q| q.set_pen_barrel_roll(pen_barrel_roll && outcome.host_pen_barrel_roll));
     let input_handle = session.input_handle();
-    *lock(&ENGINE.video_gauges) = session.video_gauges();
-    *lock(&ENGINE.audio_gauges) = Some(gauges);
+    let video_gauges = session.video_gauges();
     // One publish, under the lock `stop` clears under: `stop` either lands wholly before
     // this (the generation moved, and the just-started session is stopped here instead
     // of being orphaned live) or wholly after it (and takes this session out itself).
     let replaced = {
         let publish = lock(&ENGINE.publish);
         if ENGINE.stop_generation.load(Ordering::SeqCst) != start_generation {
+            if ENGINE.start_sequence.load(Ordering::SeqCst) == start_sequence {
+                crate::frame_warp::end();
+            }
             drop(publish);
             platform::warn(
                 "Stream start finished after stop landed; stopping the just-started \
                  session instead of publishing it",
             );
-            session.stop();
-            crate::frame_warp::end();
+            session.stop_checked();
             return -1;
         }
+        let microphone_ready = microphone.is_some();
+        *lock(&ENGINE.microphone) = microphone;
+        ENGINE
+            .microphone_state
+            .store(microphone_state, Ordering::SeqCst);
+        if microphone_ready {
+            platform::info("Microphone: ready (encrypted)");
+        }
+        *ENGINE
+            .video_gauges
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = video_gauges;
+        *ENGINE
+            .audio_gauges
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(gauges);
         *ENGINE.input.write().unwrap_or_else(|p| p.into_inner()) = Some((id, input_handle));
         let replaced = lock(&ENGINE.session).replace((id, session));
         ENGINE.active_session_id.store(id, Ordering::SeqCst);
@@ -440,7 +561,7 @@ pub fn start(bridge: Arc<Bridge>, params: StartParams) -> i32 {
     };
     if let Some((old_id, old_session)) = replaced {
         crate::usb::end(old_id);
-        old_session.stop();
+        old_session.stop_checked();
     }
     crate::frame_warp::after_start();
     if events.started.load(Ordering::SeqCst) {
@@ -476,12 +597,20 @@ pub fn stop() {
         *ENGINE.input.write().unwrap_or_else(|p| p.into_inner()) = None;
         lock(&ENGINE.session).take()
     };
-    *lock(&ENGINE.video_gauges) = None;
-    *lock(&ENGINE.audio_gauges) = None;
+    *ENGINE
+        .video_gauges
+        .write()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    *ENGINE
+        .audio_gauges
+        .write()
+        .unwrap_or_else(|p| p.into_inner()) = None;
     *lock(&ENGINE.clipboard) = None;
     set_host_messages(&[]);
     crate::frame_warp::end();
+    reset_phase_lock();
     ENGINE.host_packed444_modes.store(-1, Ordering::SeqCst);
+    ENGINE.host_dolby.store(0, Ordering::SeqCst);
     ENGINE.announced_hdr_format.store(0, Ordering::SeqCst);
     ENGINE.capture_timing.store(false, Ordering::SeqCst);
     lock(&ENGINE.capture_latency).reset();
@@ -497,7 +626,7 @@ pub fn stop() {
     // Detaches what is attached here; the host detaches its side as the stream ends.
     if let Some((id, session)) = session {
         crate::usb::end(id);
-        session.stop();
+        session.stop_checked();
         platform::info("Stream stopped");
     }
 }
@@ -531,6 +660,19 @@ pub fn announce_host_packed444_modes(modes: u8) {
 /// `MoonBridge.getHostPacked444Modes`: what this stream's DESCRIBE offered, -1 before it.
 pub fn host_packed444_modes() -> i32 {
     ENGINE.host_packed444_modes.load(Ordering::SeqCst)
+}
+
+/// The listener's side of [`host_dolby`], kept like [`announce_host_packed444_modes`].
+pub fn announce_host_dolby(codecs: u8) {
+    if lock(&ENGINE.interrupt).is_interrupted() {
+        return;
+    }
+    ENGINE.host_dolby.store(i32::from(codecs), Ordering::SeqCst);
+}
+
+/// `MoonBridge.getHostDolby`: the `audio_ext::CODEC_AC3` and `CODEC_EAC3` bits on offer.
+pub fn host_dolby() -> i32 {
+    ENGINE.host_dolby.load(Ordering::SeqCst)
 }
 
 /// The listener's side of [`announced_hdr_format`], kept like [`announce_host_packed444_modes`].
@@ -569,21 +711,30 @@ pub fn report_frame_slack(slack_ns: i64, period_ns: i64) -> bool {
     if !ENGINE.phase_lock_supported.load(Ordering::SeqCst) {
         return false;
     }
-    let mut reports = lock(&ENGINE.phase_lock);
-    let ready = reports.push(slack_ns, period_ns, now_ms());
-    if ready {
-        ENGINE
-            .phase_lock_lead_us
-            .store(reports.lead_us(), Ordering::SeqCst);
+    let mut state = lock(&ENGINE.phase_lock);
+    let ready = state.reports.push(slack_ns, period_ns, now_ms());
+    let lead = state.reports.lead_us();
+    if ready || lead == i32::MIN {
+        ENGINE.phase_lock_lead_us.store(lead, Ordering::SeqCst);
     }
     ready
 }
 
+pub fn reset_phase_lock() {
+    lock(&ENGINE.phase_lock).reset();
+    ENGINE.phase_lock_lead_us.store(i32::MIN, Ordering::SeqCst);
+}
+
+pub fn release_phase_lock() {
+    let mut state = lock(&ENGINE.phase_lock);
+    ENGINE.phase_lock_lead_us.store(i32::MIN, Ordering::SeqCst);
+    let supported = ENGINE.phase_lock_supported.load(Ordering::SeqCst);
+    state.release_with(supported, send);
+}
+
 pub fn flush_phase_lock_report() {
-    let report = lock(&ENGINE.phase_lock).take(now_ms());
-    if let Some(report) = report {
-        send(ClientMessage::PhaseLockReport(report));
-    }
+    let mut state = lock(&ENGINE.phase_lock);
+    state.flush_with(now_ms(), send);
 }
 
 pub fn phase_lock_lead_us() -> i32 {
@@ -674,7 +825,10 @@ pub fn decode_queue_len() -> usize {
 
 /// Milliseconds of audio queued for the renderer, read without taking `ENGINE.session`.
 pub fn pending_audio_ms() -> u32 {
-    lock(&ENGINE.audio_gauges)
+    ENGINE
+        .audio_gauges
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
         .as_ref()
         .map_or(0, |g| g.pending_audio_ms())
 }
@@ -686,7 +840,12 @@ pub fn decoder_drops() -> u64 {
 }
 
 fn video_gauges<R>(default: R, f: impl FnOnce(&VideoGauges) -> R) -> R {
-    lock(&ENGINE.video_gauges).as_ref().map_or(default, f)
+    ENGINE
+        .video_gauges
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+        .map_or(default, f)
 }
 
 pub fn present_clock_schedule(rtp: u32, ready_us: u64) -> Option<Schedule> {

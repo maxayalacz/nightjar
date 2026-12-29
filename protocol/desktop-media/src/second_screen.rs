@@ -15,10 +15,10 @@
 
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal as _, Read as _};
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 use std::io::Write as _;
 use std::process::{Child, ChildStdin, ExitStatus};
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "tvos")))]
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::OnceLock;
@@ -158,6 +158,8 @@ pub fn stream_settings(settings: &mut Settings) {
 /// The second screen's process, seen from the first's.
 pub struct Companion {
     child: Child,
+    /// SDL's ids of the two streams' monitors. Unplug one and both would fill the other.
+    pub monitors: [u32; 2],
     /// Closed to end the second screen.
     input: Option<ChildStdin>,
     /// Windows: a job object holding the second screen, so it is killed when this
@@ -170,7 +172,7 @@ impl Companion {
     /// `hand_over` is the PIN lock's token for the second screen, empty without a lock; it goes
     /// on the process's input, which no other process reads.
     pub fn start(host: &str, app: &str, point: (i32, i32), join: Option<i32>, hand_over: &str) -> std::io::Result<Self> {
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "tvos"))]
         {
             let _ = (host, app, point, join, hand_over);
             return Err(std::io::Error::new(
@@ -178,7 +180,7 @@ impl Companion {
                 "Second-screen child processes are not supported on iOS",
             ));
         }
-        #[cfg(not(target_os = "ios"))]
+        #[cfg(not(any(target_os = "ios", target_os = "tvos")))]
         {
         let mut command = Command::new(std::env::current_exe()?);
         crate::amd_decode::for_child(&mut command)
@@ -221,6 +223,7 @@ impl Companion {
         }
         Ok(Self {
             child,
+            monitors: [0; 2],
             input,
             #[cfg(windows)]
             _job: job,

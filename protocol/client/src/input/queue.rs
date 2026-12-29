@@ -5,16 +5,23 @@
 
 mod hold;
 mod poll;
+mod repeat;
 mod send;
+mod watch;
 
-use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use hold::Held;
+use repeat::Repeat;
+pub use watch::{InputKind, LATE_INPUT};
+use watch::{entry_kind, Entries, InputWatch, Miss};
+
+use nightjar_policy::controller::gyro_button::{GyroButton, GyroGate};
+use nightjar_policy::controller::play::Play;
 
 use super::packets::{touch_event, InputEvent, MAX_CONTROLLERS};
 use crate::control::negotiation::HostCapabilities;
-use crate::control::wire::Delivery;
+use crate::control::wire::{Delivery, channel, ptype};
 
 /// Most packets waiting to be sent (`MAX_QUEUED_INPUT_PACKETS`).
 pub const MAX_QUEUED: usize = 150;
@@ -40,6 +47,8 @@ pub struct InputPacket {
     pub data: Vec<u8>,
     pub channel: u8,
     pub delivery: Delivery,
+    /// `data` is the event with its number (`ptype::INPUT_REPEAT`), not the event alone.
+    pub numbered: bool,
 }
 
 /// Reusable flat buffer of encoded input packets so the control driver encodes and seals input
@@ -47,7 +56,7 @@ pub struct InputPacket {
 #[derive(Default)]
 pub(crate) struct InputBatch {
     bytes: Vec<u8>,
-    spans: Vec<(std::ops::Range<usize>, u8, Delivery)>,
+    spans: Vec<(std::ops::Range<usize>, u16, u8, Delivery)>,
 }
 
 impl InputBatch {
@@ -56,15 +65,18 @@ impl InputBatch {
         self.spans.clear();
     }
 
-    pub(crate) fn for_each(&self, mut f: impl FnMut(&[u8], u8, Delivery)) {
-        for &(ref range, channel, delivery) in &self.spans {
-            f(&self.bytes[range.clone()], channel, delivery);
+    /// Calls `f` with each packet's message type, payload, channel and delivery.
+    pub(crate) fn for_each(&self, mut f: impl FnMut(u16, &[u8], u8, Delivery)) {
+        for &(ref range, message_type, channel, delivery) in &self.spans {
+            f(message_type, &self.bytes[range.clone()], channel, delivery);
         }
     }
 }
 
 pub(super) trait InputSink {
     fn push_event(&mut self, event: &InputEvent, sunshine: bool, channel: u8, delivery: Delivery);
+    /// A reliable event as its `ptype::INPUT_REPEAT` payload.
+    fn push_numbered(&mut self, payload: &[u8], channel: u8);
 }
 
 impl InputSink for Vec<InputPacket> {
@@ -73,6 +85,16 @@ impl InputSink for Vec<InputPacket> {
             data: event.encode(sunshine),
             channel,
             delivery,
+            numbered: false,
+        });
+    }
+
+    fn push_numbered(&mut self, payload: &[u8], channel: u8) {
+        self.push(InputPacket {
+            data: payload.to_vec(),
+            channel,
+            delivery: Delivery::Reliable,
+            numbered: true,
         });
     }
 }
@@ -82,7 +104,16 @@ impl InputSink for InputBatch {
         let start = self.bytes.len();
         event.append_encoded(sunshine, &mut self.bytes);
         let end = self.bytes.len();
-        self.spans.push((start..end, channel, delivery));
+        self.spans
+            .push((start..end, ptype::INPUT_DATA, channel, delivery));
+    }
+
+    fn push_numbered(&mut self, payload: &[u8], channel: u8) {
+        let start = self.bytes.len();
+        self.bytes.extend_from_slice(payload);
+        let end = self.bytes.len();
+        self.spans
+            .push((start..end, ptype::INPUT_REPEAT, channel, Delivery::Reliable));
     }
 }
 
@@ -134,9 +165,15 @@ enum Entry {
     Controller {
         id: u64,
         state: Pending,
+        /// The player moved or let go of something. Not the neutral state that follows an arrival.
+        by_player: bool,
     },
-    RelativeMouse,
-    AbsoluteMouse,
+    /// Motion gathered since the mouse event queued before it.
+    RelativeMouse((i32, i32)),
+    /// One queue slot for a move and the button immediately after it, even in a long drag.
+    MoveAndClick((i32, i32), u8, bool),
+    /// The latest x, y, width and height since the mouse event queued before it.
+    AbsoluteMouse((i16, i16, i16, i16)),
     Motion {
         number: u8,
         kind: u8,
@@ -153,9 +190,7 @@ fn is_release(entry: &Entry, touchpad_buttons: u8) -> bool {
             InputEvent::Touch { event, .. }
             | InputEvent::Pen { event, .. }
             | InputEvent::ControllerTouch { event, .. }
-            | InputEvent::Touchpad { event, .. } => {
-                matches!(*event, touch_event::UP | touch_event::CANCEL | touch_event::CANCEL_ALL | touch_event::HOVER_LEAVE)
-            }
+            | InputEvent::Touchpad { event, .. } => touch_event::is_end(*event),
             InputEvent::TouchpadFrame {
                 count,
                 buttons,
@@ -164,15 +199,9 @@ fn is_release(entry: &Entry, touchpad_buttons: u8) -> bool {
             } => {
                 (*buttons == 0 && touchpad_buttons != 0)
                     || *count == 0
-                    || contacts[..usize::from(*count).min(contacts.len())].iter().any(|c| {
-                        matches!(
-                            c.event,
-                            touch_event::UP
-                                | touch_event::CANCEL
-                                | touch_event::CANCEL_ALL
-                                | touch_event::HOVER_LEAVE
-                        )
-                    })
+                    || contacts[..usize::from(*count).min(contacts.len())]
+                        .iter()
+                        .any(|c| touch_event::is_end(c.event))
             }
             _ => false,
         },
@@ -200,15 +229,13 @@ pub struct InputQueue {
     unbatched: bool,
     motion_interval_override: Option<Duration>,
     relative_floor: Duration,
-    entries: VecDeque<Entry>,
+    entries: Entries,
+    watch: InputWatch,
     next_id: u64,
     controller_batch: [Option<u64>; MAX_CONTROLLERS as usize],
-    relative: (i32, i32),
-    relative_dirty: bool,
-    absolute: (i16, i16, i16, i16),
-    absolute_dirty: bool,
     sensors: [[SensorState; MAX_MOTION_TYPES]; MAX_CONTROLLERS as usize],
     pen_buttons: u8,
+    pen_tool: u8,
     touchpad_buttons: u8,
     pen_barrel_roll: bool,
     controller_identity: bool,
@@ -219,9 +246,12 @@ pub struct InputQueue {
     position: (f32, f32),
     last_mouse: Option<Instant>,
     /// True once `poll_inner` armed a sub-interval wait timer for a coalesced mouse entry so
-    /// subsequent high-rate mouse reports merge into `self.relative`/`self.absolute` without
+    /// subsequent high-rate mouse reports merge into the waiting entry without
     /// spuriously waking the control thread on every report.
     mouse_timer_armed: bool,
+    /// This poll put a mouse event into its batch, which leaves after the poll: a datagram sent
+    /// before that would overtake it.
+    mouse_in_batch: bool,
     last_pen: Option<Instant>,
     text_ready_at: Option<Instant>,
     holding: bool,
@@ -237,10 +267,17 @@ pub struct InputQueue {
     direct_input: Option<std::sync::Arc<crate::control::driver::direct_input::DirectInputSender>>,
     /// Reusable buffer for encoding direct-UDP input payloads without heap allocation.
     direct_scratch: Vec<u8>,
+    /// Numbers discrete events and repeats what is unconfirmed, for a host that takes it.
+    repeat: Option<Box<Repeat>>,
     /// Last `(active_mask, buttons, axes_nonzero_mask)` sent per controller slot, so pure
     /// analog updates bypass ENet while button/mask transitions and any single stick or trigger
     /// returning to neutral stay on reliable ENet.
     controller_direct_state: [Option<(u16, u32, u8)>; MAX_CONTROLLERS as usize],
+    /// The slots whose last state had a button, stick or trigger in use.
+    controllers_in_use: u16,
+    /// The player's "Gyro button": which gyro samples leave.
+    gyro: GyroGate,
+    play: Play,
 }
 
 impl InputQueue {
@@ -254,15 +291,13 @@ impl InputQueue {
             unbatched: false,
             motion_interval_override: None,
             relative_floor: Duration::ZERO,
-            entries: VecDeque::new(),
+            entries: Entries::default(),
+            watch: InputWatch::default(),
             next_id: 0,
             controller_batch: [None; MAX_CONTROLLERS as usize],
-            relative: (0, 0),
-            relative_dirty: false,
-            absolute: (0, 0, 0, 0),
-            absolute_dirty: false,
             sensors: [[SensorState::default(); MAX_MOTION_TYPES]; MAX_CONTROLLERS as usize],
             pen_buttons: 0,
+            pen_tool: 0,
             touchpad_buttons: 0,
             pen_barrel_roll: false,
             controller_identity: false,
@@ -271,6 +306,7 @@ impl InputQueue {
             position: (0.5, 0.5),
             last_mouse: None,
             mouse_timer_armed: false,
+            mouse_in_batch: false,
             last_pen: None,
             text_ready_at: None,
             holding: false,
@@ -280,10 +316,19 @@ impl InputQueue {
             speaker_slots: 0,
             direct_input: None,
             direct_scratch: Vec::with_capacity(64),
+            repeat: caps.repeats_input().then(|| Box::new(Repeat::new())),
             controller_direct_state: [None; MAX_CONTROLLERS as usize],
+            controllers_in_use: 0,
+            gyro: GyroGate::default(),
+            play: Play::default(),
         };
         let _ = queue.offer(Entry::Event(Pending::new(InputEvent::EnableHaptics)));
         queue
+    }
+
+    /// Whether somebody is playing with a controller, so nothing may open over the game by itself.
+    pub fn playing(&self, now: Instant) -> bool {
+        self.play.playing(now)
     }
 
     /// Attaches or clears the direct-UDP continuous input sender.
@@ -300,8 +345,8 @@ impl InputQueue {
     pub(super) fn has_mouse_barrier(&self, allow_relative: bool) -> bool {
         self.entries.iter().any(|entry| {
             is_mouse_entry(entry)
-                && !(allow_relative && matches!(entry, Entry::RelativeMouse))
-                && !(!allow_relative && matches!(entry, Entry::AbsoluteMouse))
+                && !(allow_relative && matches!(entry, Entry::RelativeMouse(_)))
+                && !(!allow_relative && matches!(entry, Entry::AbsoluteMouse(_)))
         })
     }
 
@@ -321,12 +366,18 @@ impl InputQueue {
     /// the queue is empty (e.g. sent directly over UDP) or when only a mouse flush timer is
     /// pending and the control thread is already armed for that deadline.
     pub(crate) fn needs_wake(&self) -> bool {
-        !self.is_empty() && !self.mouse_timer_armed
+        (!self.is_empty() && !self.mouse_timer_armed) || self.repeat_needs_wake()
     }
 
     /// Attempts to send a continuous input event directly over UDP outside ENet.
     pub(super) fn try_send_direct(&mut self, event: &InputEvent, flags: u8) -> bool {
         if self.holding {
+            return false;
+        }
+        if self.repeat.is_some() {
+            return self.send_state(event);
+        }
+        if self.mouse_in_batch && event.channel() == channel::MOUSE {
             return false;
         }
         let Some(direct) = &self.direct_input else {
@@ -402,6 +453,12 @@ impl InputQueue {
         self.controller_identity = offered;
     }
 
+    /// Lets a controller's gyro through only by this button ("Gyro button"). Set it before the
+    /// first controller state; the button itself still reaches the PC.
+    pub fn set_gyro_button(&mut self, button: GyroButton) {
+        self.gyro = GyroGate::new(button);
+    }
+
     /// Whether [`Self::send_controller_identity`] reaches the host. An app that
     /// sends the C button gates that too (the desktop does); the flag is also a
     /// Steam Controller's left grip, which [`Self::send_controller`] keeps.
@@ -459,6 +516,27 @@ impl InputQueue {
         self.entries.is_empty() && !self.holding
     }
 
+    /// A client was handed input `age` after it was made. Past [`LATE_INPUT`] the log says so.
+    pub fn note_arrival(&mut self, kind: InputKind, age: Duration) {
+        if !self.stopped {
+            self.watch.arrived(kind, age, Instant::now());
+        }
+    }
+
+    /// The line for the log when input was late or missed since the last one.
+    pub(crate) fn watch_line(&mut self, now: Instant, ending: bool) -> Option<String> {
+        self.watch.line(now, ending)
+    }
+
+    /// [`Self::watch_line`] for a connection that ended by itself: what is still queued never
+    /// reaches the PC, and no later line says so.
+    pub(crate) fn lost_line(&mut self, now: Instant) -> Option<String> {
+        for entry in self.entries.iter() {
+            self.watch.missed(entry_kind(entry), Miss::ConnectionEnded, now);
+        }
+        self.watch.line(now, true)
+    }
+
     /// Whether input is held back for a silent host.
     pub fn is_holding(&self) -> bool {
         self.holding
@@ -479,10 +557,11 @@ impl InputQueue {
                 && (!is_release(&entry, self.touchpad_buttons)
                     || self.entries.len() >= MAX_QUEUED + RELEASE_RESERVE)
             {
+                self.watch.missed(entry_kind(&entry), Miss::QueueFull, Instant::now());
                 return Err(InputError::QueueFull);
             }
         }
-        self.entries.push_back(entry);
+        self.entries.push_back(entry, Instant::now());
         self.mouse_timer_armed = false;
         Ok(())
     }
@@ -496,7 +575,9 @@ impl InputQueue {
         }) else {
             return false;
         };
-        self.entries.remove(at);
+        if let Some((dropped, _)) = self.entries.remove(at) {
+            self.watch.missed(entry_kind(&dropped), Miss::QueueFull, Instant::now());
+        }
         true
     }
 
@@ -506,27 +587,31 @@ impl InputQueue {
 }
 
 fn is_mouse_entry(entry: &Entry) -> bool {
-    matches!(entry, Entry::RelativeMouse | Entry::AbsoluteMouse)
-        || matches!(
-            entry,
-            Entry::Event(Pending {
-                event: InputEvent::MouseMove { .. }
-                    | InputEvent::MousePosition { .. }
-                    | InputEvent::MouseButton { .. }
-                    | InputEvent::Scroll { .. }
-                    | InputEvent::HScroll { .. },
-                ..
-            })
-        )
+    matches!(
+        entry,
+        Entry::RelativeMouse(_) | Entry::MoveAndClick(..) | Entry::AbsoluteMouse(_)
+    ) || matches!(
+        entry,
+        Entry::Event(Pending {
+            event: InputEvent::MouseMove { .. }
+                | InputEvent::MousePosition { .. }
+                | InputEvent::MouseButton { .. }
+                | InputEvent::Scroll { .. }
+                | InputEvent::HScroll { .. },
+            ..
+        })
+    )
 }
 
 fn entry_channel(entry: &Entry) -> u8 {
     match entry {
         Entry::Event(pending) => pending.channel,
         Entry::Controller { state, .. } => state.channel,
-        Entry::RelativeMouse | Entry::AbsoluteMouse => crate::control::wire::channel::MOUSE,
-        Entry::Motion { number, .. } => crate::control::wire::channel::SENSOR_BASE + *number,
-        Entry::Text(_) => crate::control::wire::channel::UTF8,
+        Entry::RelativeMouse(_) | Entry::MoveAndClick(..) | Entry::AbsoluteMouse(_) => {
+            channel::MOUSE
+        }
+        Entry::Motion { number, .. } => channel::SENSOR_BASE + *number,
+        Entry::Text(_) => channel::KEYBOARD,
     }
 }
 

@@ -1,6 +1,8 @@
 package com.limelight.utils;
 
 import android.app.Application;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 
 import com.limelight.R;
@@ -82,11 +84,12 @@ public class ClipboardSyncTest {
             text = value;
             return true;
         }
-        @Override public android.net.Uri writeImage(java.io.File pngFile) {
+        @Override public android.net.Uri writeImage(java.io.File pngFile, String caption, java.util.function.Consumer<android.net.Uri> beforeSet) {
             if (failWrite) return null;
             writtenImages.add(pngFile);
             android.net.Uri uri = android.net.Uri.parse("content://test/clipboard/" + pngFile.getName());
-            clip = android.content.ClipData.newRawUri("img", uri);
+            beforeSet.accept(uri);
+            clip = ClipboardSync.imageClip(uri, caption);
             return uri;
         }
         @Override public void listen(Runnable changed) { listener = changed; }
@@ -114,6 +117,41 @@ public class ClipboardSyncTest {
         assertTrue(messages.isEmpty());
     }
 
+    @Test
+    public void aBrowserInvitationStaysLocalWhenGameClipboardSyncRegainsFocus() {
+        ClipboardManager manager = context.getSystemService(ClipboardManager.class);
+        ClipboardSync.AndroidClipboard local = new ClipboardSync.AndroidClipboard(context);
+        assertTrue(BrowserInviteClipboard.copy(context, "sample-invitation"));
+        assertEquals("", local.read());
+        assertNull(local.readSnapshot(true).clip);
+        manager.setPrimaryClip(ClipData.newPlainText("Example", "ordinary text"));
+        assertEquals("ordinary text", local.read());
+    }
+
+    /** Split screen: each side syncs from a process of its own, and both read this device's one clipboard. */
+    @Test
+    public void whatOnePcCopiedNeverGoesToTheOther() {
+        ClipboardManager manager = context.getSystemService(ClipboardManager.class);
+        ClipboardSync.AndroidClipboard first = new ClipboardSync.AndroidClipboard(context, true);
+        FakeBridge otherPc = new FakeBridge();
+        ClipboardSync other = new ClipboardSync(context, otherPc, new ClipboardSync.AndroidClipboard(context, true), messages::add);
+        other.connectionStarted(true);
+        assertTrue(first.write("copied on the first PC"));
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        other.focusChanged(true);
+        assertTrue("sent on: " + otherPc.sent, otherPc.sent.isEmpty());
+        assertEquals("it is on this device", "copied on the first PC", manager.getPrimaryClip().getItemAt(0).getText().toString());
+        assertEquals("a stream alone reads it as ever", "copied on the first PC", new ClipboardSync.AndroidClipboard(context).read());
+        ClipData image = ClipData.newRawUri("image", android.net.Uri.parse("content://sample/image"));
+        PcClips.mark(image);
+        manager.setPrimaryClip(image);
+        assertNull(first.readSnapshot(true).clip);
+        manager.setPrimaryClip(ClipData.newPlainText("Example", "copied here"));
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle();
+        assertEquals("the change notice alone sends it", Collections.singletonList("copied here"), otherPc.sent);
+        other.stop();
+    }
+
     // Only a focused app may read the clipboard: the start waits for focus.
     @Test
     public void withoutFocusItStartsOnceFocusComes() {
@@ -134,6 +172,113 @@ public class ClipboardSyncTest {
         assertTrue(bridge.sent.isEmpty());
         sync.focusChanged(true);
         assertEquals(Collections.singletonList("from another app"), bridge.sent);
+    }
+
+    @Test
+    public void anAppSwitchDoesNotSyncEitherClipboardOrCatchUpOnReturn() {
+        sync.connectionStarted(true);
+        sync.pauseForAppSwitch();
+        clipboard.text = "private in another app";
+        sync.focusChanged(true);
+        clipboard.listener.run();
+        sync.fromHost(active -> active.received("hidden"));
+        sync.received("also hidden");
+        assertFalse(sync.sendText("queued diagnostics"));
+        assertTrue(clipboard.written.isEmpty());
+        assertTrue(bridge.sent.isEmpty());
+
+        sync.resumeAfterAppSwitch(false);
+        clipboard.refuse = true;
+        sync.focusChanged(true);
+        clipboard.refuse = false;
+        sync.focusChanged(true);
+        clipboard.listener.run();
+        sync.focusChanged(false);
+        sync.focusChanged(true);
+        assertTrue("a delayed clipboard notice must stay local", bridge.sent.isEmpty());
+        clipboard.text = "new copy";
+        clipboard.listener.run();
+        assertEquals(Collections.singletonList("new copy"), bridge.sent);
+        sync.fromHost(active -> active.received("after return"));
+        assertEquals(Collections.singletonList("after return"), clipboard.written);
+    }
+
+    @Test
+    public void aRejectedWriteFromThePcDoesNotMakeAHiddenCopyPublicLater() {
+        sync.connectionStarted(true);
+        sync.pauseForAppSwitch();
+        clipboard.text = "private in another app";
+        sync.resumeAfterAppSwitch(true);
+        clipboard.failWrite = true;
+        sync.fromHost(active -> active.received("cannot overwrite the clipboard"));
+        assertTrue(clipboard.written.isEmpty());
+        sync.focusChanged(false);
+        sync.focusChanged(true);
+        clipboard.listener.run();
+        assertTrue("the old private clip is still on the device", bridge.sent.isEmpty());
+        clipboard.text = "a genuinely new copy";
+        clipboard.listener.run();
+        assertEquals(Collections.singletonList("a genuinely new copy"), bridge.sent);
+    }
+
+    @Test
+    public void waitingForFocusWhileHiddenCannotPassPrivateTextIntoAStreamStart() {
+        sync.pauseForAppSwitch();
+        sync.connectionStarted(true);
+        sync.focusChanged(true);
+        assertTrue(bridge.started.isEmpty());
+        assertNull(clipboard.listener);
+        clipboard.text = "copied before a delayed stream start";
+        sync.resumeAfterAppSwitch(true);
+        assertEquals(Collections.singletonList(null), bridge.started);
+        clipboard.listener.run();
+        assertTrue(bridge.sent.isEmpty());
+        sync.stop();
+        sync.resumeAfterAppSwitch(true);
+        assertEquals("a stopped stream stays stopped", 1, bridge.started.size());
+        assertNull(clipboard.listener);
+    }
+
+    @Test
+    public void queuedCopiesAndImagesCannotCrossAppSwitchesOrReconnects() {
+        List<Runnable> worker = new ArrayList<>();
+        List<Runnable> ui = new ArrayList<>();
+        ClipboardSync images = new ClipboardSync(context, bridge, clipboard, messages::add,
+                true, null, worker::add, ui::add);
+        images.connectionStarted(true);
+        images.fromHost(active -> active.received("queued before Home"));
+        images.receivedImage(new byte[]{1, 2, 3}, "before Home");
+        worker.remove(0).run();
+        images.pauseForAppSwitch();
+        images.receivedImage(new byte[]{4, 5, 6}, "while hidden");
+        clipboard.clip = ClipboardSync.imageClip(android.net.Uri.parse("content://test/private"), "private");
+        clipboard.text = "private";
+        images.resumeAfterAppSwitch(true);
+        clipboard.listener.run();
+        assertTrue(worker.isEmpty());
+        assertTrue(bridge.sent.isEmpty());
+        ui.forEach(Runnable::run);
+        ui.clear();
+        assertTrue(clipboard.written.isEmpty());
+        assertTrue(clipboard.writtenImages.isEmpty());
+        images.fromHost(active -> active.received("old session"));
+        images.stop();
+        ui.forEach(Runnable::run);
+        assertTrue(clipboard.written.isEmpty());
+        assertTrue(clipboard.writtenImages.isEmpty());
+    }
+
+    @Test
+    public void switchingAppsNeverEnablesAnUnnegotiatedClipboard() {
+        bridge.startResult = MoonBridge.CLIPBOARD_SYNC_NOT_OFFERED;
+        sync.connectionStarted(true);
+        sync.pauseForAppSwitch();
+        sync.resumeAfterAppSwitch(true);
+        sync.fromHost(active -> active.received("unrequested"));
+        assertEquals(1, bridge.started.size());
+        assertNull(clipboard.listener);
+        assertTrue(clipboard.written.isEmpty());
+        assertTrue(bridge.sent.isEmpty());
     }
 
     @Test
@@ -262,7 +407,10 @@ public class ClipboardSyncTest {
         assertTrue(bridge.imagesRequested);
 
         // 1. Inline KIND_PNG writes file to clipboard and records hash for echo suppression.
-        imgSync.receivedImage(pngBytes, null);
+        imgSync.receivedImage(pngBytes, "inline");
+        assertEquals("inline", clipboard.clip.getItemAt(0).getText());
+        assertNotNull(clipboard.clip.getItemAt(0).getUri());
+        assertTrue(clipboard.clip.getDescription().hasMimeType("text/plain"));
         assertEquals(1, clipboard.writtenImages.size());
         assertEquals(1, bridge.recordedHashes.size());
         assertTrue(bridge.isRecentHash(ClipboardSync.fnv1aBytes(pngBytes)));
@@ -273,7 +421,9 @@ public class ClipboardSyncTest {
         assertTrue(bridge.sent.isEmpty());
 
         // 2. Out-of-band KIND_REF downloads via paired HTTPS and stages onto clipboard.
-        imgSync.receivedBlobRef("abcdef0123456789abcdef0123456789", ClipboardSync.MIME_PNG, pngBytes.length, null);
+        imgSync.receivedBlobRef("abcdef0123456789abcdef0123456789", ClipboardSync.MIME_PNG, pngBytes.length, "downloaded");
+        assertEquals("downloaded", clipboard.clip.getItemAt(0).getText());
+        assertTrue(clipboard.clip.getDescription().hasMimeType("image/png"));
         assertEquals(2, clipboard.writtenImages.size());
         assertTrue(messages.isEmpty());
 
@@ -292,16 +442,12 @@ public class ClipboardSyncTest {
                 context, bridge, clipboard, s -> {}, true, null, workerQueue::add, uiQueue::add);
         sync.connectionStarted(true);
 
-        // Two images arrive back-to-back and stage onto disk on worker.
+        // Place both images before either cleanup runs.
         sync.receivedImage(png1, null);
-        sync.receivedImage(png2, null);
-        assertEquals(2, workerQueue.size());
         workerQueue.remove(0).run();
-        workerQueue.remove(0).run();
-        assertEquals(2, uiQueue.size());
-
-        // UI places image 1 (enqueues cleanup #1), then immediately places image 2 BEFORE cleanup #1 runs!
         uiQueue.remove(0).run();
+        sync.receivedImage(png2, null);
+        workerQueue.remove(1).run();
         uiQueue.remove(0).run();
         assertEquals(2, clipboard.writtenImages.size());
         java.io.File file1 = clipboard.writtenImages.get(0);
@@ -336,5 +482,70 @@ public class ClipboardSyncTest {
         assertTrue(file4.exists());
 
         sync.stop();
+    }
+
+    @Test
+    public void newerTextSupersedesAnIncomingImage() {
+        List<Runnable> ui = new ArrayList<>();
+        ClipboardSync images = new ClipboardSync(context, bridge, clipboard, messages::add,
+                true, null, Runnable::run, ui::add);
+        images.connectionStarted(true);
+        images.receivedImage(new byte[]{1, 2, 3}, null);
+        images.received("newer");
+        ui.remove(0).run();
+        assertTrue(clipboard.writtenImages.isEmpty());
+        assertEquals("newer", clipboard.text);
+        images.stop();
+    }
+
+    @Test
+    public void changedCaptionOnSameImageReachesThePcOnce() {
+        List<Runnable> work = new ArrayList<>();
+        android.net.Uri uri = android.net.Uri.parse("content://gallery/a");
+        clipboard.clip = ClipboardSync.imageClip(uri, "before");
+        ClipboardSync images = new ClipboardSync(context, bridge, clipboard, messages::add,
+                true, null, work::add, Runnable::run);
+        images.connectionStarted(true);
+        clipboard.text = "after";
+        clipboard.clip = ClipboardSync.imageClip(uri, "after");
+        clipboard.listener.run();
+        clipboard.listener.run();
+        assertEquals(java.util.Collections.singletonList("after"), bridge.sent);
+        images.stop();
+    }
+
+    @Test
+    public void refocusingOnUnchangedTextKeepsPendingImage() {
+        List<Runnable> ui = new ArrayList<>();
+        ClipboardSync images = new ClipboardSync(context, bridge, clipboard, messages::add,
+                true, null, Runnable::run, ui::add);
+        images.connectionStarted(true);
+        images.receivedImage(new byte[]{1, 2, 3}, null);
+        images.focusChanged(false);
+        images.focusChanged(true);
+        ui.remove(0).run();
+        assertEquals(1, clipboard.writtenImages.size());
+        images.stop();
+    }
+
+    @Test
+    public void stableImageUriIsRetriedAfterTextAndAfterFailedRead() {
+        List<Runnable> work = new ArrayList<>();
+        ClipData image = ClipboardSync.imageClip(android.net.Uri.parse("content://missing/a"), null);
+        clipboard.clip = image;
+        ClipboardSync images = new ClipboardSync(context, bridge, clipboard, messages::add,
+                true, null, work::add, Runnable::run);
+        images.connectionStarted(true);
+        clipboard.clip = ClipData.newPlainText("text", "B");
+        clipboard.text = "B";
+        clipboard.listener.run();
+        clipboard.clip = image;
+        clipboard.text = "";
+        clipboard.listener.run();
+        assertEquals(1, work.size());
+        work.remove(0).run();
+        clipboard.listener.run();
+        assertEquals(1, work.size());
+        images.stop();
     }
 }
