@@ -291,7 +291,7 @@ public class SettingsStructureTest {
             // The main rows in an untitled first group, then the More row (open here), then the groups behind it.
             assertEquals(Arrays.asList("category_input_main", "category_more_input"), keys(controls).subList(0, 2));
             assertEquals(Arrays.asList("touch_mode", "checkbox_absolute_mouse_mode",
-                    "checkbox_show_onscreen_controls"),
+                    "checkbox_show_onscreen_controls", "edit_nightjar_osc_layout"),
                     keys((PreferenceGroup) controls.getPreference(0)));
             assertEquals(Arrays.asList("category_input_main", "category_more_input", "category_input_settings",
                     "category_keyboard_shortcuts", "category_onscreen_controls"), Arrays.asList(StreamSettings.SECTIONS.get("input")));

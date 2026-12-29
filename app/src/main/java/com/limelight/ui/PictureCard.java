@@ -27,6 +27,21 @@ public final class PictureCard extends CoverCard {
         frame = findViewById(R.id.console_cover_frame);
         // Without a picture yet it is a control on the sheet; a cover's own placeholder has the sheet's colour in the dark.
         ((PosterImageView) image()).setPlaceholder(MaterialColors.getColor(this, R.attr.glassControlFill));
+        refreshMarkTheme();
+    }
+
+    /** Themes the circular selection badge with the active palette accent (skipped in high contrast). */
+    private void refreshMarkTheme() {
+        View mark = findViewById(R.id.picture_mark);
+        if (!(mark instanceof ImageView) || AppTheme.isHighContrast(getContext())) return;
+        AppThemePalette palette = AppThemePalette.getCurrent(getContext());
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        bg.setColor(palette.accent);
+        mark.setBackground(bg);
+        int onAccent = androidx.core.graphics.ColorUtils.calculateLuminance(palette.accent) > 0.45
+                ? 0xFF0B0E14 : 0xFFFFFFFF;
+        ((ImageView) mark).setImageTintList(android.content.res.ColorStateList.valueOf(onAccent));
     }
 
     @Override

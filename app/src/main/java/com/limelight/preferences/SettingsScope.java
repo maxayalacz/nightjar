@@ -67,6 +67,10 @@ final class SettingsScope {
         ActionSheet sheet = GlassForm.of(activity) == GlassForm.PHONE ? new ActionSheet(activity, title) : ActionSheet.under(activity, title, anchor);
         MaterialButton all = sheet.addAction(0, activity.getText(R.string.settings_scope_all));
         all.setIconResource(R.drawable.ic_check);
+        if (!com.limelight.ui.AppTheme.isHighContrast(activity)) {
+            all.setIconTint(android.content.res.ColorStateList.valueOf(
+                    com.limelight.ui.AppThemePalette.getCurrent(activity).highlight));
+        }
         all.setIconGravity(MaterialButton.ICON_GRAVITY_END);
         androidx.core.view.ViewCompat.setStateDescription(all, activity.getString(R.string.shell_current_page));
         all.setOnClickListener(v -> sheet.dismiss());

@@ -116,6 +116,7 @@ public class SeekBarPreference extends DialogPreference
             slider.addOnSliderTouchListener(bound);
             slider.showValueAboveOnly();
         }
+        slider.refreshTheme();
         bound.owner = this;
         bound.row = row;
         TextView value = row.findViewById(android.R.id.summary);

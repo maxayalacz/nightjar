@@ -65,6 +65,9 @@ public final class SearchField {
         metrics = PageMetrics.of(activity);
         bar = activity.findViewById(R.id.home_search_bar);
         field = activity.findViewById(R.id.home_search_field);
+        if (!AppTheme.isHighContrast(activity)) {
+            com.limelight.utils.UiHelper.applyEditTextTheme(field, AppThemePalette.getCurrent(activity));
+        }
         clear = activity.findViewById(R.id.home_search_clear);
         topRow = metrics.phone() ? activity.findViewById(R.id.home_top_row) : null;
         boolean television = metrics.form == GlassForm.TELEVISION;
@@ -157,6 +160,9 @@ public final class SearchField {
     public void open(View from, String query) {
         if (isOpen()) return;
         opener = from;
+        if (!AppTheme.isHighContrast(activity)) {
+            com.limelight.utils.UiHelper.applyEditTextTheme(field, AppThemePalette.getCurrent(activity));
+        }
         field.setText(query);
         field.setSelection(query.length());
         open = true;

@@ -37,6 +37,7 @@
         <item>touch_mode</item>
         <item>checkbox_absolute_mouse_mode</item>
         <item>checkbox_show_onscreen_controls</item>
+        <item>edit_nightjar_osc_layout</item>
     </string-array>
     <string-array name="settings_tier_audio" translatable="false">
         <item>list_audio_config</item>
@@ -52,6 +53,7 @@
     </string-array>
     <string-array name="settings_tier_app" translatable="false">
         <item>theme</item>
+        <item>theme_studio</item>
         <item>list_languages</item>
         <item>list_open_on_start</item>
         <item>help</item>

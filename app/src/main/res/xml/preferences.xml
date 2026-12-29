@@ -288,6 +288,11 @@
             android:title="@string/title_checkbox_show_onscreen_controls"
             android:dialogMessage="@string/hint_show_onscreen_controls"
             android:defaultValue="false" />
+        <Preference
+            android:key="edit_nightjar_osc_layout"
+            android:title="@string/title_edit_nightjar_osc_layout"
+            android:summary="@string/summary_edit_nightjar_osc_layout"
+            android:persistent="false" />
     </PreferenceCategory>
     <PreferenceCategory android:key="category_more_input">
         <com.limelight.preferences.FoldPreference android:key="more_input" android:title="@string/settings_more" android:persistent="false" />
@@ -529,11 +534,6 @@
             android:summary="@string/keyboard_shortcuts_summary" />
     </PreferenceCategory>
     <PreferenceCategory android:key="category_onscreen_controls" android:title="@string/category_on_screen_controls_settings">
-        <Preference
-            android:key="edit_nightjar_osc_layout"
-            android:title="@string/title_edit_nightjar_osc_layout"
-            android:summary="@string/summary_edit_nightjar_osc_layout"
-            android:persistent="false" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_osc_live_blur"
             android:title="@string/title_osc_live_blur"

@@ -85,10 +85,19 @@ public class MaterialSwitchPreference extends SwitchPreference {
         toggle.setTrackDecorationTintList(new android.content.res.ColorStateList(states,
                 new int[] { palette.highlight, palette.getCardRimColor() }));
 
+        int[][] textStates = new int[][] { new int[] { -android.R.attr.state_enabled }, new int[] {} };
+        int primary = palette.getPrimaryTextColor();
+        int secondary = palette.getSecondaryTextColor();
         android.widget.TextView titleView = view.findViewById(android.R.id.title);
-        if (titleView != null) titleView.setTextColor(palette.getPrimaryTextColor());
+        if (titleView != null) {
+            titleView.setTextColor(new android.content.res.ColorStateList(textStates,
+                    new int[] { com.limelight.ui.AppThemePalette.withAlphaInt(primary, 0x61), primary }));
+        }
         android.widget.TextView summaryView = view.findViewById(android.R.id.summary);
-        if (summaryView != null) summaryView.setTextColor(palette.getSecondaryTextColor());
+        if (summaryView != null) {
+            summaryView.setTextColor(new android.content.res.ColorStateList(textStates,
+                    new int[] { com.limelight.ui.AppThemePalette.withAlphaInt(secondary, 0x61), secondary }));
+        }
 
         Runnable showExplanation = explanation == null ? null : () -> UiHelper.showDialog(getContext(),
                 new NavigationDialogBuilder(getContext()).setTitle(getTitle()).setMessage(explanation)

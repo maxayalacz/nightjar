@@ -160,14 +160,21 @@ public final class OneUiThemeApplier {
             return;
         }
 
-        // Theme plain MaterialButtons (skip GlassButton and buttons already using GlassControlDrawable)
+        // Theme MaterialButtonToggleGroup before individual MaterialButtons
+        if (view instanceof com.google.android.material.button.MaterialButtonToggleGroup) {
+            UiHelper.styleToggleGroup((com.google.android.material.button.MaterialButtonToggleGroup) view, palette);
+            return;
+        }
+
+        // Theme plain MaterialButtons (skip GlassButton, toggle-group buttons, and buttons already using GlassControlDrawable)
         if (view instanceof com.google.android.material.button.MaterialButton
-                && !(view.getBackground() instanceof GlassControlDrawable)) {
+                && !(view.getBackground() instanceof GlassControlDrawable)
+                && !(view.getParent() instanceof com.google.android.material.button.MaterialButtonToggleGroup)) {
             styleMaterialButton((com.google.android.material.button.MaterialButton) view, palette);
             return;
         }
 
-        // Theme switches, checkboxes, sliders, progress bars
+        // Theme switches, checkboxes, sliders, progress bars, EditTexts
         if (view instanceof SwitchCompat) {
             SwitchCompat sw = (SwitchCompat) view;
             ColorStateList thumb = new ColorStateList(
@@ -186,27 +193,67 @@ public final class OneUiThemeApplier {
             }
         } else if (view instanceof CompoundButton) {
             CompoundButton cb = (CompoundButton) view;
-            if (cb instanceof com.google.android.material.radiobutton.MaterialRadioButton) {
-                ((com.google.android.material.radiobutton.MaterialRadioButton) cb).setUseMaterialThemeColors(false);
-            } else if (cb instanceof com.google.android.material.checkbox.MaterialCheckBox) {
-                ((com.google.android.material.checkbox.MaterialCheckBox) cb).setUseMaterialThemeColors(false);
-            }
+            int onAccent = androidx.core.graphics.ColorUtils.calculateLuminance(palette.accent) > 0.45
+                    ? 0xFF0B0E14 : 0xFFFFFFFF;
             ColorStateList tint = new ColorStateList(
                     new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
                     new int[]{palette.accent, palette.secondaryText});
+            if (cb instanceof com.google.android.material.radiobutton.MaterialRadioButton) {
+                ((com.google.android.material.radiobutton.MaterialRadioButton) cb).setUseMaterialThemeColors(false);
+            } else if (cb instanceof com.google.android.material.checkbox.MaterialCheckBox) {
+                com.google.android.material.checkbox.MaterialCheckBox mcb =
+                        (com.google.android.material.checkbox.MaterialCheckBox) cb;
+                mcb.setUseMaterialThemeColors(false);
+                mcb.setButtonIconTintList(ColorStateList.valueOf(onAccent));
+            }
             cb.setButtonTintList(tint);
+            if (androidx.core.widget.CompoundButtonCompat.getButtonDrawable(cb) == null
+                    && cb.getCompoundDrawablesRelative()[0] != null) {
+                if (cb instanceof android.widget.RadioButton) {
+                    Drawable[] rel = cb.getCompoundDrawablesRelative();
+                    androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(cb, null);
+                    cb.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                            UiHelper.createThemedRadioDrawable(cb.getContext(), palette), rel[1], rel[2], rel[3]);
+                } else {
+                    androidx.core.widget.TextViewCompat.setCompoundDrawableTintMode(cb, android.graphics.PorterDuff.Mode.SRC_IN);
+                    androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(cb, tint);
+                }
+            }
+        } else if (view instanceof android.widget.CheckedTextView
+                && !(view.getBackground() instanceof GradientDrawable)) {
+            android.widget.CheckedTextView ctv = (android.widget.CheckedTextView) view;
+            boolean isMultiChoice = view.getParent() instanceof ListView
+                    && ((ListView) view.getParent()).getChoiceMode() == ListView.CHOICE_MODE_MULTIPLE;
+            Drawable indicator = isMultiChoice
+                    ? UiHelper.createThemedCheckboxDrawable(ctv.getContext(), palette)
+                    : UiHelper.createThemedRadioDrawable(ctv.getContext(), palette);
+            if (ctv.getCheckMarkDrawable() != null) {
+                ctv.setCheckMarkTintList(null);
+                ctv.setCheckMarkDrawable(indicator);
+            } else {
+                Drawable[] rel = ctv.getCompoundDrawablesRelative();
+                if (rel[0] != null) {
+                    androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(ctv, null);
+                    ctv.setCompoundDrawablesRelativeWithIntrinsicBounds(indicator, rel[1], rel[2], rel[3]);
+                }
+            }
         } else if (view instanceof com.google.android.material.progressindicator.BaseProgressIndicator<?>) {
             com.google.android.material.progressindicator.BaseProgressIndicator<?> pi =
                     (com.google.android.material.progressindicator.BaseProgressIndicator<?>) view;
             pi.setIndicatorColor(palette.accent);
             pi.setTrackColor(AppThemePalette.withAlphaInt(palette.secondaryText, 0x38));
         } else if (view instanceof com.google.android.material.slider.Slider) {
-            com.google.android.material.slider.Slider slider = (com.google.android.material.slider.Slider) view;
-            ColorStateList accentCsl = ColorStateList.valueOf(palette.accent);
-            slider.setThumbTintList(ColorStateList.valueOf(palette.highlight));
-            slider.setTrackActiveTintList(accentCsl);
-            slider.setTrackInactiveTintList(ColorStateList.valueOf(AppThemePalette.withAlphaInt(palette.secondaryText, 0x44)));
-            slider.setHaloTintList(ColorStateList.valueOf(AppThemePalette.withAlphaInt(palette.accent, 0x44)));
+            if (view instanceof GlassSlider) {
+                ((GlassSlider) view).refreshTheme();
+            } else {
+                com.google.android.material.slider.Slider slider = (com.google.android.material.slider.Slider) view;
+                ColorStateList accentCsl = ColorStateList.valueOf(palette.accent);
+                slider.setThumbTintList(ColorStateList.valueOf(palette.highlight));
+                slider.setThumbStrokeColor(accentCsl);
+                slider.setTrackActiveTintList(accentCsl);
+                slider.setTrackInactiveTintList(ColorStateList.valueOf(AppThemePalette.withAlphaInt(palette.secondaryText, 0x44)));
+                slider.setHaloTintList(ColorStateList.valueOf(AppThemePalette.withAlphaInt(palette.accent, 0x44)));
+            }
         } else if (view instanceof com.google.android.material.textfield.TextInputLayout) {
             com.google.android.material.textfield.TextInputLayout til =
                     (com.google.android.material.textfield.TextInputLayout) view;
@@ -221,10 +268,15 @@ public final class OneUiThemeApplier {
             til.setBoxStrokeColorStateList(boxColors);
             til.setHintTextColor(ColorStateList.valueOf(palette.highlight));
             til.setDefaultHintTextColor(ColorStateList.valueOf(palette.getSecondaryTextColor()));
+            til.setCursorColor(ColorStateList.valueOf(palette.accent));
+            UiHelper.applyEditTextTheme(til.getEditText(), palette);
+        } else if (view instanceof android.widget.EditText) {
+            UiHelper.applyEditTextTheme((android.widget.EditText) view, palette);
         } else if (view instanceof SeekBar) {
             SeekBar sb = (SeekBar) view;
             sb.setProgressTintList(ColorStateList.valueOf(palette.accent));
-            sb.setThumbTintList(ColorStateList.valueOf(palette.highlight));
+            sb.setThumbTintList(null);
+            sb.setThumb(UiHelper.createThemedSeekKnob(sb.getContext(), palette));
             sb.setProgressBackgroundTintList(ColorStateList.valueOf((0x44 << 24) | (palette.secondaryText & 0x00FFFFFF)));
         } else if (view instanceof ProgressBar) {
             ProgressBar pb = (ProgressBar) view;
@@ -243,8 +295,8 @@ public final class OneUiThemeApplier {
             ((ControllerStudioCardView) view).invalidate();
         }
 
-        // Theme TextViews (preserve destructive red text & GlassButton moon contrast)
-        if (view instanceof TextView && !(view instanceof GlassButton)) {
+        // Theme TextViews (preserve destructive red text, GlassButton moon contrast, and EditTexts already themed above)
+        if (view instanceof TextView && !(view instanceof GlassButton) && !(view instanceof android.widget.EditText)) {
             TextView tv = (TextView) view;
             int current = tv.getCurrentTextColor();
             if (!isDangerRed(current)) {
@@ -290,6 +342,7 @@ public final class OneUiThemeApplier {
         ColorStateList textColors = new ColorStateList(states, new int[]{palette.highlight, palette.getPrimaryTextColor()});
         chip.setTextColor(textColors);
         chip.setChipIconTint(textColors);
+        chip.setCheckedIconTint(textColors);
         chip.setCloseIconTint(textColors);
         chip.setRippleColor(ColorStateList.valueOf(AppThemePalette.withAlphaInt(palette.accent, 0x33)));
     }

@@ -458,15 +458,25 @@ public class UiHelper {
             ((android.widget.TextView) msg).setTextColor(secondaryText);
         }
 
-        View list = decorView.findViewById(android.R.id.list);
-        if (!(list instanceof android.widget.ListView)) {
-            int selListId = ctx.getResources().getIdentifier("select_dialog_listview", "id", ctx.getPackageName());
-            if (selListId != 0) {
-                list = decorView.findViewById(selListId);
+        android.widget.ListView lv = null;
+        if (dialog instanceof AlertDialog) {
+            lv = ((AlertDialog) dialog).getListView();
+        } else if (dialog instanceof android.app.AlertDialog) {
+            lv = ((android.app.AlertDialog) dialog).getListView();
+        }
+        if (lv == null) {
+            View list = decorView.findViewById(android.R.id.list);
+            if (!(list instanceof android.widget.ListView)) {
+                int selListId = ctx.getResources().getIdentifier("select_dialog_listview", "id", ctx.getPackageName());
+                if (selListId != 0) {
+                    list = decorView.findViewById(selListId);
+                }
+            }
+            if (list instanceof android.widget.ListView) {
+                lv = (android.widget.ListView) list;
             }
         }
-        if (list instanceof android.widget.ListView) {
-            android.widget.ListView lv = (android.widget.ListView) list;
+        if (lv != null) {
             lv.setDivider(new android.graphics.drawable.ColorDrawable(palette.getDividerColor()));
             lv.setDividerHeight(Math.max(1, Math.round(dpToPx(ctx, 0.75f))));
             lv.setSelector(createThemedRowSelector(ctx, palette));
@@ -487,8 +497,7 @@ public class UiHelper {
         View edit = decorView.findViewById(android.R.id.edit);
         if (edit instanceof android.widget.EditText) {
             android.widget.EditText et = (android.widget.EditText) edit;
-            et.setTextColor(primaryText);
-            et.setHintTextColor(secondaryText);
+            applyEditTextTheme(et, palette);
             et.setBackgroundTintList(android.content.res.ColorStateList.valueOf(accent));
         }
     }
@@ -517,11 +526,186 @@ public class UiHelper {
         return sld;
     }
 
+    /** Programmatic 22dp radio indicator following AppThemePalette (outer ring + inner dot when checked). */
+    public static android.graphics.drawable.Drawable createThemedRadioDrawable(
+            Context ctx, com.limelight.ui.AppThemePalette palette) {
+        int size = Math.max(1, Math.round(dpToPx(ctx, 22f)));
+        int stroke = Math.max(1, Math.round(dpToPx(ctx, 2f)));
+        int inset = Math.round(dpToPx(ctx, 5f));
+
+        android.graphics.drawable.GradientDrawable outerChecked = new android.graphics.drawable.GradientDrawable();
+        outerChecked.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        outerChecked.setSize(size, size);
+        outerChecked.setColor(Color.TRANSPARENT);
+        outerChecked.setStroke(stroke, palette.accent);
+
+        android.graphics.drawable.GradientDrawable innerDot = new android.graphics.drawable.GradientDrawable();
+        innerDot.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        innerDot.setColor(palette.accent);
+
+        android.graphics.drawable.LayerDrawable checked = new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[]{outerChecked, innerDot});
+        checked.setLayerInset(1, inset, inset, inset, inset);
+        checked.setBounds(0, 0, size, size);
+
+        android.graphics.drawable.GradientDrawable unchecked = new android.graphics.drawable.GradientDrawable();
+        unchecked.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        unchecked.setSize(size, size);
+        unchecked.setColor(Color.TRANSPARENT);
+        unchecked.setStroke(stroke, palette.getSecondaryTextColor());
+        unchecked.setBounds(0, 0, size, size);
+
+        android.graphics.drawable.StateListDrawable sld = new android.graphics.drawable.StateListDrawable();
+        sld.addState(new int[]{android.R.attr.state_checked}, checked);
+        sld.addState(new int[]{android.R.attr.state_activated}, checked);
+        sld.addState(new int[]{}, unchecked);
+        sld.setBounds(0, 0, size, size);
+        return sld;
+    }
+
+    /** Programmatic 22dp checkbox indicator following AppThemePalette (filled square + contrasting check when checked). */
+    public static android.graphics.drawable.Drawable createThemedCheckboxDrawable(
+            Context ctx, com.limelight.ui.AppThemePalette palette) {
+        int size = Math.max(1, Math.round(dpToPx(ctx, 22f)));
+        int stroke = Math.max(1, Math.round(dpToPx(ctx, 2f)));
+        float corner = dpToPx(ctx, 4f);
+        int checkInset = Math.round(dpToPx(ctx, 3f));
+        int onAccent = androidx.core.graphics.ColorUtils.calculateLuminance(palette.accent) > 0.45
+                ? 0xFF0B0E14 : 0xFFFFFFFF;
+
+        android.graphics.drawable.GradientDrawable checkedBox = new android.graphics.drawable.GradientDrawable();
+        checkedBox.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        checkedBox.setSize(size, size);
+        checkedBox.setCornerRadius(corner);
+        checkedBox.setColor(palette.accent);
+
+        android.graphics.drawable.Drawable checkIcon = androidx.core.content.ContextCompat.getDrawable(ctx, R.drawable.ic_check);
+        android.graphics.drawable.Drawable checked;
+        if (checkIcon != null) {
+            checkIcon = androidx.core.graphics.drawable.DrawableCompat.wrap(checkIcon.mutate());
+            androidx.core.graphics.drawable.DrawableCompat.setTintMode(checkIcon, android.graphics.PorterDuff.Mode.SRC_IN);
+            androidx.core.graphics.drawable.DrawableCompat.setTint(checkIcon, onAccent);
+            android.graphics.drawable.LayerDrawable layer = new android.graphics.drawable.LayerDrawable(
+                    new android.graphics.drawable.Drawable[]{checkedBox, checkIcon});
+            layer.setLayerInset(1, checkInset, checkInset, checkInset, checkInset);
+            layer.setBounds(0, 0, size, size);
+            checked = layer;
+        } else {
+            checkedBox.setBounds(0, 0, size, size);
+            checked = checkedBox;
+        }
+
+        android.graphics.drawable.GradientDrawable unchecked = new android.graphics.drawable.GradientDrawable();
+        unchecked.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+        unchecked.setSize(size, size);
+        unchecked.setCornerRadius(corner);
+        unchecked.setColor(Color.TRANSPARENT);
+        unchecked.setStroke(stroke, palette.getSecondaryTextColor());
+        unchecked.setBounds(0, 0, size, size);
+
+        android.graphics.drawable.StateListDrawable sld = new android.graphics.drawable.StateListDrawable();
+        sld.addState(new int[]{android.R.attr.state_checked}, checked);
+        sld.addState(new int[]{android.R.attr.state_activated}, checked);
+        sld.addState(new int[]{}, unchecked);
+        sld.setBounds(0, 0, size, size);
+        return sld;
+    }
+
+    /** Programmatic 22dp SeekBar knob with highlight fill and 3dp accent rim matching Widget.Nightjar.Slider. */
+    public static android.graphics.drawable.Drawable createThemedSeekKnob(
+            Context ctx, com.limelight.ui.AppThemePalette palette) {
+        int size = Math.max(1, Math.round(dpToPx(ctx, 22f)));
+        int stroke = Math.max(1, Math.round(dpToPx(ctx, 3f)));
+        android.graphics.drawable.GradientDrawable knob = new android.graphics.drawable.GradientDrawable();
+        knob.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        knob.setSize(size, size);
+        knob.setColor(palette.highlight);
+        knob.setStroke(stroke, palette.accent);
+        return knob;
+    }
+
+    /** Applies theme text, hint, selection highlight, 2dp cursor, and selection handle tints to an EditText. */
+    public static void applyEditTextTheme(android.widget.EditText et, com.limelight.ui.AppThemePalette palette) {
+        if (et == null || palette == null) return;
+        Context ctx = et.getContext();
+        et.setTextColor(palette.getPrimaryTextColor());
+        et.setHintTextColor(palette.getSecondaryTextColor());
+        et.setHighlightColor(com.limelight.ui.AppThemePalette.withAlphaInt(palette.accent, 0x55));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                android.graphics.drawable.GradientDrawable cursor = new android.graphics.drawable.GradientDrawable();
+                cursor.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                cursor.setCornerRadius(dpToPx(ctx, 1f));
+                cursor.setColor(palette.accent);
+                cursor.setSize(Math.max(2, Math.round(dpToPx(ctx, 2f))), -1);
+                et.setTextCursorDrawable(cursor);
+            } catch (Throwable ignored) {
+            }
+            try {
+                android.graphics.drawable.Drawable mid = et.getTextSelectHandle();
+                if (mid != null) {
+                    mid = androidx.core.graphics.drawable.DrawableCompat.wrap(mid.mutate());
+                    androidx.core.graphics.drawable.DrawableCompat.setTintMode(mid, android.graphics.PorterDuff.Mode.SRC_IN);
+                    androidx.core.graphics.drawable.DrawableCompat.setTint(mid, palette.accent);
+                    et.setTextSelectHandle(mid);
+                }
+                android.graphics.drawable.Drawable left = et.getTextSelectHandleLeft();
+                if (left != null) {
+                    left = androidx.core.graphics.drawable.DrawableCompat.wrap(left.mutate());
+                    androidx.core.graphics.drawable.DrawableCompat.setTintMode(left, android.graphics.PorterDuff.Mode.SRC_IN);
+                    androidx.core.graphics.drawable.DrawableCompat.setTint(left, palette.accent);
+                    et.setTextSelectHandleLeft(left);
+                }
+                android.graphics.drawable.Drawable right = et.getTextSelectHandleRight();
+                if (right != null) {
+                    right = androidx.core.graphics.drawable.DrawableCompat.wrap(right.mutate());
+                    androidx.core.graphics.drawable.DrawableCompat.setTintMode(right, android.graphics.PorterDuff.Mode.SRC_IN);
+                    androidx.core.graphics.drawable.DrawableCompat.setTint(right, palette.accent);
+                    et.setTextSelectHandleRight(right);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** Themes buttons inside a MaterialButtonToggleGroup with stateful active/inactive palette colors. */
+    public static void styleToggleGroup(
+            com.google.android.material.button.MaterialButtonToggleGroup group,
+            com.limelight.ui.AppThemePalette palette) {
+        int[][] states = new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}};
+        android.content.res.ColorStateList bgCsl = new android.content.res.ColorStateList(
+                states,
+                new int[]{com.limelight.ui.AppThemePalette.withAlphaInt(palette.accent, 0x48),
+                        palette.getFrostedCardTint(0x38121826)});
+        android.content.res.ColorStateList strokeCsl = new android.content.res.ColorStateList(
+                states,
+                new int[]{palette.highlight, palette.getCardRimColor()});
+        android.content.res.ColorStateList textCsl = new android.content.res.ColorStateList(
+                states,
+                new int[]{palette.highlight, palette.getPrimaryTextColor()});
+        android.content.res.ColorStateList rippleCsl = android.content.res.ColorStateList.valueOf(
+                com.limelight.ui.AppThemePalette.withAlphaInt(palette.accent, 0x33));
+        for (int i = 0; i < group.getChildCount(); i++) {
+            View child = group.getChildAt(i);
+            if (child instanceof com.google.android.material.button.MaterialButton) {
+                com.google.android.material.button.MaterialButton btn =
+                        (com.google.android.material.button.MaterialButton) child;
+                btn.setBackgroundTintList(bgCsl);
+                btn.setStrokeColor(strokeCsl);
+                btn.setTextColor(textCsl);
+                btn.setIconTint(textCsl);
+                btn.setRippleColor(rippleCsl);
+            }
+        }
+    }
+
     private static void tintDialogChildrenRecursive(View view, com.limelight.ui.AppThemePalette palette) {
         if (view == null || "oneui_dialog_blur_backdrop".equals(view.getTag())) return;
         int primaryText = palette.getPrimaryTextColor();
         int secondaryText = palette.getSecondaryTextColor();
         int accent = palette.getNeonAccent();
+        int onAccent = androidx.core.graphics.ColorUtils.calculateLuminance(palette.accent) > 0.45
+                ? 0xFF0B0E14 : 0xFFFFFFFF;
         android.content.res.ColorStateList checkTint = new android.content.res.ColorStateList(
                 new int[][]{
                         new int[]{android.R.attr.state_checked},
@@ -540,6 +724,25 @@ public class UiHelper {
 
         if (view instanceof com.google.android.material.chip.Chip) {
             com.limelight.ui.OneUiThemeApplier.styleChip((com.google.android.material.chip.Chip) view, palette);
+        } else if (view instanceof com.google.android.material.button.MaterialButtonToggleGroup) {
+            styleToggleGroup((com.google.android.material.button.MaterialButtonToggleGroup) view, palette);
+            return;
+        } else if (view instanceof com.google.android.material.textfield.TextInputLayout) {
+            com.google.android.material.textfield.TextInputLayout til =
+                    (com.google.android.material.textfield.TextInputLayout) view;
+            int[][] boxStates = new int[][]{
+                    new int[]{android.R.attr.state_focused},
+                    new int[]{android.R.attr.state_hovered},
+                    new int[]{}
+            };
+            android.content.res.ColorStateList boxColors = new android.content.res.ColorStateList(boxStates, new int[]{
+                    palette.accent, palette.highlight, palette.getCardRimColor()
+            });
+            til.setBoxStrokeColorStateList(boxColors);
+            til.setHintTextColor(android.content.res.ColorStateList.valueOf(palette.highlight));
+            til.setDefaultHintTextColor(android.content.res.ColorStateList.valueOf(secondaryText));
+            til.setCursorColor(android.content.res.ColorStateList.valueOf(palette.accent));
+            applyEditTextTheme(til.getEditText(), palette);
         } else if (view instanceof com.google.android.material.progressindicator.BaseProgressIndicator<?>) {
             com.google.android.material.progressindicator.BaseProgressIndicator<?> pi =
                     (com.google.android.material.progressindicator.BaseProgressIndicator<?>) view;
@@ -561,43 +764,26 @@ public class UiHelper {
         } else if (view instanceof android.widget.CheckedTextView) {
             android.widget.CheckedTextView ctv = (android.widget.CheckedTextView) view;
             ctv.setTextColor(checkedTextTint);
-            ctv.setCheckMarkTintMode(android.graphics.PorterDuff.Mode.SRC_IN);
-            ctv.setCheckMarkTintList(checkTint);
-            androidx.core.widget.TextViewCompat.setCompoundDrawableTintMode(ctv, android.graphics.PorterDuff.Mode.SRC_IN);
-            androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(ctv, checkTint);
-
-            android.graphics.drawable.Drawable cm = ctv.getCheckMarkDrawable();
-            if (cm != null) {
-                cm = androidx.core.graphics.drawable.DrawableCompat.wrap(cm.mutate());
-                androidx.core.graphics.drawable.DrawableCompat.setTintMode(cm, android.graphics.PorterDuff.Mode.SRC_IN);
-                androidx.core.graphics.drawable.DrawableCompat.setTintList(cm, checkTint);
-                ctv.setCheckMarkDrawable(cm);
-            }
-            android.graphics.drawable.Drawable[] rel = ctv.getCompoundDrawablesRelative();
-            boolean hasRel = false;
-            for (int i = 0; i < rel.length; i++) {
-                if (rel[i] != null) {
-                    hasRel = true;
-                    rel[i] = androidx.core.graphics.drawable.DrawableCompat.wrap(rel[i].mutate());
-                    androidx.core.graphics.drawable.DrawableCompat.setTintMode(rel[i], android.graphics.PorterDuff.Mode.SRC_IN);
-                    androidx.core.graphics.drawable.DrawableCompat.setTintList(rel[i], checkTint);
-                }
-            }
-            if (hasRel) {
-                ctv.setCompoundDrawablesRelativeWithIntrinsicBounds(rel[0], rel[1], rel[2], rel[3]);
+            boolean isMultiChoice = view.getParent() instanceof android.widget.ListView
+                    && ((android.widget.ListView) view.getParent()).getChoiceMode()
+                        == android.widget.ListView.CHOICE_MODE_MULTIPLE;
+            android.graphics.drawable.Drawable indicator = isMultiChoice
+                    ? createThemedCheckboxDrawable(ctv.getContext(), palette)
+                    : createThemedRadioDrawable(ctv.getContext(), palette);
+            if (ctv.getCheckMarkDrawable() != null) {
+                ctv.setCheckMarkTintList(null);
+                ctv.setCheckMarkDrawable(indicator);
             } else {
-                android.graphics.drawable.Drawable[] abs = ctv.getCompoundDrawables();
-                boolean hasAbs = false;
-                for (int i = 0; i < abs.length; i++) {
-                    if (abs[i] != null) {
-                        hasAbs = true;
-                        abs[i] = androidx.core.graphics.drawable.DrawableCompat.wrap(abs[i].mutate());
-                        androidx.core.graphics.drawable.DrawableCompat.setTintMode(abs[i], android.graphics.PorterDuff.Mode.SRC_IN);
-                        androidx.core.graphics.drawable.DrawableCompat.setTintList(abs[i], checkTint);
+                android.graphics.drawable.Drawable[] rel = ctv.getCompoundDrawablesRelative();
+                if (rel[0] != null) {
+                    androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(ctv, null);
+                    ctv.setCompoundDrawablesRelativeWithIntrinsicBounds(indicator, rel[1], rel[2], rel[3]);
+                } else {
+                    android.graphics.drawable.Drawable[] abs = ctv.getCompoundDrawables();
+                    if (abs[0] != null) {
+                        androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(ctv, null);
+                        ctv.setCompoundDrawablesWithIntrinsicBounds(indicator, abs[1], abs[2], abs[3]);
                     }
-                }
-                if (hasAbs) {
-                    ctv.setCompoundDrawablesWithIntrinsicBounds(abs[0], abs[1], abs[2], abs[3]);
                 }
             }
         } else if (view instanceof androidx.appcompat.widget.SwitchCompat) {
@@ -620,29 +806,43 @@ public class UiHelper {
             if (cb instanceof com.google.android.material.radiobutton.MaterialRadioButton) {
                 ((com.google.android.material.radiobutton.MaterialRadioButton) cb).setUseMaterialThemeColors(false);
             } else if (cb instanceof com.google.android.material.checkbox.MaterialCheckBox) {
-                ((com.google.android.material.checkbox.MaterialCheckBox) cb).setUseMaterialThemeColors(false);
+                com.google.android.material.checkbox.MaterialCheckBox mcb =
+                        (com.google.android.material.checkbox.MaterialCheckBox) cb;
+                mcb.setUseMaterialThemeColors(false);
+                mcb.setButtonIconTintList(android.content.res.ColorStateList.valueOf(onAccent));
             }
             cb.setTextColor(checkedTextTint);
             androidx.core.widget.CompoundButtonCompat.setButtonTintMode(cb, android.graphics.PorterDuff.Mode.SRC_IN);
             androidx.core.widget.CompoundButtonCompat.setButtonTintList(cb, checkTint);
+            if (androidx.core.widget.CompoundButtonCompat.getButtonDrawable(cb) == null
+                    && cb.getCompoundDrawablesRelative()[0] != null) {
+                androidx.core.widget.TextViewCompat.setCompoundDrawableTintMode(cb, android.graphics.PorterDuff.Mode.SRC_IN);
+                androidx.core.widget.TextViewCompat.setCompoundDrawableTintList(cb, checkTint);
+            }
         } else if (view instanceof com.google.android.material.slider.Slider) {
-            com.google.android.material.slider.Slider sl = (com.google.android.material.slider.Slider) view;
-            sl.setThumbTintList(android.content.res.ColorStateList.valueOf(palette.highlight));
-            sl.setTrackActiveTintList(android.content.res.ColorStateList.valueOf(palette.accent));
-            sl.setTrackInactiveTintList(android.content.res.ColorStateList.valueOf(
-                    (0x44 << 24) | (secondaryText & 0x00FFFFFF)));
-            sl.setHaloTintList(android.content.res.ColorStateList.valueOf(
-                    (0x55 << 24) | (palette.accent & 0x00FFFFFF)));
+            if (view instanceof com.limelight.ui.GlassSlider) {
+                ((com.limelight.ui.GlassSlider) view).refreshTheme();
+            } else {
+                com.google.android.material.slider.Slider sl = (com.google.android.material.slider.Slider) view;
+                android.content.res.ColorStateList accentCsl = android.content.res.ColorStateList.valueOf(palette.accent);
+                sl.setThumbTintList(android.content.res.ColorStateList.valueOf(palette.highlight));
+                sl.setThumbStrokeColor(accentCsl);
+                sl.setTrackActiveTintList(accentCsl);
+                sl.setTrackInactiveTintList(android.content.res.ColorStateList.valueOf(
+                        (0x44 << 24) | (secondaryText & 0x00FFFFFF)));
+                sl.setHaloTintList(android.content.res.ColorStateList.valueOf(
+                        (0x55 << 24) | (palette.accent & 0x00FFFFFF)));
+            }
         } else if (view instanceof android.widget.SeekBar) {
             android.widget.SeekBar sb = (android.widget.SeekBar) view;
             sb.setProgressTintList(android.content.res.ColorStateList.valueOf(palette.accent));
-            sb.setThumbTintList(android.content.res.ColorStateList.valueOf(palette.highlight));
+            sb.setThumbTintList(null);
+            sb.setThumb(createThemedSeekKnob(sb.getContext(), palette));
             sb.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(
                     (0x44 << 24) | (secondaryText & 0x00FFFFFF)));
         } else if (view instanceof android.widget.EditText) {
             android.widget.EditText et = (android.widget.EditText) view;
-            et.setTextColor(primaryText);
-            et.setHintTextColor(secondaryText);
+            applyEditTextTheme(et, palette);
             et.setBackgroundTintList(android.content.res.ColorStateList.valueOf(accent));
         } else if (view instanceof android.widget.TextView && !(view instanceof android.widget.Button)) {
             android.widget.TextView tv = (android.widget.TextView) view;

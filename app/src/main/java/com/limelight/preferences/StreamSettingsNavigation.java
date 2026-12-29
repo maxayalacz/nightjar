@@ -457,6 +457,10 @@ final class StreamSettingsNavigation {
         androidx.core.widget.TextViewCompat.setTextAppearance(text, R.style.TextAppearance_Nightjar_Body);
         text.setTextColor(ink);
         text.setHintTextColor(hint);
+        if (text instanceof android.widget.EditText && !com.limelight.ui.AppTheme.isHighContrast(activity)) {
+            com.limelight.utils.UiHelper.applyEditTextTheme(
+                    (android.widget.EditText) text, com.limelight.ui.AppThemePalette.getCurrent(activity));
+        }
         searchView.setQueryHint(activity.getString(R.string.settings_search_hint));
         searchView.setQuery(activity.searchQuery, false);
         searchView.clearFocus();

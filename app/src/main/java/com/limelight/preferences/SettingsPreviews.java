@@ -217,7 +217,10 @@ final class SettingsPreviews {
                 card.show(null, kind, states[index]);
                 if (index == selected) {
                     card.setChosen(true);
-                    name.setTextColor(MaterialColors.getColor(context, R.attr.glassOnSelected, name.getCurrentTextColor()));
+                    int selectedInk = com.limelight.ui.AppTheme.isHighContrast(context)
+                            ? MaterialColors.getColor(context, R.attr.glassOnSelected, name.getCurrentTextColor())
+                            : com.limelight.ui.AppThemePalette.getCurrent(context).highlight;
+                    name.setTextColor(selectedInk);
                     first = card;
                 }
                 card.setStateListAnimator(Motion.press(context));

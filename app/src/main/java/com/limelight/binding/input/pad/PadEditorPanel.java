@@ -307,6 +307,7 @@ final class PadEditorPanel {
 
         for (Slider s : new Slider[] {opacity, reach}) {
             s.setThumbTintList(accentCsl);
+            s.setThumbStrokeColor(accentCsl);
             s.setTrackActiveTintList(accentCsl);
             s.setTrackInactiveTintList(dividerCsl);
             s.setHaloTintList(haloCsl);

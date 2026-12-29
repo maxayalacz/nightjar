@@ -214,13 +214,21 @@ public final class RowPage {
         RadioButton radio = (RadioButton) inflater.inflate(R.layout.settings_radio, radios, false);
         radio.setId(View.generateViewId());
         radio.setText(name);
+        if (radio instanceof com.google.android.material.radiobutton.MaterialRadioButton) {
+            ((com.google.android.material.radiobutton.MaterialRadioButton) radio).setUseMaterialThemeColors(false);
+        }
         // A button's own mark stands on the row's edge whatever its padding: as the text's icon it stands on every row's inset.
-        android.graphics.drawable.Drawable mark = CompoundButtonCompat.getButtonDrawable(radio);
+        android.graphics.drawable.Drawable mark = !com.limelight.ui.AppTheme.isHighContrast(context)
+                ? com.limelight.utils.UiHelper.createThemedRadioDrawable(
+                        context, com.limelight.ui.AppThemePalette.getCurrent(context))
+                : CompoundButtonCompat.getButtonDrawable(radio);
         if (mark != null) {
-            android.content.res.ColorStateList tint = CompoundButtonCompat.getButtonTintList(radio);
+            android.content.res.ColorStateList tint = com.limelight.ui.AppTheme.isHighContrast(context)
+                    ? CompoundButtonCompat.getButtonTintList(radio)
+                    : null;
             radio.setButtonDrawable(null);
             radio.setCompoundDrawablesRelativeWithIntrinsicBounds(mark, null, null, null);
-            if (tint != null) TextViewCompat.setCompoundDrawableTintList(radio, tint);
+            TextViewCompat.setCompoundDrawableTintList(radio, tint);
         }
         radios.addView(radio);
         if (checked) radios.check(radio.getId());
