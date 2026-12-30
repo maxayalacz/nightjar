@@ -219,6 +219,7 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
         // 4-corner rounded dock in wide/landscape; top-only rounded bottom sheet in upright portrait.
         float[] radii = sheet ? StreamPanelBlur.topRadii(r) : StreamPanelBlur.uniformRadii(r);
         glass.setRadii(radii);
+        if (surface != null) surface.updateRadii(radii);
         int side = res.getDimensionPixelSize(tight ? R.dimen.control_center_pad_tight : R.dimen.control_center_pad);
         int topPad = res.getDimensionPixelSize(tight ? R.dimen.control_center_pad_top_tight : R.dimen.control_center_pad_top);
         int bottomPad = sheet ? Math.max(side, frame.bottomInset() + spacing) : side;
@@ -611,7 +612,6 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
         panel.post(() -> {
             View focus = getCurrentFocus();
             boolean onRail = railFocused();
-            surface.bake();
             assemble();
             if (onRail) focusRail();
             else if (focus != null && focus.isAttachedToWindow()) focus.requestFocus();

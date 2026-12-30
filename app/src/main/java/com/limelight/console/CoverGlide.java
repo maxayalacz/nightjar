@@ -125,7 +125,7 @@ final class CoverGlide {
         float radius = radius(home) * from.width() / Math.max(1, frame.getWidth());
         if (running != null) running.end();
         gone = key;
-        carry(new Carried(key, art, from, radius, 1f, sharp, wide, covers.artKey(covers.coverHost(pc, app, game.source), app)));
+        carry(new Carried(key, art, from, radius, 1f, sharp, wide, covers.coverStageKey(covers.coverHost(pc, app, game.source), app)));
         return true;
     }
 

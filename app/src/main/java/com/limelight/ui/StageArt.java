@@ -210,18 +210,32 @@ public final class StageArt extends View {
         invalidate();
     }
 
-    /** Extracts a balanced dominant glass tint color from game artwork (safe on any bitmap). */
+    /** Extracts a balanced dominant glass tint color from game artwork (safe on HARDWARE and software bitmaps). */
     static int extractDominantColor(@Nullable Bitmap source, int fallbackColor, boolean lightTheme) {
         if (source == null || source.isRecycled() || source.getWidth() <= 0 || source.getHeight() <= 0) {
             return fallbackColor | 0xFF000000;
         }
+        Bitmap readable = source;
+        Bitmap copied = null;
         Bitmap thumb = null;
         try {
-            thumb = (source.getWidth() <= DOMINANT_THUMB && source.getHeight() <= DOMINANT_THUMB)
-                    ? source
-                    : Bitmap.createScaledBitmap(source, DOMINANT_THUMB, DOMINANT_THUMB, true);
-            int w = thumb.getWidth();
-            int h = thumb.getHeight();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && source.getConfig() == Bitmap.Config.HARDWARE) {
+                copied = source.copy(Bitmap.Config.ARGB_8888, false);
+                if (copied == null) {
+                    return fallbackColor | 0xFF000000;
+                }
+                readable = copied;
+            }
+            int w = Math.max(1, Math.min(DOMINANT_THUMB, readable.getWidth()));
+            int h = Math.max(1, Math.min(DOMINANT_THUMB, readable.getHeight()));
+            thumb = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Paint samplePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+            new Canvas(thumb).drawBitmap(
+                    readable,
+                    new Rect(0, 0, readable.getWidth(), readable.getHeight()),
+                    new Rect(0, 0, w, h),
+                    samplePaint);
             int[] pixels = new int[w * h];
             thumb.getPixels(pixels, 0, w, 0, 0, w, h);
 
@@ -241,13 +255,14 @@ public final class StageArt extends View {
                 Color.RGBToHSV(r, g, b, hsv);
                 float sat = hsv[1];
                 float val = hsv[2];
-                float wAll = 0.25f + 2.5f * sat * (1f - Math.abs(2f * val - 1f));
+                float chroma = sat * val;
+                float wAll = 0.25f + 2.5f * chroma;
                 totalWeight += wAll;
                 sumR += r * wAll;
                 sumG += g * wAll;
                 sumB += b * wAll;
 
-                if (sat >= 0.14f) {
+                if (sat >= 0.14f && val >= 0.12f) {
                     int bin = Math.min(bins - 1, Math.max(0, (int) (hsv[0] / (360f / bins))));
                     binWeight[bin] += wAll;
                     binR[bin] += r * wAll;
@@ -282,18 +297,21 @@ public final class StageArt extends View {
             }
 
             Color.colorToHSV(chosen, hsv);
-            hsv[1] = Math.min(hsv[1], 0.72f);
+            hsv[1] = Math.min(hsv[1], 0.78f);
             if (lightTheme) {
-                hsv[2] = Math.max(0.35f, Math.min(0.80f, hsv[2]));
+                hsv[2] = Math.max(0.35f, Math.min(0.82f, hsv[2]));
             } else {
-                hsv[2] = Math.max(0.24f, Math.min(0.72f, hsv[2]));
+                hsv[2] = Math.max(0.28f, Math.min(0.76f, hsv[2]));
             }
             return Color.HSVToColor(hsv) | 0xFF000000;
         } catch (RuntimeException | OutOfMemoryError ignored) {
             return fallbackColor | 0xFF000000;
         } finally {
-            if (thumb != null && thumb != source && !thumb.isRecycled()) {
+            if (thumb != null && !thumb.isRecycled()) {
                 thumb.recycle();
+            }
+            if (copied != null && !copied.isRecycled()) {
+                copied.recycle();
             }
         }
     }
@@ -372,9 +390,16 @@ public final class StageArt extends View {
         WORKER.execute(() -> {
             Bitmap baked;
             int dominant;
+            Bitmap sw = null;
             try {
-                baked = ready != null ? ready : BackdropBlur.ambient(source, canvasColor, size[0], size[1], sigma, strength);
-                dominant = cachedDom != null ? cachedDom : extractDominantColor(source, fallbackTint, lightTheme);
+                Bitmap readable = source;
+                if (source != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                        && source.getConfig() == Bitmap.Config.HARDWARE) {
+                    sw = source.copy(Bitmap.Config.ARGB_8888, false);
+                    if (sw != null) readable = sw;
+                }
+                baked = ready != null ? ready : BackdropBlur.ambient(readable, canvasColor, size[0], size[1], sigma, strength);
+                dominant = cachedDom != null ? cachedDom : extractDominantColor(readable, fallbackTint, lightTheme);
             } catch (RuntimeException | OutOfMemoryError e) {
                 com.limelight.LimeLog.warning("No ambient for the stage: " + e);
                 // The last game's picture must not stand behind this one's name.
@@ -382,6 +407,10 @@ public final class StageArt extends View {
                     if (key.equals(wanted)) swap(null, animate);
                 });
                 return;
+            } finally {
+                if (sw != null && sw != source && !sw.isRecycled()) {
+                    sw.recycle();
+                }
             }
             main.post(() -> {
                 AMBIENTS.put(bakeKey, baked);

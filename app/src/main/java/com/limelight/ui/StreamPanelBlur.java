@@ -74,6 +74,7 @@ final class StreamPanelBlur {
     private volatile boolean inFlight = false;
     private volatile boolean animating = false;
     private volatile boolean batterySaver = false;
+    private volatile boolean hasSeenNonBlackFrame = false;
     private volatile int consecutiveFailures = 0;
     private volatile int blurPct;
     private volatile int blurRadius;
@@ -241,6 +242,7 @@ final class StreamPanelBlur {
             return;
         }
         running = true;
+        hasSeenNonBlackFrame = false;
         consecutiveFailures = 0;
         workerThread = new HandlerThread("StreamPanelBlurThread");
         workerThread.start();
@@ -253,6 +255,7 @@ final class StreamPanelBlur {
         running = false;
         inFlight = false;
         animating = false;
+        hasSeenNonBlackFrame = false;
         consecutiveFailures = 0;
         mainHandler.removeCallbacks(captureTick);
         mainHandler.removeCallbacks(invalidateTargetsRunnable);
@@ -500,6 +503,15 @@ final class StreamPanelBlur {
                     inFlight = false;
                     return;
                 }
+                if (!hasSeenNonBlackFrame && isLikelyBlackFrame(target)) {
+                    consecutiveFailures++;
+                    if (consecutiveFailures == 3) {
+                        mainHandler.post(invalidateTargetsRunnable);
+                    }
+                    inFlight = false;
+                    return;
+                }
+                hasSeenNonBlackFrame = true;
                 int radius = blurRadius;
                 if (radius > 0) {
                     UiHelper.fastBoxBlur(target, radius, scratchPix, scratchTmp);
@@ -520,6 +532,26 @@ final class StreamPanelBlur {
         }
     }
 
+    /** Samples a 5x5 grid across {@code bmp} and returns true if every sampled pixel is RGB black. */
+    static boolean isLikelyBlackFrame(@Nullable Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return true;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w <= 0 || h <= 0) return true;
+        for (int gy = 0; gy < 5; gy++) {
+            int y = (int) ((gy + 0.5f) * h / 5f);
+            if (y >= h) y = h - 1;
+            for (int gx = 0; gx < 5; gx++) {
+                int x = (int) ((gx + 0.5f) * w / 5f);
+                if (x >= w) x = w - 1;
+                if ((bmp.getPixel(x, y) & 0x00FFFFFF) != 0) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /** Drawable wrapper rendering {@link StreamPanelBlur} with arbitrary 8-float per-corner radii. */
     static final class BackdropDrawable extends Drawable {
         private final Context context;
@@ -527,6 +559,7 @@ final class StreamPanelBlur {
         private final boolean dialogSurface;
         private final RectF rectF = new RectF();
         private float[] radii;
+        private boolean windowBlurActive;
         private WeakReference<View> hostRef;
 
         BackdropDrawable(@NonNull Context context, @NonNull StreamPanelBlur blur,
@@ -537,13 +570,24 @@ final class StreamPanelBlur {
             this.radii = Arrays.copyOf(radii, 8);
         }
 
+        void setWindowBlurActive(boolean active) {
+            if (this.windowBlurActive == active) return;
+            this.windowBlurActive = active;
+            View host = hostRef != null ? hostRef.get() : null;
+            if (host != null) {
+                if (active) blur.unregisterTarget(host);
+                else blur.registerTarget(host);
+            }
+            invalidateSelf();
+        }
+
         void attachView(@Nullable View view) {
             View old = hostRef != null ? hostRef.get() : null;
             if (old != null && old != view) {
                 blur.unregisterTarget(old);
             }
             hostRef = view == null ? null : new WeakReference<>(view);
-            if (view != null) {
+            if (view != null && !windowBlurActive) {
                 blur.registerTarget(view);
             }
         }
@@ -570,6 +614,10 @@ final class StreamPanelBlur {
             Rect b = getBounds();
             if (b.isEmpty()) return;
             rectF.set(b);
+            if (windowBlurActive) {
+                blur.drawTintOnly(canvas, context, rectF, radii, dialogSurface, AppTheme.isHighContrast(context));
+                return;
+            }
             View host = hostRef != null ? hostRef.get() : null;
             blur.drawBackdrop(canvas, host, context, rectF, radii, dialogSurface, AppTheme.isHighContrast(context));
         }

@@ -181,7 +181,18 @@ public final class PortalQuickMenu {
         int blurPx = StreamPanelBlur.windowBlurRadiusPx(activity);
         if (blurPx <= 0 || !MenuBlurWindow.systemSwitch(activity)) return;
         try {
-            blurWindow = MenuBlurWindow.open(activity, blurPx, StreamPanelBlur.uniformRadii(cardRadiusPx));
+            blurWindow = MenuBlurWindow.open(activity, blurPx, StreamPanelBlur.uniformRadii(cardRadiusPx), enabled -> {
+                if (!Boolean.FALSE.equals(enabled)) return;
+                uiHandler.post(() -> {
+                    if (dismissing || blurWindow == null) return;
+                    closeWindowBlur();
+                    if (quickMenuCard != null) {
+                        blurController.registerTarget(quickMenuCard);
+                        blurController.onBatterySaverChanged();
+                        quickMenuCard.invalidate();
+                    }
+                });
+            });
         } catch (RuntimeException e) {
             blurWindow = null;
         }
@@ -808,18 +819,31 @@ public final class PortalQuickMenu {
         quickCardLp.gravity = Gravity.CENTER;
         overlayRoot.addView(quickMenuCard, quickCardLp);
 
+        quickMenuCard.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (l != ol || t != ot || r != or || b != ob) {
+                scrimView.invalidate();
+                placeWindowBlur();
+            }
+        });
+
         dialog.setContentView(overlayRoot);
 
         Window window = dialog.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.setGravity(Gravity.FILL);
             window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+            androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false);
+            window.setStatusBarColor(Color.TRANSPARENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
             WindowManager.LayoutParams lp = window.getAttributes();
             lp.dimAmount = 0f;
             lp.flags |= WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                lp.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             }
             window.setAttributes(lp);
             View decor = window.getDecorView();

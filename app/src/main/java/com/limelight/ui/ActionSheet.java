@@ -41,6 +41,11 @@ public final class ActionSheet extends BottomSheetDialog {
     private boolean pageBlurAsked;
     private StreamPanelBlur streamBlur;
     private StreamPanelBlur.BackdropDrawable streamBackdrop;
+    private MenuBlurWindow streamMenuBlurWindow;
+    private android.view.View streamBlurTarget;
+    private android.view.ViewTreeObserver.OnPreDrawListener streamBlurPreDraw;
+    private android.view.View.OnLayoutChangeListener streamBlurLayout;
+    private final int[] streamBlurLoc = new int[2];
     private PanelFrame frame;
     private android.view.View firstAction;
     private Runnable backHandler;
@@ -210,9 +215,40 @@ public final class ActionSheet extends BottomSheetDialog {
         if (owner != null && (owner.isFinishing() || owner.isDestroyed())) {
             return;
         }
+        boolean overStream = StreamGlass.overStream(getContext()) || (owner instanceof StreamWindow);
+        if (!isShowing() && overStream && owner != null && !PortalBackgroundHelper.isRobolectric()
+                && streamMenuBlurWindow == null) {
+            int blurPx = StreamPanelBlur.windowBlurRadiusPx(owner);
+            if (blurPx > 0 && MenuBlurWindow.systemSwitch(owner)) {
+                float[] initialRadii = StreamPanelBlur.uniformRadii(
+                        getContext().getResources().getDimension(R.dimen.nj_radius_sheet));
+                try {
+                    streamMenuBlurWindow = MenuBlurWindow.open(owner, blurPx, initialRadii, enabled -> {
+                        if (!Boolean.FALSE.equals(enabled)) return;
+                        body.post(() -> {
+                            if (streamMenuBlurWindow == null) return;
+                            detachStreamMenuBlurWindow();
+                            if (streamBackdrop != null) {
+                                streamBackdrop.setWindowBlurActive(false);
+                            }
+                            if (streamBlur != null && streamBlur.isBlurActive()) {
+                                streamBlur.start();
+                            }
+                        });
+                    });
+                } catch (RuntimeException e) {
+                    streamMenuBlurWindow = null;
+                }
+            }
+        }
         StreamWindow.stand(getWindow(), owner);
         leaving = false;
-        super.show();
+        try {
+            super.show();
+        } catch (RuntimeException e) {
+            detachStreamMenuBlurWindow();
+            throw e;
+        }
         InterfaceSounds.opened(getContext());
     }
 
@@ -608,15 +644,84 @@ public final class ActionSheet extends BottomSheetDialog {
         if (!content.isInTouchMode() && firstAction != null) firstAction.requestFocus();
     }
 
+    private void syncStreamMenuBlurWindow() {
+        if (streamMenuBlurWindow == null || streamBlurTarget == null || !streamBlurTarget.isAttachedToWindow()) {
+            return;
+        }
+        int w = streamBlurTarget.getWidth();
+        int h = streamBlurTarget.getHeight();
+        if (w <= 0 || h <= 0) return;
+        streamBlurTarget.getLocationOnScreen(streamBlurLoc);
+        streamMenuBlurWindow.cover(streamBlurLoc[0], streamBlurLoc[1], w, h);
+    }
+
+    private void detachStreamMenuBlurWindow() {
+        if (streamBlurTarget != null) {
+            if (streamBlurLayout != null) {
+                streamBlurTarget.removeOnLayoutChangeListener(streamBlurLayout);
+            }
+            if (streamBlurPreDraw != null) {
+                android.view.ViewTreeObserver vto = streamBlurTarget.getViewTreeObserver();
+                if (vto.isAlive()) {
+                    vto.removeOnPreDrawListener(streamBlurPreDraw);
+                }
+            }
+            streamBlurTarget = null;
+        }
+        streamBlurLayout = null;
+        streamBlurPreDraw = null;
+        if (streamMenuBlurWindow != null) {
+            MenuBlurWindow open = streamMenuBlurWindow;
+            streamMenuBlurWindow = null;
+            open.close();
+        }
+    }
+
     private android.graphics.drawable.Drawable createSheetBackground(android.view.View target, float[] radii) {
         android.app.Activity owner = getOwnerActivity();
         boolean overStream = StreamGlass.overStream(getContext()) || (owner instanceof StreamWindow);
         if (overStream && owner != null && !PortalBackgroundHelper.isRobolectric()) {
-            stopStreamBlur();
+            if (streamBackdrop != null) {
+                streamBackdrop.detach();
+                streamBackdrop = null;
+            }
+            if (streamBlur != null) {
+                streamBlur.stop();
+                streamBlur = null;
+            }
             streamBlur = new StreamPanelBlur(owner);
             streamBackdrop = new StreamPanelBlur.BackdropDrawable(getContext(), streamBlur, radii, true);
-            streamBackdrop.attachView(target);
-            if (streamBlur.isBlurActive()) streamBlur.start();
+            if (streamMenuBlurWindow != null) {
+                streamMenuBlurWindow.updateRadii(radii);
+                streamBackdrop.setWindowBlurActive(true);
+                streamBackdrop.attachView(target);
+                if (getWindow() != null) {
+                    getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+                    getWindow().setDimAmount(0f);
+                }
+                if (streamBlurTarget != null) {
+                    if (streamBlurLayout != null) streamBlurTarget.removeOnLayoutChangeListener(streamBlurLayout);
+                    if (streamBlurPreDraw != null) {
+                        android.view.ViewTreeObserver oldVto = streamBlurTarget.getViewTreeObserver();
+                        if (oldVto.isAlive()) oldVto.removeOnPreDrawListener(streamBlurPreDraw);
+                    }
+                }
+                streamBlurTarget = target;
+                streamBlurLayout = (v, l, t, r, b, ol, ot, or, ob) -> syncStreamMenuBlurWindow();
+                streamBlurPreDraw = () -> {
+                    syncStreamMenuBlurWindow();
+                    return true;
+                };
+                target.addOnLayoutChangeListener(streamBlurLayout);
+                android.view.ViewTreeObserver vto = target.getViewTreeObserver();
+                if (vto.isAlive()) {
+                    vto.addOnPreDrawListener(streamBlurPreDraw);
+                }
+                syncStreamMenuBlurWindow();
+            } else {
+                streamBackdrop.attachView(target);
+                if (streamBlur.isBlurActive()) streamBlur.start();
+            }
             return streamBackdrop;
         }
         boolean squareBottom = radii[4] <= 0f;
@@ -628,6 +733,7 @@ public final class ActionSheet extends BottomSheetDialog {
     }
 
     private void stopStreamBlur() {
+        detachStreamMenuBlurWindow();
         if (streamBackdrop != null) {
             streamBackdrop.detach();
             streamBackdrop = null;

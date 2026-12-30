@@ -85,8 +85,11 @@ final class StagePicture {
     void arrive(CoverGlide.Carried cover, String title) {
         com.limelight.ui.ArtFit.show(stage.coverImage(), cover.art);
         stage.coverText().setVisibility(android.view.View.GONE);
-        stage.showCover(cover.sharp || com.limelight.ui.StageArt.isPortalFrostedBannerEnabled(stage.getContext()));
-        if (cover.wide != null) stage.art().show(cover.key + ":wide", cover.wide, null, title, false);
+        boolean alwaysCover = com.limelight.ui.StageArt.isPortalFrostedBannerEnabled(stage.getContext());
+        boolean chosen = com.limelight.grid.assets.ChosenPictures.isChosen(cover.artKey);
+        boolean preferCover = alwaysCover || chosen;
+        stage.showCover(cover.sharp || alwaysCover || chosen);
+        if (!preferCover && cover.wide != null) stage.art().show(cover.key + ":wide", cover.wide, null, title, false);
         else stage.art().show(cover.key + ":" + cover.artKey + ":cover", null, cover.art, title, false);
     }
 
@@ -117,6 +120,9 @@ final class StagePicture {
         NvApp app = CoverLoaders.appOf(game.title, game.appId, game.source);
         ComputerDetails host = game.appId == 0 || loaders == null ? null : loaders.coverHost(pc, app, game.source);
         String artKey = loaders == null ? null : loaders.artKey(host, app);
+        boolean alwaysCover = com.limelight.ui.StageArt.isPortalFrostedBannerEnabled(stage.getContext());
+        boolean chosen = com.limelight.grid.assets.ChosenPictures.isChosen(artKey);
+        boolean ownTile = com.limelight.grid.assets.ChosenPictures.isOwnTile(artKey);
         if (boundWith != loaders || loaders == null || !Objects.equals(boundKey, artKey)) {
             boundWith = loaders;
             boundKey = artKey;
@@ -127,26 +133,47 @@ final class StagePicture {
             } else {
                 loaders.bind(host, app, stage.coverImage(), stage.coverText());
             }
-            if (loaders != null && artwork) askForWide(game, loaders, pc, app);
+            if (loaders != null && artwork && !chosen) askForWide(game, loaders, pc, app);
         }
-        Bitmap wide = loaders == null || !artwork ? null : loaders.heroArt().peek(pc, app, game.source);
-        Bitmap cover = loaders == null || wide != null ? null : loaders.peek(host, app);
-        Bitmap current = wide != null ? wide : cover;
+        Bitmap wide = loaders == null || !artwork || chosen ? null : loaders.heroArt().peek(pc, app, game.source);
+        Bitmap cover = loaders == null || ownTile || (!alwaysCover && !chosen && wide != null) ? null : loaders.peek(host, app);
+        Bitmap current = (alwaysCover || chosen) ? (cover != null ? cover : wide) : (wide != null ? wide : cover);
         stage.launchArt = current == null ? null : new GameLaunchArt(game, current);
-        boolean alwaysCover = com.limelight.ui.StageArt.isPortalFrostedBannerEnabled(stage.getContext());
-        stage.showCover(alwaysCover || (wide == null && !wideMayCome));
+        stage.showCover(alwaysCover || chosen || (wide == null && !wideMayCome));
         if (!artwork) {
             stage.art().clear(animate);
+            return;
+        }
+        if (ownTile) {
+            stage.art().show("tile:" + game.title, null, null, game.title, animate);
+            return;
+        }
+        if (alwaysCover || chosen) {
+            if (cover != null) {
+                String coverKey = loaders.coverStageKey(host, app);
+                stage.art().show(game.key + ":" + coverKey + ":cover", null, cover, game.title, animate);
+            } else if (loaders == null || loaders.lacksArt(host, app)) {
+                if (!chosen && wide != null) stage.art().show(game.key + ":wide", wide, null, game.title, animate);
+                else stage.art().show("tile:" + game.title, null, null, game.title, animate);
+            } else {
+                // Still loading: another game's picture does not stay behind this one's name.
+                stage.art().clear(animate);
+            }
             return;
         }
         if (wide != null) {
             stage.art().show(game.key + ":wide", wide, null, game.title, animate);
             return;
         }
-        if (cover != null) stage.art().show(game.key + ":" + artKey + ":cover", null, cover, game.title, animate);
-        else if (loaders == null || loaders.lacksArt(host, app)) stage.art().show("tile:" + game.title, null, null, game.title, animate);
-        // Still loading: another game's picture does not stay behind this one's name.
-        else stage.art().clear(animate);
+        if (cover != null) {
+            String coverKey = loaders.coverStageKey(host, app);
+            stage.art().show(game.key + ":" + coverKey + ":cover", null, cover, game.title, animate);
+        } else if (loaders == null || loaders.lacksArt(host, app)) {
+            stage.art().show("tile:" + game.title, null, null, game.title, animate);
+        } else {
+            // Still loading: another game's picture does not stay behind this one's name.
+            stage.art().clear(animate);
+        }
     }
 
     private void askForWide(Subject game, CoverLoaders loaders, ComputerDetails pc, NvApp app) {

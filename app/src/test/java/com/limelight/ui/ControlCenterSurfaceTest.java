@@ -404,4 +404,85 @@ public class ControlCenterSurfaceTest {
             signals.unlisten();
         }
     }
+
+    @Test
+    public void menuBlurWindowUpdatesUniformAndPerCornerRadiiCleanly() {
+        try (var controller = Robolectric.buildActivity(StreamGlassTest.Stream.class).setup().visible()) {
+            Activity activity = controller.get();
+            GlassTier.force(activity, GlassTier.LIVE);
+            try {
+                float[] uniform = StreamPanelBlur.uniformRadii(24f);
+                MenuBlurWindow blur = MenuBlurWindow.open(activity, 40, uniform);
+                assertNotNull(blur);
+                try {
+                    android.graphics.drawable.GradientDrawable outline =
+                            org.robolectric.util.ReflectionHelpers.getField(blur, "outlineDrawable");
+                    assertNotNull(outline);
+                    assertEquals("uniform radii must set single cornerRadius for API 31-33 Outline clipping",
+                            24f, outline.getCornerRadius(), 0.01f);
+
+                    float[] topOnly = StreamPanelBlur.topRadii(18f);
+                    blur.updateRadii(topOnly);
+                    float[] got = outline.getCornerRadii();
+                    assertNotNull(got);
+                    assertEquals(18f, got[0], 0.01f);
+                    assertEquals(0f, got[4], 0.01f);
+
+                    blur.updateRadii(StreamPanelBlur.uniformRadii(32f));
+                    assertEquals(32f, outline.getCornerRadius(), 0.01f);
+                } finally {
+                    blur.close();
+                }
+            } finally {
+                GlassTier.force(activity, null);
+            }
+        }
+    }
+
+    @Test
+    public void dockOnResizedPreservesLiveMenuBlurWindow() {
+        try (var controller = Robolectric.buildActivity(StreamGlassTest.Stream.class).setup().visible()) {
+            Activity activity = controller.get();
+            GlassTier.force(activity, GlassTier.LIVE);
+            try {
+                StreamMenu menu = build(activity);
+                menu.show();
+                settle();
+                ControlCenterSurface surface = menu.sheet().surface();
+                MenuBlurWindow blur = surface.blurWindow();
+                assertNotNull(blur);
+                assertEquals(ControlCenterModel.BLURRED, surface.kind());
+
+                float density = activity.getResources().getDisplayMetrics().density;
+                menu.sheet().onResized(Math.round(360 * density), Math.round(780 * density));
+                settle();
+                assertEquals("switching Dock -> Sheet must keep live blur", ControlCenterModel.BLURRED, surface.kind());
+                assertSame("MenuBlurWindow must remain open across resize", blur, surface.blurWindow());
+                assertTrue(blur.isShowing());
+
+                menu.sheet().onResized(Math.round(960 * density), Math.round(540 * density));
+                settle();
+                assertEquals("switching Sheet -> Dock must keep live blur", ControlCenterModel.BLURRED, surface.kind());
+                assertTrue(blur.isShowing());
+
+                menu.sheet().dismiss();
+                settle();
+            } finally {
+                GlassTier.force(activity, null);
+            }
+        }
+    }
+
+    @Test
+    public void streamPanelBlurDetectsLikelyBlackFrames() {
+        assertTrue(StreamPanelBlur.isLikelyBlackFrame(null));
+        android.graphics.Bitmap black = android.graphics.Bitmap.createBitmap(40, 40, android.graphics.Bitmap.Config.ARGB_8888);
+        black.eraseColor(android.graphics.Color.BLACK);
+        assertTrue(StreamPanelBlur.isLikelyBlackFrame(black));
+
+        android.graphics.Bitmap lit = android.graphics.Bitmap.createBitmap(40, 40, android.graphics.Bitmap.Config.ARGB_8888);
+        lit.eraseColor(android.graphics.Color.BLACK);
+        lit.setPixel(20, 20, android.graphics.Color.rgb(12, 34, 56));
+        assertFalse(StreamPanelBlur.isLikelyBlackFrame(lit));
+    }
 }

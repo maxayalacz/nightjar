@@ -33,6 +33,7 @@ final class MenuBlurWindow {
     private final WindowManager manager;
     private final Consumer<Boolean> listener;
     private final int radius;
+    private android.graphics.drawable.GradientDrawable outlineDrawable;
     /** How long the blur takes to rise to {@link #radius} once it lies under the panel; 0 shows it at once. */
     private final long riseMs;
     private final Handler riseHandler = new Handler(Looper.getMainLooper());
@@ -73,11 +74,33 @@ final class MenuBlurWindow {
      * which the system clips the blur to. It listens to nothing itself: {@link ControlCenterSurface} hears the system's switch.
      */
     static MenuBlurWindow open(Activity owner, int radius, float[] radii) {
+        return open(owner, radius, radii, null);
+    }
+
+    /** Same as {@link #open(Activity, int, float[])}, optionally listening for live cross-window blur toggles. */
+    static MenuBlurWindow open(Activity owner, int radius, float[] radii, Consumer<Boolean> onSwitch) {
         if (radius <= 0 || owner.isFinishing() || owner.isDestroyed() || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null;
         if (!AppThemePalette.isLiveBlurEffective(owner)) return null;
         if (com.limelight.preferences.PreferenceConfiguration.readPreferences(owner).blurAmountPercent <= 0) return null;
         int clampedRadius = Math.max(1, Math.min(180, radius));
-        return new MenuBlurWindow(owner, clampedRadius, null, radii);
+        return new MenuBlurWindow(owner, clampedRadius, onSwitch, radii);
+    }
+
+    static void applyOutlineRadii(android.graphics.drawable.GradientDrawable outline, float[] radii) {
+        if (radii == null || radii.length != 8) return;
+        float first = radii[0];
+        boolean uniform = true;
+        for (int i = 1; i < 8; i++) {
+            if (Math.abs(radii[i] - first) > 0.01f) {
+                uniform = false;
+                break;
+            }
+        }
+        if (uniform) {
+            outline.setCornerRadius(first);
+        } else {
+            outline.setCornerRadii(radii);
+        }
     }
 
     /**
@@ -114,8 +137,9 @@ final class MenuBlurWindow {
         if (radii != null) {
             // See-through, as the style's own: its only job is the outline the system clips the blur to.
             android.graphics.drawable.GradientDrawable outline = new android.graphics.drawable.GradientDrawable();
-            outline.setCornerRadii(radii);
+            applyOutlineRadii(outline, radii);
             outline.setColor(0x01000000);
+            outlineDrawable = outline;
             w.setBackgroundDrawable(outline);
         }
         w.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -175,6 +199,30 @@ final class MenuBlurWindow {
     private void setRadius(int value) {
         shownRadius = value;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.getWindow().setBackgroundBlurRadius(value);
+    }
+
+    /** Updates the corner radii used to clip the cross-window blur outline without recreating the window. */
+    void updateRadii(float[] radii) {
+        if (closed || radii == null || radii.length != 8) return;
+        Window w = window.getWindow();
+        if (outlineDrawable == null) {
+            outlineDrawable = new android.graphics.drawable.GradientDrawable();
+            outlineDrawable.setColor(0x01000000);
+            applyOutlineRadii(outlineDrawable, radii);
+            w.setBackgroundDrawable(outlineDrawable);
+        } else {
+            applyOutlineRadii(outlineDrawable, radii);
+            outlineDrawable.invalidateSelf();
+        }
+        w.getDecorView().invalidateOutline();
+    }
+
+    /** Updates the live blur radius immediately (e.g., when adjusting the Blur Amount slider). */
+    void updateRadius(int newRadius) {
+        if (closed || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return;
+        riseHandler.removeCallbacksAndMessages(null);
+        int clamped = Math.max(0, Math.min(180, newRadius));
+        setRadius(clamped);
     }
 
     /** Lies behind the panel at these screen pixels; a new page moves it with the panel's height. */

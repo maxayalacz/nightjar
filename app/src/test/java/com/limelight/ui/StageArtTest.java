@@ -312,6 +312,32 @@ public class StageArtTest {
 
     @Test
     @Config(qualifiers = "w960dp-h540dp-land-night-mdpi")
+    public void dominantColorExtractorWeightsBrightVividColorsAboveDarkGrey() {
+        int[][] cases = {
+            {Color.rgb(255, 0, 0), 0},     // pure red (val = 1.0)
+            {Color.rgb(0, 255, 255), 180}, // bright cyan (val = 1.0)
+            {Color.rgb(255, 255, 0), 60},  // bright yellow (val = 1.0)
+        };
+        for (int[] c : cases) {
+            Bitmap bmp = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888);
+            bmp.eraseColor(Color.rgb(20, 20, 22));
+            for (int y = 4; y < 16; y++) {
+                for (int x = 4; x < 16; x++) {
+                    bmp.setPixel(x, y, c[0]);
+                }
+            }
+            int dom = StageArt.extractDominantColor(bmp, Color.rgb(60, 60, 60), false);
+            float[] hsv = new float[3];
+            Color.colorToHSV(dom, hsv);
+            float diff = Math.abs(hsv[0] - c[1]);
+            if (diff > 180f) diff = 360f - diff;
+            assertTrue("expected hue near " + c[1] + " but got " + hsv[0] + " (sat=" + hsv[1] + ")", diff < 25f);
+            assertTrue("expected saturated tint, got sat=" + hsv[1], hsv[1] > 0.4f);
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-night-mdpi")
     public void frostedBannerCardLeavesExteriorTransparentAndComputesCardBounds() throws Exception {
         StageArt.setForcePortalBannerForTest(true);
         try (var controller = Robolectric.buildActivity(MotionTest.Screen.class).setup().visible()) {

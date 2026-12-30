@@ -149,6 +149,7 @@ public class ConsoleHomeActivity extends LibraryActivity {
         @Override public String uniqueId() { return feed.uniqueId(); }
         @Override public void onPictureChanged() {
             focus.submitKeepingFocus(model);
+            if (ambience != null) ambience.refresh();
             if (search != null) search.onModel();
         }
     });

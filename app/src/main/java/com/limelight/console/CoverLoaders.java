@@ -167,12 +167,28 @@ final class CoverLoaders {
 
     /** The cover if it is in memory now (never starts a load), else null. */
     Bitmap peek(ComputerDetails host, NvApp app) {
-        return released || host == null ? null : loader(host).peekCover(app);
+        if (released || app == null) return null;
+        if (host != null) return loader(host).peekCover(app);
+        return INFO_COVER_CACHE.find(infoCoverKey(app));
     }
 
     /** True once the game is known to have no artwork, so its backdrop can stay the canvas instead of waiting for one. */
     boolean lacksArt(ComputerDetails host, NvApp app) {
-        return released || host == null || loader(host).hasNoArt(app);
+        if (released || app == null) return true;
+        if (host == null) return INFO_COVER_CACHE.find(infoCoverKey(app)) == null;
+        return loader(host).hasNoArt(app);
+    }
+
+    /** Key distinguishing the displayed cover source (host/chosen cover key or looked-up SteamGridDB cover). */
+    String coverStageKey(ComputerDetails host, NvApp app) {
+        if (host != null) return artKey(host, app);
+        if (app != null && INFO_COVER_CACHE.find(infoCoverKey(app)) != null) return "info:" + infoCoverKey(app);
+        return null;
+    }
+
+    /** Seeds a looked-up SteamGridDB cover into memory cache for tests. */
+    static void putInfoCoverForTest(NvApp app, int coverWidthDp, Bitmap bitmap) {
+        INFO_COVER_CACHE.put(app.getAssetCacheKey() + "@" + coverWidthDp, bitmap);
     }
 
     /** Called on the main thread when a cover that was still loading has arrived (or turned out to be missing). */

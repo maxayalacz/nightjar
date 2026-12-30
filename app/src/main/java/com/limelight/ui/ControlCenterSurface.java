@@ -235,14 +235,17 @@ final class ControlCenterSurface {
     void refreshAppearance() {
         glass.refreshAppearance(owner);
         if (blur != null && !PortalBackgroundHelper.isRobolectric()) {
+            int windowBlurPx = StreamPanelBlur.windowBlurRadiusPx(owner);
             boolean keep = !AppTheme.isHighContrast(owner)
-                    && StreamPanelBlur.windowBlurRadiusPx(owner) > 0
+                    && windowBlurPx > 0
                     && (signals == null || (signals.blurEnabled() && !signals.powerSave() && !signals.thermalSevere()));
             if (!keep) {
                 kind = AppTheme.isHighContrast(owner) ? ControlCenterModel.SOLID : ControlCenterModel.BAKED;
                 glass.show(kind);
                 removeBlur();
                 stopListening();
+            } else {
+                blur.updateRadius(windowBlurPx);
             }
             panel.invalidate();
             return;
@@ -256,6 +259,18 @@ final class ControlCenterSurface {
             glass.show(kind);
         }
         panel.invalidate();
+    }
+
+    /** Updates the live blur outline corner radii when switching between Sheet and Dock. */
+    void updateRadii(float[] radii) {
+        if (blur != null) {
+            blur.updateRadii(radii);
+            place();
+            return;
+        }
+        if (streamBlur != null) {
+            streamBlur.onGeometryChanged();
+        }
     }
 
     /** Notifies live blur backdrop after panel geometry or dock side changes. */

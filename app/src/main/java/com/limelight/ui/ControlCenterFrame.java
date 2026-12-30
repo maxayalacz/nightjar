@@ -243,7 +243,8 @@ final class ControlCenterFrame extends ViewGroup implements NestedScrollingParen
     protected void onDraw(Canvas canvas) {
         if (android.graphics.Color.alpha(scrim) == 0) return;
         int save = canvas.save();
-        holeRect.set(panel.getLeft(), panel.getTop() + offset, panel.getRight(), panel.getBottom() + offset);
+        float tx = panel.getTranslationX();
+        holeRect.set(panel.getLeft() + tx, panel.getTop() + offset, panel.getRight() + tx, panel.getBottom() + offset);
         hole.rewind();
         hole.addRoundRect(holeRect, radii, Path.Direction.CW);
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) canvas.clipOutPath(hole);
@@ -253,7 +254,9 @@ final class ControlCenterFrame extends ViewGroup implements NestedScrollingParen
     }
 
     private boolean inPanel(float x, float y) {
-        return x >= panel.getLeft() && x < panel.getRight() && y >= panel.getTop() + offset && y < panel.getBottom() + offset;
+        float tx = panel.getTranslationX();
+        return x >= panel.getLeft() + tx && x < panel.getRight() + tx
+                && y >= panel.getTop() + offset && y < panel.getBottom() + offset;
     }
 
     private boolean inside(View view, float x, float y) {
