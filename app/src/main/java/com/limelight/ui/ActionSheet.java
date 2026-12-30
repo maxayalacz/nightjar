@@ -640,7 +640,7 @@ public final class ActionSheet extends BottomSheetDialog {
                 if (view.getBackground() != bg) view.setBackground(bg);
             });
         }
-        if (getWindow() != null) getWindow().setDimAmount(GlassPanelDrawable.backdropDim(getContext()));
+        if (getWindow() != null && streamMenuBlurWindow == null) getWindow().setDimAmount(GlassPanelDrawable.backdropDim(getContext()));
         if (!content.isInTouchMode() && firstAction != null) firstAction.requestFocus();
     }
 
@@ -789,7 +789,7 @@ public final class ActionSheet extends BottomSheetDialog {
         behavior.setSkipCollapsed(true);
         behavior.setMaxWidth(Integer.MAX_VALUE);
         behavior.setState(BottomSheetBehavior.STATE_EXPANDED);
-        if (getWindow() != null) getWindow().setDimAmount(GlassPanelDrawable.backdropDim(getContext()));
+        if (getWindow() != null && streamMenuBlurWindow == null) getWindow().setDimAmount(GlassPanelDrawable.backdropDim(getContext()));
         android.view.View sheet = findViewById(com.google.android.material.R.id.design_bottom_sheet);
         if (sheet != null) {
             sheet.getLayoutParams().height = android.view.ViewGroup.LayoutParams.MATCH_PARENT;
