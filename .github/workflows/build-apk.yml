@@ -39,6 +39,22 @@ jobs:
       - name: Setup Rust Android target
         run: rustup target add aarch64-linux-android
 
+      - name: Install Go for private network SDKs
+        uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6.0.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Stage private network SDKs (arm64-v8a)
+        env:
+          RUBYLIGHT_NETWORK_SDKS: '1'
+        run: |
+          ndk=$(sed -n 's/^ *ndkVersion "\([^"]*\)"/\1/p' app/build.gradle)
+          test -n "$ndk"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$ndk"
+          python3 protocol/traverse/build_android.py --abi arm64-v8a "$RUNNER_TEMP/network-sdk"
+          echo "ORG_GRADLE_PROJECT_overlaySdk=$RUNNER_TEMP/network-sdk" >> "$GITHUB_ENV"
+
       - name: Configure consistent release signing (updateable APK)
         env:
           SECRET_KEYSTORE_B64: ${{ secrets.BP_KEYSTORE_BASE64 }}
@@ -67,6 +83,7 @@ jobs:
       - name: Build Release APK
         env:
           NIGHTJAR_CENTRAL_MIRROR: '1'
+          RUBYLIGHT_NETWORK_SDKS: '1'
         run: ./gradlew assembleRelease -PabiFilters=arm64-v8a --stacktrace
 
       - name: Upload Release APK
