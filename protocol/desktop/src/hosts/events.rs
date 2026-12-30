@@ -674,6 +674,14 @@ impl Hosts {
                         self.sync_hub(id);
                     }
                 }
+                Event::LaunchMonitors { id, epoch, result } => {
+                    if let Some(host) = self
+                        .get_mut(id)
+                        .filter(|h| h.native_epoch == epoch && h.reach == Reach::Online)
+                    {
+                        host.native.launch_monitors.answered(result);
+                    }
+                }
                 Event::Session { id, action, result } => {
                     if let Some(host) = self.get_mut(id) {
                         host.native.acting = false;
@@ -1112,6 +1120,9 @@ impl Hosts {
                 if kept.alias.is_none() {
                     kept.alias = dropped.alias;
                 }
+                if kept.launch_monitor.is_none() {
+                    kept.launch_monitor = dropped.launch_monitor;
+                }
                 if kept.pace.is_none() {
                     kept.pace = dropped.pace;
                 }
@@ -1257,11 +1268,13 @@ impl Hosts {
                         clear_hub_id = Some(host.record.unique_id.clone());
                         host.record.notices.clear();
                         host.record.last_home_work = false;
+                        host.record.launch_monitor = None;
                         host.record.other_http_ports.clear();
                         host.record.mac = None;
                         host.record.wake_macs.clear();
                         host.record.wake_broadcasts.clear();
                         host.record.full_chroma = Default::default();
+                        host.record.sound_memory = Default::default();
                     }
                     host.native = Native::default();
                     host.reset_hub_state();
@@ -1351,6 +1364,10 @@ impl Hosts {
         }
         if disconnected || !has_workspaces {
             host.native.workspace = None;
+        }
+        if disconnected {
+            // Its monitors may be others when it is back.
+            host.native.launch_monitors = Default::default();
         }
         if disconnected || !has_control {
             host.native.work = None;

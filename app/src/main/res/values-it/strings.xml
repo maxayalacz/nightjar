@@ -70,7 +70,7 @@
     <string name="conn_starting">Avvio in corso</string>
     <string name="conn_error_title">Connessione non riuscita</string>
     <string name="conn_terminated_title">Stream terminato</string>
-    <string name="ip_hint">Indirizzo IP o nome del PC</string>
+    <string name="ip_hint">Indirizzo IP o nome (anche Tailscale)</string>
     <string name="searching_pc">Ricerca dei PC…</string>
     <string name="yes">Sì</string>
     <string name="lost_connection">Connessione al PC persa</string>
@@ -101,6 +101,10 @@
     <string name="applist_menu_cancel">Annulla</string>
     <string name="applist_menu_details">Visualizza dettagli</string>
     <string name="applist_menu_scut">Crea scorciatoia</string>
+    <string name="hide_device">Nascondi dispositivo</string>
+    <string name="unhide_device">Mostra di nuovo il dispositivo</string>
+    <string name="show_hidden_devices">Mostra nascosti (%1$d)</string>
+    <string name="show_fewer_devices">Mostra meno (%1$d)</string>
     <string name="applist_menu_hide_app">Nascondi gioco</string>
     <string name="applist_quit_app">Chiusura</string>
     <string name="applist_quit_success">Chiusura completata</string>
@@ -397,6 +401,13 @@
     <string name="keyboard_shortcuts_save">Salva</string>
     <string name="keyboard_shortcuts_delete">Elimina</string>
     <string name="keyboard_shortcuts_name">Nome del pulsante</string>
+    <string name="macro_add">Aggiungi passaggio</string>
+    <string name="macro_remove">Rimuovi passaggio</string>
+    <string name="macro_step">Passaggio %1$d</string>
+    <string name="macro_hold">Pressione (ms)</string>
+    <string name="macro_wait">Attesa (ms)</string>
+    <string name="macro_limits">Usa 1–16 passaggi con pressione di 10–5000 ms e attesa di 0–10000 ms, per un massimo di 30 s in totale.</string>
+    <string name="macro_hotkeys">Ctrl + Alt + Maiusc + 1–9 esegue le prime nove macro in ordine di elenco. Usa 0 per interrompere.</string>
     <string name="keyboard_shortcuts_chord">Tasti, ad esempio CTRL + C</string>
     <string name="keyboard_shortcuts_invalid">Inserisci un nome e da 1 a 8 tasti supportati senza duplicati.</string>
     <string name="keyboard_shortcuts_import">Importa scorciatoie</string>
@@ -1194,4 +1205,17 @@
     <string name="wake_relay_host_running">In esecuzione in background.</string>
     <string name="wake_relay_host_paused">In pausa durante lo streaming.</string>
     <string name="wake_relay_host_turn_off">Disattiva</string>
+    <string name="title_custom_decoder_flags">Flag decoder personalizzati</string>
+    <string name="summary_custom_decoder_flags">Invia chiavi Android MediaFormat aggiuntive al decoder video hardware prima della configurazione, sostituendo i flag integrati di bassa latenza e del produttore. Valori errati possono aumentare il ritardo, compromettere l’HDR o impedire la decodifica; lascia vuoto se non stai provando chiavi specifiche.</string>
+    <string name="custom_decoder_flags_dialog_help">Invia chiavi Android MediaFormat aggiuntive al decoder video hardware prima della configurazione, sostituendo i flag di bassa latenza e del produttore di Nightjar. Chiavi o valori errati possono aumentare il ritardo, compromettere l’HDR o impedire la decodifica; lascia vuoto se non stai provando chiavi specifiche.\n\nUna voce per riga (o separata da virgola/punto e virgola):\n• key=value (intero, decimale, long con L o testo)\n• -key per rimuovere un flag\n• # commento</string>
+    <string name="custom_decoder_flags_none">Disattivo</string>
+    <string name="custom_decoder_flags_count">%1$d flag</string>
+    <string name="custom_decoder_flags_with_invalid">%1$s (%2$d ignorati)</string>
+    <string name="custom_decoder_flags_clear">Cancella</string>
+    <string name="custom_decoder_flags_invalid">Voce non valida: %1$s</string>
+    <string name="custom_decoder_flags_dropped_notice">Il decoder ha rifiutato i flag personalizzati, quindi Nightjar è stato avviato senza di essi.</string>
+    <string name="perf_overlay_custom_decoder_flags">Flag decoder personalizzati: %1$s</string>
+    <string name="perf_overlay_custom_decoder_flags_dropped">Flag decoder personalizzati: ignorati (rifiutati dal decoder)</string>
+    <string name="title_hdr_window_color_mode">Modalità colore HDR della finestra</string>
+    <string name="summary_hdr_window_color_mode">Richiede ad Android 14+ una finestra HDR durante lo streaming HDR; può aumentare il carico di composizione GPU o influire sulla luminosità degli overlay. Lascia disattivato a meno che l’HDR non appaia slavato o spento.</string>
 </resources>

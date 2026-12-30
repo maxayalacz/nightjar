@@ -23,7 +23,7 @@ pub mod doctor_card;
 pub mod feedback_hook;
 pub mod files;
 mod first_run;
-mod frame;
+pub(crate) mod frame;
 pub mod frame_generation;
 mod from_moonlight;
 mod game;
@@ -33,6 +33,7 @@ mod hdr_calibration;
 mod help;
 mod home;
 mod host_details_limiter;
+pub mod macro_editor;
 pub mod hub_conflict;
 mod icons;
 mod latency_bench;
@@ -87,6 +88,7 @@ pub use about::SOURCE as ABOUT_SOURCE;
 pub use cards::focus_has_options;
 use cards::*;
 pub(crate) use chrome::BACK_SIZE;
+pub use covers::{is_no_game, tile_ends};
 use covers::*;
 #[cfg(any(target_os = "ios", test))]
 pub use dialogs::MenuOutcome;
@@ -218,6 +220,8 @@ pub struct Launcher {
     pub game_shortcuts: bool,
     /// Whether links to a game can be copied here: a system clipboard, and links that open Nightjar.
     pub play_links: bool,
+    /// Whether a stream's monitor can be chosen before it starts: this app names it to the PC.
+    pub launch_monitors: bool,
     /// Whether the desktop-only client commands rows are offered here (not in a Flatpak, on a
     /// phone or on a TV).
     pub client_commands: bool,
@@ -227,6 +231,9 @@ pub struct Launcher {
     picture_asks: u64,
     /// The page and the game of one that sent its player to Settings for a key.
     picture_waits: Option<(Screen, crate::cover_choice::PictureOf)>,
+    /// Local host keys, including devices known only through discovery.
+    pub hidden_devices: std::collections::BTreeSet<String>,
+    show_hidden_devices: bool,
     /// The games hidden on this device (hidden-games.json).
     pub hidden_games: Vec<crate::config::Favourite>,
     /// A PC's library page lists its hidden games too.
@@ -367,7 +374,7 @@ pub struct Launcher {
     pub power: Vec<crate::power_types::Offer>,
     /// The system's preferred languages, for the Language setting's default.
     pub system_languages: Vec<String>,
-    /// Non-Latin-1 scripts required by shown PC names and game titles, cached by host/library signature.
+    /// Non-Latin-1 scripts required by shown PC names, game titles and collections, cached by host/library signature.
     title_scripts: (u64, crate::theme::ScriptSet),
     /// The look and motion egui's style was last built for.
     look: Option<(crate::theme::Look, bool)>,
@@ -531,10 +538,13 @@ impl Launcher {
             sign_in: None,
             game_shortcuts: false,
             play_links: false,
+            launch_monitors: false,
             client_commands: true,
             covers: None,
             picture_asks: 0,
             picture_waits: None,
+            hidden_devices: Default::default(),
+            show_hidden_devices: false,
             hidden_games: Vec::new(),
             show_hidden_apps: false,
             logo: None,
@@ -657,22 +667,45 @@ impl Launcher {
 
     fn keep_tv_focus(&mut self, ctx: &egui::Context, focus_before: Option<Id>) {
         // Its keys act on the measurement itself, with nothing focused (as in `controller_key`).
-        if self.screen == Screen::HdrCalibration {
+        if self.screen == Screen::HdrCalibration
+            || egui::Popup::is_any_open(ctx)
+            || self.library_popover.is_some()
+            || self.split_pick.is_some()
+            || numpad::is_open(ctx)
+            || self.work_ui.has_open_dialog()
+        {
             return;
         }
         let last_id = Id::unique("tv-last-focus");
-        match focus_before {
-            // A page's or the chrome's item, not a list's option or a menu's row: those are
-            // gone once it closes, and focus goes back to what opened it.
-            Some(id)
-                if ctx
-                    .read_response(id)
-                    .is_some_and(|r| r.layer_id.order <= egui::Order::Middle) =>
+        let live_focus = focus_before.and_then(|id| {
+            ctx.read_response(id)
+                .filter(|r| r.enabled() && r.sense.is_focusable())
+                .map(|r| (id, r.layer_id.order))
+        });
+        match live_focus {
+            // A page's or the chrome's live item, not a list's option or a menu's row: those are
+            // gone once it closes, and focus goes back to what opened it. Never record a covered
+            // page widget while a dialog is up over the page.
+            Some((id, order))
+                if order <= egui::Order::Middle && matches!(self.dialog, Dialog::None) =>
             {
                 ctx.data_mut(|d| d.insert_temp(last_id, id));
             }
             Some(_) => {}
             None => {
+                // Clear any dead or newly disabled focus id so `tv_focus` and egui never stay
+                // pinned to a vanished or non-interactive control.
+                if let Some(dead) = focus_before {
+                    ctx.memory_mut(|m| m.surrender_focus(dead));
+                }
+                // Respect an explicit screen, dialog or search focus transition already queued.
+                if self.focus_screen
+                    || self.restore_key.is_some()
+                    || self.search_focus
+                    || (!matches!(self.dialog, Dialog::None) && self.focus_dialog)
+                {
+                    return;
+                }
                 let pressed = ctx.input(|i| {
                     i.events.iter().any(|e| {
                         matches!(
@@ -689,20 +722,35 @@ impl Launcher {
                         )
                     })
                 });
-                let last = ctx
-                    .data(|d| d.get_temp::<Id>(last_id))
-                    .filter(|id| ctx.read_response(*id).is_some());
-                if !egui::Popup::is_any_open(ctx) && (pressed || last.is_some()) {
-                    // Back at once on what opened the list or menu that closed; a press
-                    // with that gone puts it on the page's or dialog's first item.
-                    match last {
-                        Some(id) => ctx.memory_mut(|m| {
-                            m.request_focus(id);
-                            m.move_focus(egui::FocusDirection::None);
-                        }),
-                        None if matches!(self.dialog, Dialog::None) => self.focus_screen = true,
-                        None => self.focus_dialog = true,
+                // While a dialog is up, never steal focus back to a covered page widget.
+                if !matches!(self.dialog, Dialog::None) {
+                    self.focus_dialog = true;
+                    if pressed {
+                        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
                     }
+                    return;
+                }
+                let last = ctx.data(|d| d.get_temp::<Id>(last_id)).filter(|id| {
+                    ctx.read_response(*id).is_some_and(|r| {
+                        r.layer_id.order <= egui::Order::Middle
+                            && r.enabled()
+                            && r.sense.is_focusable()
+                    })
+                });
+                // Back at once on what opened the list or menu that closed; if that widget is
+                // gone or disabled (e.g. removed PC, hidden game, controller disconnect, wake),
+                // recover immediately to the page's first live item.
+                match last {
+                    Some(id) => ctx.memory_mut(|m| {
+                        m.request_focus(id);
+                        m.move_focus(egui::FocusDirection::None);
+                    }),
+                    None => {
+                        ctx.data_mut(|d| d.remove::<Id>(last_id));
+                        self.focus_screen = true;
+                    }
+                }
+                if pressed {
                     ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
                 }
             }
@@ -730,9 +778,12 @@ impl Launcher {
         // A TV never leaves nothing focused, or the remote has nothing to move from: egui drops
         // focus on Escape (an Apple TV's Menu) and with a list's option when the list closes. Focus
         // goes back at once to the page's item it was last on (what opened the list or menu); with
-        // that gone, a press puts it on the page's or dialog's first item, and does only that (a
-        // controller's first press does the same, `controller_key`).
-        if cfg!(target_os = "tvos") {
+        // that gone, focus recovers immediately to the page's or dialog's first item.
+        if self.apple_tv
+            && view.connecting.is_none()
+            && view.waking.is_none()
+            && !self.pin.as_ref().is_some_and(crate::pin_ui::PinLock::up)
+        {
             self.keep_tv_focus(&ctx, focus_before);
         }
         if self.screen == Screen::HdrCalibration {
@@ -794,7 +845,7 @@ impl Launcher {
         if let Some(pc) = self.paired_notice.take().and_then(|id| view.hosts.get(id)) {
             self.toast(trf("Paired with {}", &[&pc.display_name()]));
         }
-        let sources: Vec<Source> = view.hosts.list.iter().map(Source::of).collect();
+        let sources = self.library_sources(view.hosts);
         self.home_ready = console::has_library(&sources);
         self.no_pcs = view.hosts.list.is_empty();
         self.home_root = console::has_native_library(&sources);
@@ -1107,7 +1158,7 @@ impl Launcher {
             && !self.controller_test.running();
         // An Apple TV moves focus by row and column, past what egui's cone reaches. Menus,
         // dialogs, the numpad and open lists keep their own keys.
-        if cfg!(target_os = "tvos")
+        if self.apple_tv
             && !self.panel_is_up(&view)
             && !egui::Popup::is_any_open(&ctx)
             && self.library_popover.is_none()
@@ -1120,6 +1171,7 @@ impl Launcher {
             self.draw_pc_recheck(&ctx, view.hosts);
         }
         self.draw_toast(&ctx);
+        feedback_hook::report_taps(&ctx);
         commands
     }
 
@@ -1168,6 +1220,7 @@ impl Launcher {
             Dialog::HostOptions { .. }
             | Dialog::PcSheet { .. }
             | Dialog::GameMenu { .. }
+            | Dialog::MonitorMenu { .. }
             | Dialog::HomeView
             | Dialog::ListView { .. } => self.menu_anchor == Anchor::Center,
             _ => true,

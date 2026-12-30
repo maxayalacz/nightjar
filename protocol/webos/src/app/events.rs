@@ -100,9 +100,9 @@ impl<'a> App<'a> {
             .overlay
             .shortcut_held
             .as_ref()
-            .is_some_and(|(_, at)| at.elapsed() > Duration::from_millis(80))
+            .is_some_and(|playback| playback.deadline() <= Instant::now())
         {
-            self.release_shortcut();
+            self.advance_shortcut(Instant::now(), false);
         }
         self.sync_stream_input_mode();
         self.sync_screensaver();
@@ -1202,6 +1202,20 @@ impl<'a> App<'a> {
         if !self.stream_shows.overlay && !self.overlay.open {
             return;
         }
+        let health = nightjar_policy::overlay::health(
+            sample.released_fps,
+            sample.received_fps,
+            None,
+            rtt_ms,
+            sample.loss_percent,
+            None,
+            0,
+        );
+        let mut now = trf("{} fps", &[&format!("{rx_fps:.0}")]);
+        if let Some(rtt) = rtt_ms {
+            now = format!("{now} · {}", trf("{} ms", &[&format!("{rtt:.0}")]));
+        }
+        self.overlay.standing = Some((health, now));
         let rtt = stats.rtt.map_or_else(
             || "–".to_owned(),
             |(rtt, var)| format!("{} ms ± {}", rtt.as_millis(), var.as_millis()),

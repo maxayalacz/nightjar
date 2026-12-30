@@ -4,9 +4,9 @@
 use std::ops::RangeInclusive;
 
 /// Total Android settings rows documented in `settings.toml`.
-pub const ANDROID_SETTING_COUNT: usize = 235;
+pub const ANDROID_SETTING_COUNT: usize = 236;
 /// Total Desktop `Settings` fields declared in `settings.toml`.
-pub const DESKTOP_SETTING_COUNT: usize = 203;
+pub const DESKTOP_SETTING_COUNT: usize = 202;
 
 /// Default Hold Guide to open the Control Center duration in milliseconds.
 pub const DEFAULT_GUIDE_MENU_HOLD_MS: u32 = 1000;
@@ -89,6 +89,8 @@ pub const ANDROID_RETIRED_KEYS: &[RetiredKey] = &[
     RetiredKey { key: "keep_bitrate", replacement: "lower_bitrate" },
     RetiredKey { key: "checkbox_trackpad_acceleration", replacement: "list_trackpad_acceleration_curve" },
     RetiredKey { key: "checkbox_disable_rumble", replacement: "list_rumble_feel" },
+    RetiredKey { key: "conntest_auto", replacement: "" },
+    RetiredKey { key: "checkbox_audio_passthrough", replacement: "list_audio_passthrough_format" },
     RetiredKey { key: "checkbox_trackpad_acceleration_v2", replacement: "list_trackpad_acceleration_curve" },
     RetiredKey { key: "checkbox_trackpad_momentum", replacement: "list_trackpad_momentum_glide" },
     RetiredKey { key: "checkbox_always_dark", replacement: "theme" },
@@ -136,6 +138,9 @@ pub const ANDROID_RETIRED_KEYS: &[RetiredKey] = &[
 
 /// Retired Desktop JSON setting keys.
 pub const DESKTOP_RETIRED_KEYS: &[RetiredKey] = &[
+    RetiredKey { key: "disable_rumble", replacement: "rumble_feel" },
+    RetiredKey { key: "mcp_spectator_virtual_display", replacement: "" },
+    RetiredKey { key: "cursor_shapes", replacement: "" },
     RetiredKey { key: "adaptive_bitrate", replacement: "lower_bitrate" },
     RetiredKey { key: "client_hint_bitrate", replacement: "lower_bitrate" },
     RetiredKey { key: "keep_bitrate", replacement: "lower_bitrate" },
@@ -482,6 +487,12 @@ pub const SHARED_SETTINGS: &[SharedSetting] = &[
         scope: "global",
     },
     SharedSetting {
+        android_key: "list_gamepad_radial_wheel_button",
+        desktop_key: "gamepad_radial_wheel_button",
+        tier: "more",
+        scope: "global",
+    },
+    SharedSetting {
         android_key: "radial_wheel_places",
         desktop_key: "radial_wheel_slots",
         tier: "more",
@@ -734,7 +745,7 @@ pub const SHARED_SETTINGS: &[SharedSetting] = &[
         scope: "global",
     },
     SharedSetting {
-        android_key: "checkbox_audio_passthrough",
+        android_key: "list_audio_passthrough_format",
         desktop_key: "audio_passthrough",
         tier: "more",
         scope: "global",
@@ -1017,6 +1028,7 @@ pub const ANDROID_SEARCH_WORDS: &[(&str, &[&str])] = &[
     ),
     ("list_mobile_bitrate_kbps", &["data usage", "5g", "lte", "cellular", "roaming"]),
     ("video_format", &["h265", "h264", "hevc", "av1", "pyrowave"]),
+    ("checkbox_hdr_window_color_mode", &["hdr washed out", "hdr dim", "color mode", "hdr window"]),
     (
         "hdr_calibration",
         &["hdr too dark", "washed out colors", "nits", "brightness", "tone mapping"],
@@ -1120,7 +1132,7 @@ pub const ANDROID_SEARCH_WORDS: &[(&str, &[&str])] = &[
     ("list_mic_echo_cancel", &["hear myself", "feedback"]),
     ("checkbox_mic_noise_suppression", &["background noise", "fan noise", "keyboard noise"]),
     ("audio_output_device", &["headphones", "speakers", "wrong speaker", "bluetooth audio"]),
-    ("checkbox_audio_passthrough", &["dolby", "dts", "atmos", "av receiver", "soundbar"]),
+    ("list_audio_passthrough_format", &["dolby", "dts", "atmos", "av receiver", "soundbar"]),
     ("list_sound_buffer", &["sound buffer", "crackle", "stutter", "audio delay"]),
     ("checkbox_enable_perf_overlay", &["fps counter", "ping", "stats", "latency", "frame time"]),
     ("performance_overlay_size", &["smaller overlay", "overlay too large", "text size"]),
@@ -1158,6 +1170,7 @@ pub const ANDROID_SEARCH_WORDS: &[(&str, &[&str])] = &[
     ("list_reduce_motion", &["animations", "motion sickness"]),
     ("gpu_driver", &["turnip", "adreno", "mesa"]),
     ("list_direct_to_screen", &["front buffer", "tearing"]),
+    ("custom_decoder_flags", &["mediaformat", "vendor keys", "decoder options", "codec flags"]),
     ("list_fec_choice", &["packet loss", "glitches", "artifacts", "lost packets"]),
     ("latency_benchmark", &["input lag", "measure delay"]),
 ];
@@ -1231,7 +1244,6 @@ pub const DESKTOP_SEARCH_WORDS: &[(&str, &[&str])] = &[
     ("microphone", &["voice chat", "headset", "discord", "talk"]),
     ("mic_echo_cancel", &["hear myself", "feedback"]),
     ("mic_noise_suppression", &["background noise", "fan noise", "keyboard noise"]),
-    ("cursor_shapes", &["mouse lag", "invisible cursor", "two cursors"]),
     ("network_grace_ms", &["wifi drops", "connection lost", "disconnects"]),
     ("client_command_start", &["start command", "run before launch"]),
     ("client_command_end", &["end command", "run after stream"]),
@@ -1287,6 +1299,7 @@ pub const DESKTOP_SEARCH_WORDS: &[(&str, &[&str])] = &[
     ("stream_orientation", &["portrait", "landscape", "rotate screen"]),
     ("mobile_bitrate_kbps", &["data usage", "5g", "lte", "cellular", "roaming"]),
     ("hdr_max_brightness", &["hdr too dark", "dim screen"]),
+    ("hdr_white_nits", &["hdr too dark", "paper white"]),
     ("gamepad_motion_fallback", &["phone gyro", "tilt", "motion aim", "gyroscope"]),
     ("work_shortcut_mode", &["alt tab", "ctrl c"]),
     ("mcp_computer_use_enabled", &["ai agent", "claude"]),

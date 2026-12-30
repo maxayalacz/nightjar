@@ -334,9 +334,6 @@ public class UiHelper {
     public static android.view.TextureView findStreamTextureView(Activity activity) {
         if (activity == null) return null;
         View v = activity.findViewById(R.id.surfaceView);
-        if (v instanceof com.limelight.ui.StreamView) {
-            return ((com.limelight.ui.StreamView) v).getTextureView();
-        }
         return v instanceof android.view.TextureView ? (android.view.TextureView) v : null;
     }
 

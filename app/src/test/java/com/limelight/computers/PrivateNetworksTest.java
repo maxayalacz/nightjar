@@ -12,6 +12,7 @@ import android.graphics.Color;
 import android.graphics.drawable.BitmapDrawable;
 import android.os.Looper;
 import android.preference.PreferenceManager;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
@@ -29,6 +30,7 @@ import com.google.zxing.common.HybridBinarizer;
 import com.google.zxing.qrcode.QRCodeReader;
 import com.limelight.R;
 import com.limelight.ui.AppTheme;
+import com.limelight.ui.TvScreensPreviewTest;
 import com.limelight.ui.ToolbarIconTintTest.Screen;
 
 import org.junit.Test;
@@ -37,6 +39,7 @@ import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowDialog;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowPackageManager;
@@ -80,14 +83,144 @@ public class PrivateNetworksTest {
             CheckBox routes = dialog.findViewById(R.id.network_routes);
             EditText field = dialog.findViewById(R.id.network_value);
             assertFalse(routes.isChecked());
+            assertEquals(View.GONE, routes.getVisibility());
+            assertEquals(View.GONE, field.getVisibility());
+            assertFalse(field.hasFocus());
+            View add = dialog.findViewById(R.id.network_add);
+            assertTrue(add.isEnabled());
+            View advanced = dialog.findViewById(R.id.network_advanced);
+            advanced.performClick();
+            assertTrue(routes.isShown());
+            assertTrue(field.isShown());
             routes.setChecked(true);
             field.setText("https://example.invalid");
             dialog.findViewById(R.id.network_zerotier).performClick();
             assertFalse(routes.isChecked());
             assertEquals("", field.getText().toString());
+            assertFalse(routes.isShown());
+            assertTrue(advanced.isShown());
+            advanced.performClick();
+            assertTrue(routes.isShown());
+            assertEquals(controller.get().getString(R.string.private_networks_zerotier_routes),
+                    routes.getText().toString());
+            routes.performClick();
+            assertTrue(routes.isChecked());
+            assertFalse(add.isEnabled());
+            assertTrue(field.isShown());
+            for (String invalid : new String[]{"123", "1234567890abcdef0", "0123456789abcdeg",
+                    "FF123456789abcde", "0000000000000000"}) {
+                field.setText(invalid);
+                assertFalse(invalid, add.isEnabled());
+                assertTrue(dialog.findViewById(R.id.network_hint).isShown());
+            }
+            field.setText(" 0123-4567 89aB-cDeF\n");
+            assertEquals("0123456789aBcDeF", field.getText().toString());
+            assertTrue(add.isEnabled());
+            assertFalse(dialog.findViewById(R.id.network_hint).isShown());
             assertEquals(controller.get().getString(R.string.private_networks_id),
                     ((TextView) dialog.findViewById(R.id.network_label)).getText().toString());
+            dialog.findViewById(R.id.network_tailscale).performClick();
+            assertFalse(field.isShown());
+            assertFalse(routes.isChecked());
+            assertFalse(routes.isShown());
+            assertTrue(advanced.isShown());
+            assertTrue(add.isEnabled());
             dialog.dismiss();
+        }
+    }
+
+    @Test @Config(qualifiers = "television")
+    public void limitsBlockOnlyAddAndRefreshAfterRemoval() {
+        try (var controller = Robolectric.buildActivity(Screen.class).setup()) {
+            String zt = "{\"id\":\"a\",\"provider\":\"zerotier\",\"network\":\"0123456789ABCDEF\",\"state\":\"online\",\"acceptRoutes\":true}";
+            AtomicReference<String> status = new AtomicReference<>("[" + zt + "]");
+            new PrivateNetworks(controller.get(), true, true, status::get);
+            Dialog dialog = ShadowDialog.getLatestDialog();
+            View add = dialog.findViewById(R.id.network_add);
+            TextView hint = dialog.findViewById(R.id.network_hint);
+            LinearLayout rows = dialog.findViewById(R.id.network_memberships);
+            assertTrue(((CheckBox) rows.getChildAt(1)).isChecked());
+            assertTrue(add.isEnabled());
+            dialog.findViewById(R.id.network_zerotier).performClick();
+            ((EditText) dialog.findViewById(R.id.network_value)).setText("0123456789abcdef");
+            assertFalse(add.isEnabled());
+            assertEquals(controller.get().getString(R.string.private_networks_error_duplicate), hint.getText());
+            ((EditText) dialog.findViewById(R.id.network_value)).setText("1123456789abcdef");
+            assertTrue(add.isEnabled());
+            status.set("[" + zt + "," + zt.replace("\"a\"", "\"b\"").replace("01234", "11234").replace("true", "false") + "]");
+            ShadowLooper.idleMainLooper(1100, TimeUnit.MILLISECONDS);
+            assertTrue(((CheckBox) rows.getChildAt(1)).isChecked());
+            assertFalse(((CheckBox) rows.getChildAt(4)).isChecked());
+            assertFalse(add.isEnabled());
+            dialog.findViewById(R.id.network_tailscale).performClick();
+            assertTrue(add.isEnabled());
+            StringBuilder full = new StringBuilder("[").append(zt);
+            for (int i = 1; i < 8; i++) {
+                full.append(",{\"provider\":\"tailscale\",\"state\":\"online\",\"id\":\"").append(i).append("\"}");
+            }
+            status.set(full.append(']').toString());
+            ShadowLooper.idleMainLooper(1100, TimeUnit.MILLISECONDS);
+            assertFalse(add.isEnabled());
+            assertEquals(controller.get().getString(R.string.private_networks_error_limit), hint.getText());
+            assertTrue(rows.getChildAt(1).isEnabled());
+            status.set("[]");
+            ShadowLooper.idleMainLooper(1100, TimeUnit.MILLISECONDS);
+            assertTrue(add.isEnabled());
+            assertFalse(hint.isShown());
+            dialog.dismiss();
+        }
+    }
+
+    // Like TvScreensPreviewTest.key, supply ViewRootImpl's fallback focus
+    // search for unhandled keys in Robolectric, here in the dialog window.
+    private static void down(Dialog dialog) {
+        View from = dialog.getCurrentFocus();
+        if (!dialog.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN))) {
+            View next = from.focusSearch(View.FOCUS_DOWN);
+            assertNotNull(next);
+            assertTrue(next.requestFocus(View.FOCUS_DOWN));
+        }
+        dialog.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_DOWN));
+        ShadowLooper.idleMainLooper(250, TimeUnit.MILLISECONDS);
+    }
+
+    @Test @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    public void tvDpadCrossesCollapsedAdvancedAndReturnsThereAfterRemoval() throws Exception {
+        try (var controller = Robolectric.buildActivity(Screen.class).setup().visible()) {
+            AtomicReference<String> status = new AtomicReference<>(online("192.0.2.1"));
+            new PrivateNetworks(controller.get(), true, false, status::get, null, id -> {
+                status.set("[]");
+                return "";
+            });
+            Dialog main = ShadowDialog.getLatestDialog();
+            ShadowLooper.idleMainLooper();
+            TvScreensPreviewTest.leaveTouchMode(main.getWindow());
+            ShadowLooper.idleMainLooper(250, TimeUnit.MILLISECONDS);
+            View advanced = main.findViewById(R.id.network_advanced);
+            View add = main.findViewById(R.id.network_add);
+            LinearLayout rows = main.findViewById(R.id.network_memberships);
+            assertTrue(main.findViewById(R.id.network_tailscale).requestFocus());
+            down(main);
+            assertSame(advanced, main.getCurrentFocus());
+            down(main);
+            assertSame(add, main.getCurrentFocus());
+            down(main);
+            assertSame(rows.getChildAt(1), main.getCurrentFocus());
+            main.getCurrentFocus().performClick();
+            AlertDialog confirm = (AlertDialog) ShadowDialog.getLatestDialog();
+            confirm.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (rows.getChildCount() != 0 && System.nanoTime() < until) {
+                shadowOf(Looper.getMainLooper()).idle();
+                Thread.sleep(10);
+            }
+            assertEquals(0, rows.getChildCount());
+            ShadowLooper.idleMainLooper(1100, TimeUnit.MILLISECONDS);
+            assertSame(advanced, main.getCurrentFocus());
+            down(main);
+            assertSame(add, main.getCurrentFocus());
+            main.dismiss();
         }
     }
 

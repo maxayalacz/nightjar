@@ -36,9 +36,9 @@ public final class StreamMenu {
         KEYBOARD, PC_KEYBOARD, SYSTEM_KEYS, OVERLAY, MICROPHONE, NIGHT_MODE, HEADPHONE_SURROUND, PARTY_MIX,
         AUDIO_HAPTICS, MIC_INPUT_DEVICE, WAVEFORM_HAPTICS,
         TOUCH_MODE, MOUSE_CURSOR, CONTROLLER_MOUSE, ONSCREEN_CONTROLS, CONTROLS_LAYOUT, MIC_BUTTON, MENU_BUTTON, GAME_CONTROLS, KEYBOARD_KEYS,
-        VIDEO_SCALING, DEVICE_FRAME_GENERATION, COLOR_LUT, PICTURE_POSITION, FLIP_SCREEN, ZOOM, ZOOM_RESET, MAGNIFIER, OVERLAY_PAGE, PICTURE_IN_PICTURE, VIDEO_OUTPUT,
+        VIDEO_SCALING, DEVICE_FRAME_GENERATION, COLOR_LUT, PICTURE_POSITION, FLIP_SCREEN, ZOOM, MAGNIFIER, OVERLAY_PAGE, PICTURE_IN_PICTURE, VIDEO_OUTPUT,
         BITRATE, RATE_CHANGE, AUTOMATIC_QUALITY, AUTOMATIC_BITRATE, FRAME_GENERATION, GAME_FRAME_RATE,
-        HOST_MENU, SERVER_COMMANDS, CLIPBOARD_SEND, CLIPBOARD_RECEIVE, IMAGE_CLIPBOARD_SEND, IMAGE_CLIPBOARD_RECEIVE,
+        HOST_MENU, SERVER_COMMANDS, CLIPBOARD_SEND, CLIPBOARD_RECEIVE,
         USB_DEVICES, CONTROLLER_SETTINGS, GUESTS, FILES, HOST_WEB_UI, HOST_STATUS, UPDATE_HOST,
         PRIVACY_CURTAIN, STREAM_MUTE, SWITCH_DISPLAY, SCREENSHOT, KEEP_PLAYING,
         RECONNECT, DISCONNECT, CONFIRM_DISCONNECT, QUIT_GAME, END_SESSION, END_HOST_SESSION, CLOSE_GAME,
@@ -109,6 +109,10 @@ public final class StreamMenu {
          * when nothing could be sent. With no way to send it the slider is left out.
          */
         public java.util.function.IntUnaryOperator bitrateChange;
+        /** A bitrate the player set, or an Undo of one, is still on its way: {@link #bitrateKbps} may not say it yet. */
+        public boolean bitrateBusy;
+        /** Undo: restores bitrate mode and rate directly; null sends through bitrateModeChange and bitrateChange. */
+        public java.util.function.ObjIntConsumer<StreamMenuModel.LiveBitrate> bitrateRestore;
         /** The PC has not said yet what it counts the stream's bitrate as: the slider shows it disabled. */
         public boolean bitrateWaiting;
         /** The row under the slider for a bitrate the player set, in its words of now; it answers null for no row. */
@@ -233,6 +237,9 @@ public final class StreamMenu {
         public boolean privacyCurtainBusy;
         /** Frame generation on this device can be chosen: not in split screen, which has none. */
         public boolean deviceFrameGeneration;
+        /** The current device frame generation choice for the unified Frame generation entry. */
+        public com.limelight.preferences.FrameGenerationChoice deviceFrameGenerationChoice
+                = com.limelight.preferences.FrameGenerationChoice.OFF;
         /** Lossless Scaling on the PC ({@code HostCapabilities.Feature.FRAME_GENERATION}); null leaves it out. */
         public StreamMenuFrameGeneration frameGeneration;
         /** Client-side local stream audio volume (0..100) and mute (works on every host). */
@@ -347,7 +354,7 @@ public final class StreamMenu {
         public boolean keepsMenuOpen() {
             return item == Item.SYSTEM_KEYS || item == Item.OVERLAY || item == Item.MICROPHONE || item == Item.NIGHT_MODE
                     || item == Item.HEADPHONE_SURROUND || item == Item.COLOR_LUT
-                    || item == Item.PRIVACY_CURTAIN || item == Item.STREAM_MUTE || item == Item.FRAME_GENERATION;
+                    || item == Item.PRIVACY_CURTAIN || item == Item.STREAM_MUTE;
         }
 
         public boolean opensPage() {
@@ -477,6 +484,11 @@ public final class StreamMenu {
 
         /** Closes the menu and presses {@code keys} on the PC once the stream has focus again. */
         void send(int[] keys);
+
+        /** Closes the menu and plays {@code shortcut} (chord or timed macro) once the stream has focus again. */
+        default void send(KeyboardShortcuts.Shortcut shortcut) {
+            send(shortcut.keys());
+        }
     }
 
     static final List<String> FALLBACK_FOOTER = StreamMenuCatalog.FALLBACK_FOOTER;

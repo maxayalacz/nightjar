@@ -993,6 +993,335 @@ fn shoot_page(f: &mut Frames, name: &str) {
     }
 }
 
+/// A TV's Home gives its first shelf some of the stage. The stage's cover gets smaller with it and stays under
+/// the bar.
+#[test]
+fn a_tvs_cover_stays_under_the_bar() {
+    for size in [vec2(960.0, 540.0), vec2(1280.0, 720.0)] {
+        let mut f = demo_with_a_cover(size);
+        f.l.tv = true;
+        f.l.input_source = crate::input_source::InputSource::Remote;
+        rest(&mut f);
+        let at = placed(&f);
+        let cover = at.cover.expect("the cover");
+        assert!(
+            cover.top() >= frame::bar_end(&f.ctx),
+            "{size:?}: {cover:?} is under the bar"
+        );
+        assert!(
+            (cover.bottom() - at.actions.bottom()).abs() <= 1.0,
+            "{size:?}: {at:?}"
+        );
+    }
+}
+
+/// Covers go on beneath a TV's button hints and past its top. Headings, names and the stage's words are whole
+/// or not there.
+#[test]
+fn a_tv_cuts_no_words_at_its_edges() {
+    let mut f = on_an_apple_tv();
+    rest(&mut f);
+    let headings = ["Recently played", "Steam", "Epic Games"];
+    let (mut kept_back, mut gone) = (0, 0);
+    for step in 0..6 {
+        let page = frame::page_rect(&f.ctx);
+        let stage = placed(&f);
+        for (text, rect, _) in &f.placed {
+            let said = headings.contains(&text.as_str());
+            assert!(
+                !said || rect.bottom() <= page.bottom() + 1.0,
+                "step {step}: {text:?} at {rect:?} meets the hints under {page:?}"
+            );
+            if text.starts_with("Running on") {
+                assert!(rect.top() > page.top(), "step {step}: {text:?} at {rect:?}");
+            }
+        }
+        let status = f.placed.iter().any(|(t, ..)| t.starts_with("Running on"));
+        gone += usize::from(!status && stage.title.top() <= page.bottom());
+        kept_back += f
+            .ctx
+            .read_response(Id::unique("home-view"))
+            .filter(|view| view.rect.center().y > page.bottom())
+            .map_or(0, |_| 1);
+        f.press(Key::ArrowDown);
+        rest(&mut f);
+    }
+    assert!(kept_back > 0, "a heading was under the hints");
+    assert!(gone > 0, "the stage's first line went over the top");
+}
+
+/// With button hints a pad's focus brings its row up past the fade over them, so its names read in full.
+#[test]
+fn the_focused_rows_names_stand_over_the_fade() {
+    for size in [
+        vec2(1280.0, 800.0),
+        vec2(1280.0, 720.0),
+        vec2(960.0, 540.0),
+        vec2(1920.0, 1080.0),
+    ] {
+        let mut f = demo_frames(size);
+        f.l.input_source = crate::input_source::InputSource::Pad(crate::glyphs::Style::Xbox);
+        rest(&mut f);
+        assert!(frame::hints_at(&f.ctx).is_some(), "{size:?}: no hints");
+        let end = frame::page_rect(&f.ctx).bottom() - frame::FOOT_FADE;
+        for step in 0..5 {
+            f.press(Key::ArrowDown);
+            rest(&mut f);
+            let at = rect_of(&f, focused(&f).expect("a focus"));
+            assert!(
+                at.bottom() <= end + 0.5,
+                "{size:?}, step {step}: {:?} at {at:?} goes into the fade from {end}",
+                f.l.focused_key
+            );
+        }
+    }
+}
+
+/// A handheld's first shelf stands over the fade as it is, so going down to it leaves the page where it was and
+/// the stage's first line whole under the bar.
+#[test]
+fn a_handhelds_first_shelf_leaves_the_stage_in_place() {
+    for size in [
+        vec2(853.0, 533.0),
+        vec2(960.0, 540.0),
+        vec2(1024.0, 576.0),
+        vec2(1024.0, 579.0),
+    ] {
+        let mut f = demo_frames(size);
+        f.l.input_source = crate::input_source::InputSource::Pad(crate::glyphs::Style::Xbox);
+        rest(&mut f);
+        assert_eq!(frame::Form::of(&f.ctx), frame::Form::Handheld);
+        let status = "Running on Living Room PC";
+        let at_first = text_rect(&f, status);
+        assert!(at_first.top() >= frame::bar_end(&f.ctx), "{size:?}");
+        f.press(Key::ArrowDown);
+        rest(&mut f);
+        let key = f.l.focused_key.clone().unwrap_or_default();
+        assert!(key.starts_with("continue:"), "{size:?}: {key}");
+        let cover = rect_of(&f, focused(&f).expect("a cover"));
+        assert!(
+            cover.bottom() <= frame::over_hints(&f.ctx) + 0.5,
+            "{size:?}: {cover:?}"
+        );
+        assert!(cover.width() >= 90.0, "{size:?}: {cover:?}");
+        assert_eq!(f.l.page_scrolled, 0.0, "{size:?}: nothing to scroll for");
+        assert_eq!(text_rect(&f, status), at_first, "{size:?}");
+    }
+}
+
+/// Texts as drawn, each with where its letters start: a line's own height is air over them.
+fn letters(f: &Frames) -> Vec<(String, Pos2)> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<(String, Pos2)>) {
+        match shape {
+            egui::Shape::Text(text) => out.push((
+                text.galley.text().to_owned(),
+                text.pos + text.galley.mesh_bounds.min.to_vec2(),
+            )),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &f.shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}
+
+/// Wherever a remote or a pad leaves a page with a stage, a line of the stage's words is there as long as its
+/// letters are clear of the bar's ground and its fade, and gone once they are not. All are back with the
+/// page's top. A mouse moves them on beneath the bar.
+#[test]
+fn a_fixed_bar_cuts_none_of_the_stages_words() {
+    use crate::strings::{Lang, with_lang};
+    for (size, tv, lang) in [
+        (vec2(960.0, 540.0), true, Lang::En),
+        (vec2(960.0, 540.0), true, Lang::De),
+        (vec2(960.0, 540.0), false, Lang::De),
+        (vec2(720.0, 600.0), false, Lang::En),
+    ] {
+        with_lang(lang, || {
+            let what = format!("{size:?}, tv {tv}, {lang:?}");
+            let mut f = demo_frames(size);
+            f.l.tv = tv;
+            f.l.input_source = crate::input_source::InputSource::Remote;
+            let pc = f.hosts.list[0].id;
+            let games = &f.hosts.list[0].library().expect("a library").games;
+            let game = games.iter().find(|g| g.title == "Open World");
+            let app = game.expect("the demo's game").app_id;
+            f.l.go(Screen::Game { host: pc, app });
+            rest(&mut f);
+            assert!(!frame::bar_slides(&f.ctx), "{what}: the bar stays");
+            let clear = frame::bar_end(&f.ctx) + 16.0;
+            let title = rect_of(&f, Id::unique("game-title"));
+            let play = rect_of(&f, Id::unique("game-play"));
+            let stage: Vec<_> = letters(&f)
+                .into_iter()
+                .filter(|(_, at)| {
+                    (at.x - title.left()).abs() < 20.0
+                        && (title.top() - 30.0..play.top()).contains(&at.y)
+                })
+                .collect();
+            assert!(stage.len() >= 3, "{what}: {stage:?}");
+            let mut gone = 0;
+            for _ in 0..30 {
+                wheel(&mut f, (size / 2.0).to_pos2(), -6.0);
+                rest(&mut f);
+                let down = f.l.page_scrolled;
+                if down <= chrome::GROUND_FROM {
+                    continue;
+                }
+                let drawn = letters(&f);
+                for (text, at) in &stage {
+                    let top = at.y - down;
+                    let there = drawn
+                        .iter()
+                        .any(|(t, at)| t == text && (at.y - top).abs() < 1.0);
+                    if (top - clear).abs() > 1.0 {
+                        assert_eq!(there, top > clear, "{what}, {down} down: {text:?} at {top}");
+                    }
+                    gone += usize::from(!there);
+                }
+            }
+            assert!(gone > 0, "{what}: some went beneath the bar");
+            if !tv {
+                f.l.input_source = crate::input_source::InputSource::None;
+                rest(&mut f);
+                let (drawn, down) = (letters(&f), f.l.page_scrolled);
+                for (text, at) in &stage {
+                    let passes =
+                        |(t, to): &(String, Pos2)| t == text && (at.y - down - to.y).abs() < 1.0;
+                    assert!(drawn.iter().any(passes), "{what}: {text:?} with a mouse");
+                }
+            }
+            wheel(&mut f, (size / 2.0).to_pos2(), 2_000.0);
+            rest(&mut f);
+            let drawn = letters(&f);
+            for line in &stage {
+                let back = |(t, at): &(String, Pos2)| *t == line.0 && at.distance(line.1) < 1.0;
+                assert!(drawn.iter().any(back), "{what}: {line:?} is back");
+            }
+        });
+    }
+}
+
+/// A heading that a TV's button hints would cut is not drawn, and a click where it would be opens nothing. The
+/// focus still goes there and draws it, and OK opens it, even right behind the arrow.
+#[test]
+fn a_heading_that_is_not_drawn_takes_no_click() {
+    let on_a_tv = || {
+        let mut f = demo_frames(vec2(960.0, 540.0));
+        f.l.tv = true;
+        f.l.input_source = crate::input_source::InputSource::Remote;
+        rest(&mut f);
+        f
+    };
+    let view = Id::unique("home-view");
+    let mut clicked = 0;
+    for down in (0..48).step_by(4) {
+        for button in ["view", "heading"] {
+            let mut f = on_a_tv();
+            wheel(&mut f, pos2(480.0, 300.0), -(down as f32));
+            rest(&mut f);
+            let page = frame::page_rect(&f.ctx);
+            let Some(at) = f.ctx.read_response(view).map(|view| view.rect) else {
+                continue;
+            };
+            if shows(&f, "Steam") || at.top() + 4.0 >= page.bottom() {
+                continue;
+            }
+            let x = if button == "view" {
+                at.center().x
+            } else {
+                frame::margins(&f.ctx).0 + 20.0
+            };
+            let blank = pos2(x, (at.top() + page.bottom()) / 2.0);
+            f.click_at(blank, egui::PointerButton::Primary);
+            rest(&mut f);
+            assert!(
+                f.l.screen == Screen::Home && f.no_dialog(),
+                "{down} down: a click on nothing at {blank:?} opened the {button}"
+            );
+            clicked += 1;
+        }
+    }
+    assert!(clicked >= 2, "no heading was cut by the hints");
+
+    // The focus goes where the pointer cannot, and what it is on is drawn.
+    let mut f = on_a_tv();
+    assert!(!shows(&f, "Steam"));
+    let heading = |f: &Frames| {
+        let key = f.l.focused_key.as_deref().unwrap_or_default();
+        key.starts_with("heading:") && !key.contains("recent")
+    };
+    for _ in 0..8 {
+        if heading(&f) {
+            break;
+        }
+        f.press(Key::ArrowDown);
+        rest(&mut f);
+    }
+    assert!(heading(&f) && shows(&f, "Steam"), "{:?}", f.l.focused_key);
+    f.press(Key::ArrowUp);
+    rest(&mut f);
+    f.frame(tap_key(Key::ArrowDown).to_vec());
+    f.frame(tap_key(Key::Enter).to_vec());
+    f.settle();
+    assert!(f.l.screen == Screen::AllGames, "OK right behind the arrow");
+}
+
+/// The pointer puts a line around a cover, which art of any brightness shows the same, and no tint on it.
+#[test]
+fn a_cover_the_pointer_is_on_has_a_line_around_it() {
+    let mut f = demo_frames(vec2(1280.0, 800.0));
+    rest(&mut f);
+    f.press(Key::ArrowDown);
+    rest(&mut f);
+    let first = rect_of(&f, focused(&f).expect("a cover"));
+    let next = first.translate(vec2(first.width() + covers::POSTER_GAP, 0.0));
+    let cover = next.with_max_y(next.top() + cover_height(next.width()));
+    let around = |f: &Frames, ink: Color32, grown: f32| {
+        let place = cover.expand(grown);
+        let near = |at: &Rect| (at.min - place.min).length() + (at.max - place.max).length() < 2.0;
+        meshes_holding(&f.shapes, ink).iter().any(near)
+    };
+    assert!(!around(&f, *OUTLINE, 2.0));
+    f.frame(vec![egui::Event::PointerMoved(cover.center())]);
+    rest(&mut f);
+    assert!(around(&f, *OUTLINE, 2.0), "a line right outside the cover");
+    assert!(!around(&f, shade::HOVER_FILL_LIFT.get(), 0.0));
+}
+
+/// A line that takes two rows breaks near its middle: no last word on a row of its own, in any language.
+#[test]
+fn a_note_in_two_rows_leaves_no_word_alone() {
+    let f = demo_frames(vec2(1280.0, 800.0));
+    let mut out = f.ctx.run_ui(egui::RawInput::default(), |ui| {
+        for words in [
+            "Racing Game is running. Playing this game quits it.",
+            "Racing Game läuft und wird beendet, wenn du dieses Spiel startest.",
+        ] {
+            let line = stage::Line::new(words.to_owned(), *ON_SURFACE).rows(2);
+            let one = stage::line_galley(ui, &line, 2_000.0);
+            assert_eq!(one.rows.len(), 1);
+            for share in [0.62, 0.75, 0.87, 0.97] {
+                let width = one.size().x * share;
+                // What it was found for is kept: the second time says the same.
+                for _ in 0..2 {
+                    let set = stage::line_galley(ui, &line, width);
+                    assert!(set.rows.len() == 2 && !set.elided && set.size().x <= width + 0.5);
+                    let (first, last) = (set.rows[0].size.x, set.rows[1].size.x);
+                    assert!(
+                        last >= first * 0.6,
+                        "{words:?} in {width}: {first} over {last}"
+                    );
+                }
+            }
+        }
+    });
+    out.textures_delta.clear();
+}
+
 /// At the end of a grid the last two rows show whole, with no empty strip over the button hints.
 #[test]
 fn a_tv_shows_the_last_two_rows_whole() {

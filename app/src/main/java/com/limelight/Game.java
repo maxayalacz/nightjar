@@ -17,7 +17,6 @@ import com.limelight.binding.video.MediaCodecDecoderRenderer;
 import com.limelight.binding.video.PerfOverlayListener;
 import com.limelight.binding.video.PerformanceOverlay;
 import com.limelight.binding.video.StagedStreamExit;
-import com.limelight.binding.video.UpscalingPolicy;
 import com.limelight.nvstream.AdaptiveBitrateController;
 import com.limelight.nvstream.AdaptiveQualityController;
 import com.limelight.nvstream.NvConnection;
@@ -51,7 +50,6 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.content.res.Configuration;
-import android.graphics.SurfaceTexture;
 import android.hardware.display.DisplayManager;
 import android.hardware.input.InputManager;
 import android.net.wifi.WifiManager;
@@ -65,7 +63,6 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
-import android.view.TextureView;
 import android.view.View;
 import android.view.View.OnGenericMotionListener;
 import android.view.View.OnSystemUiVisibilityChangeListener;
@@ -78,7 +75,7 @@ import java.util.Locale;
  * Primary streaming session activity coordinating video surfaces, input routing, overlays,
  * recovery, and lifecycle helpers.
  */
-public class Game extends Activity implements SurfaceHolder.Callback, TextureView.SurfaceTextureListener,
+public class Game extends Activity implements SurfaceHolder.Callback,
         OnGenericMotionListener, OnTouchListener, NvConnectionListener,
         OnSystemUiVisibilityChangeListener, GameGestures, StreamView.InputCallbacks,
         PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener,
@@ -449,6 +446,7 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     public static final String EXTRA_SERVER_CERT = "ServerCert";
     // The network the stream started on (StreamLayers.Network), kept across reconnects and handoffs.
     static final String EXTRA_STREAM_NETWORK = "StreamNetwork";
+    static final String EXTRA_STREAM_PROFILE = "StreamProfile";
     static final String EXTRA_RECOVERY_MEDIA_FAILURE = "RecoveryMediaFailure";
     // Packed full chroma failed in this session and the reconnect runs without it (not the setting).
     static final String EXTRA_PACKED_OFF = "PackedChromaOff";
@@ -612,6 +610,25 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
 
     boolean sendsSystemKeys() {
         return prefConfig != null && prefConfig.sendsSystemKeys(inWindow(), systemKeysToggled());
+    }
+
+    /**
+     * Strict runtime gate for {@link com.limelight.binding.input.KeyboardAccessibilityService}:
+     * true only while this stream activity is active, focused, grabbed, unobstructed by menus or
+     * dialogs, without the system soft keyboard open, and configured to send system keys.
+     */
+    boolean isCapturingAccessibilitySystemKeys() {
+        return foreground
+                && desktopWindowFocused
+                && connected
+                && grabbedInput
+                && !isFinishing()
+                && !isDestroyed()
+                && streamMenu == null
+                && spinner == null
+                && (streamConnection == null || streamConnection.launchConfirmationDialog == null)
+                && (keyboardInput == null || !keyboardInput.isSystemKeyboardVisible())
+                && sendsSystemKeys();
     }
 
     @Override
@@ -955,6 +972,8 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
             if (isFinishing() || isDestroyed()) return;
             if (videoOutput != null) {
                 videoOutput.updateHdrMaxBrightness();
+                videoOutput.updateHdrWindowColorMode();
+                videoOutput.sampleHdrDiagnostics();
             }
         });
     }
@@ -1100,31 +1119,6 @@ public class Game extends Activity implements SurfaceHolder.Callback, TextureVie
     static int pyroWaveHdrLimitText(HdrFormatPolicy.DrawnLimit limit) {
         return GameStatusText.pyroWaveHdrLimitText(limit);
     }
-
-    @Override
-    public void onSurfaceTextureAvailable(SurfaceTexture texture, int width, int height) {
-        texture.setDefaultBufferSize(prefConfig.upscalingMode == UpscalingPolicy.Mode.OFF ? prefConfig.width : width,
-                prefConfig.upscalingMode == UpscalingPolicy.Mode.OFF ? prefConfig.height : height);
-        streamConnection.configureVideoSurface(new Surface(texture));
-        streamConnection.startConnectionOnSurface();
-    }
-
-    @Override
-    public void onSurfaceTextureSizeChanged(SurfaceTexture texture, int width, int height) {
-        if (decoderRenderer != null) decoderRenderer.updateRenderSize(width, height);
-        texture.setDefaultBufferSize(prefConfig.upscalingMode == UpscalingPolicy.Mode.OFF ? prefConfig.width : width,
-                prefConfig.upscalingMode == UpscalingPolicy.Mode.OFF ? prefConfig.height : height);
-    }
-
-    @Override
-    public boolean onSurfaceTextureDestroyed(SurfaceTexture texture) {
-        Surface surface = videoSurface;
-        streamConnection.destroyVideoSurface();
-        if (surface != null) surface.release();
-        return true;
-    }
-
-    @Override public void onSurfaceTextureUpdated(SurfaceTexture texture) {}
 
     @Override
     public void onSystemUiVisibilityChange(int visibility) {

@@ -1,6 +1,8 @@
 // VulkanRenderer image-reader callback, Choreographer vsync loop, aligned front-buffer
 // scheduling, present-ahead, keep-alive and Frame Warp redraws.
 // Adapted from MoreOrLessSoftware/moonlight-android (see SOURCE).
+// Modified 2026-12-30 for RamazanKara/Rubylight to document presentation feedback.
+// Modified 2026-12-29 for RamazanKara/Rubylight to count the pictures never shown, by reason.
 // Modified 2026-12-28 for RamazanKara/Rubylight to refresh changes along the panel scan.
 // Modified 2026-12-26 for RamazanKara/Rubylight to count a picture at its first successful present.
 
@@ -144,6 +146,7 @@ bool VulkanRenderer::enqueueFrame(FramePtr frame) {
             dropped.push(std::move(pending_.front()));
             pending_.pop_front();
             queueOverflowDrops_++;
+            drawCounts_.queueOverflow();
         }
     }
 
@@ -396,19 +399,19 @@ void VulkanRenderer::presentNewest(int64_t targetVsyncNs) {
             return;
         }
         frame = std::move(pending_.back());
+        drawCounts_.pacerSkipped(pending_.size() - 1);
         pending_.clear();
         const int64_t now = nowNs();
         pacer_.onPresentedImmediately(now);
 
-        // Tagged to find out when it reached the screen, for traces and the capture to present
-        // statistic. A front buffer is never presented as a new image, so it gets no reports;
-        // its capture to present is counted up to the present.
+        // Get a scanout time for the trace and Java's present report. In-place draws
+        // on a front buffer report only the submit time.
         if (hasDisplayTimingExt_ && !frontBuffer_) {
             presentId = nextPresentId();
         }
         trace_.immediate(now, frame->timing.hostPtsNs, presentId, targetVsyncNs);
     }
-    renderFrame(frame, presentId, 0, false, 0, true);
+    drawCounts_.drew(renderFrame(frame, presentId, 0, false, 0, true), quit_);
 }
 
 void VulkanRenderer::onVsync(int64_t frameTimeNanos) {
@@ -458,6 +461,7 @@ void VulkanRenderer::onVsync(int64_t frameTimeNanos) {
         trace_.vsync(frameTimeNanos, count, choice, choice >= 0 ? timings[choice].hostPtsNs : 0, pacer_,
                      callbackLateNs, presentId, hasDisplayTimingExt_ ? presentScheduler_.delayVsyncs() : 0);
         if (choice >= 0) {
+            drawCounts_.pacerSkipped(static_cast<size_t>(choice));
             for (int i = 0; i < choice; i++) {
                 skipped.push(std::move(pending_.front()));
                 pending_.pop_front();
@@ -470,10 +474,11 @@ void VulkanRenderer::onVsync(int64_t frameTimeNanos) {
     if (frame) {
         if (frontBufferPaced_ && !alignedDraws_.empty()) {
             // Older frames waiting for later scans would be drawn over this one
+            drawCounts_.pacerSkipped(alignedDraws_.size());
             alignedDraws_.clear();
             setAlignedTimer();
         }
-        renderFrame(frame, presentId);
+        drawCounts_.drew(renderFrame(frame, presentId), quit_);
     }
     else if (swapchainDirty_ && current_) {
         // Keep the picture up across a swapchain rebuild
@@ -710,7 +715,7 @@ void VulkanRenderer::presentAhead() {
         if (frontBufferPaced_) {
             queueAlignedDraw({std::move(frame), presentId, showVsyncNs, commitNs});
         }
-        else renderFrame(frame, presentId, showVsyncNs, true, commitNs);
+        else drawCounts_.drew(renderFrame(frame, presentId, showVsyncNs, true, commitNs), quit_);
     }
 }
 
@@ -719,6 +724,7 @@ void VulkanRenderer::queueAlignedDraw(AlignedDraw draw) {
     const int64_t periodNs = currentPeriodNs_;
     while (!alignedDraws_.empty() && alignedDraws_.back().vsyncNs >= draw.vsyncNs - periodNs / 2) {
         alignedDraws_.pop_back();
+        drawCounts_.pacerSkipped(1);
     }
     alignedDraws_.push_back(std::move(draw));
     setAlignedTimer();
@@ -731,11 +737,14 @@ void VulkanRenderer::drawDueAligned() {
     bool found = false;
     AlignedDraw draw;
     while (!alignedDraws_.empty() && alignedDraws_.front().vsyncNs <= dueNs) {
+        if (found) drawCounts_.pacerSkipped(1);
         draw = std::move(alignedDraws_.front());
         alignedDraws_.pop_front();
         found = true;
     }
-    if (found) renderFrame(draw.frame, draw.presentId, draw.vsyncNs, true, draw.commitNs);
+    if (found) {
+        drawCounts_.drew(renderFrame(draw.frame, draw.presentId, draw.vsyncNs, true, draw.commitNs), quit_);
+    }
     setAlignedTimer();
 }
 

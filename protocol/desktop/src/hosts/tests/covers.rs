@@ -1282,6 +1282,17 @@ fn hero_art_textures_are_bounded_by_lru_cap() {
             "oldest hero {evicted} should be LRU-evicted"
         );
     }
+    hosts.trim_for_tv_stream();
+    for app in 1..total {
+        assert!(matches!(
+            hosts.list[0].hero_art.get(&app),
+            Some(Art::Dropped)
+        ));
+    }
+    assert!(matches!(
+        hosts.list[0].hero_art.get(&total),
+        Some(Art::Ready(_))
+    ));
     end_pass(&ctx);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1398,4 +1409,19 @@ fn a_banner_the_pc_has_since_is_asked_for_before_the_one_found_earlier() {
     }
     end_pass(&ctx);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cover_conversion_preserves_rgb_and_premultiplies_alpha() {
+    for image in [
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 1, image::Rgb([7, 85, 203]))),
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            1,
+            image::Rgba([7, 85, 203, 91]),
+        )),
+    ] {
+        let expected = egui::ColorImage::from_rgba_unmultiplied([2, 1], image.to_rgba8().as_raw());
+        assert_eq!(color_image(image), expected);
+    }
 }

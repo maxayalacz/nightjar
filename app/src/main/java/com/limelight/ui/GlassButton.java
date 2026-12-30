@@ -20,21 +20,52 @@ import com.limelight.R;
 public class GlassButton extends MaterialButton {
     private boolean moon;
     private boolean danger;
+    private final boolean link;
     private final FocusRing focusRing;
     private final Paint glow = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final float glowBlur = 0f;
     private final float focusScale;
     private final float pressScale;
     private final Runnable invalidator = this::invalidate;
+    private boolean startsLine;
+    /** The room its words have beside others, kept while it starts a line. */
+    private int restStart, restEnd;
 
-    /** A button that cannot be pressed says so: glass has one fill and one text colour, so the whole capsule dims. */
+    /** A button that cannot be pressed keeps its shape and fades its ink/fill, so nothing around it shifts or washes out. */
     @Override
     public void setEnabled(boolean enabled) {
         super.setEnabled(enabled);
-        setAlpha(enabled ? 1f : 0.45f);
+        setAlpha(1f);
+        if (focusRing != null) refreshTheme();
     }
 
-    private final boolean link;
+    /** Whether this is the quiet kind, whose words alone show while nothing is on it. */
+    boolean isLink() {
+        return link;
+    }
+
+    /**
+     * A link that starts a line of its own has less room around its words. With them on the page's margin its box and ring then still end
+     * inside the narrowest one, and a finger has as much as before. It is measured as it stands beside others when this is called.
+     */
+    void setStartsLine(boolean starts) {
+        if (starts == startsLine) return;
+        startsLine = starts;
+        if (!starts) {
+            setPaddingRelative(restStart, getPaddingTop(), restEnd, getPaddingBottom());
+            return;
+        }
+        restStart = getPaddingStart();
+        restEnd = getPaddingEnd();
+        int words = getMeasuredWidth() - restStart - restEnd;
+        int room = getResources().getDimensionPixelSize(R.dimen.nj_space_s);
+        int touch = getResources().getDimensionPixelSize(R.dimen.touch_target);
+        setPaddingRelative(room, getPaddingTop(), Math.max(room, touch - room - words), getPaddingBottom());
+    }
+
+    boolean startsLine() {
+        return startsLine;
+    }
 
     public GlassButton(Context context, AttributeSet attrs) {
         super(context, attrs);
@@ -43,7 +74,6 @@ public class GlassButton extends MaterialButton {
         link = a.getBoolean(R.styleable.GlassButton_glassLink, false);
         a.recycle();
         android.content.res.Resources res = context.getResources();
-        boolean highContrast = AppTheme.isHighContrast(context);
         boolean reduced = Motion.reduced(context);
         focusScale = reduced ? 1f : ResourcesCompat.getFloat(res, R.dimen.nj_focus_scale_control);
         pressScale = reduced ? 1f : 0.97f;
@@ -58,9 +88,25 @@ public class GlassButton extends MaterialButton {
         android.content.res.Resources res = context.getResources();
         AppThemePalette palette = AppThemePalette.getCurrent(context);
         boolean highContrast = AppTheme.isHighContrast(context);
+        boolean enabled = isEnabled();
+        int disabledInk = androidx.core.graphics.ColorUtils.setAlphaComponent(palette.getPrimaryTextColor(), 0x61);
         float capsuleRadius = res.getDimension(R.dimen.nj_radius_capsule);
         setBackgroundTintList(null);
-        if (moon) {
+        if (!enabled) {
+            GradientDrawable shape = new GradientDrawable();
+            shape.setCornerRadius(capsuleRadius);
+            shape.setColor(link ? android.graphics.Color.TRANSPARENT : palette.getFrostedCardTint(0x3A121826));
+            float outlineScale = Math.max(0f, com.limelight.preferences.PreferenceConfiguration
+                    .readPreferences(context).cardOutlineThicknessPercent / 100f);
+            float strokePx = outlineScale <= 0f ? 0f : Math.max(1f, res.getDisplayMetrics().density * outlineScale);
+            if (!link && (strokePx > 0f || highContrast)) {
+                shape.setStroke(highContrast ? Math.max(1, Math.round(res.getDisplayMetrics().density)) : Math.round(strokePx),
+                        highContrast ? palette.getCardRimColor() : AppThemePalette.withAlpha(palette.getCardRimColor(), 0.55f));
+            }
+            setTextColor(disabledInk);
+            setIconTint(android.content.res.ColorStateList.valueOf(disabledInk));
+            setBackground(shape);
+        } else if (moon) {
             GradientDrawable shape = new GradientDrawable();
             shape.setCornerRadius(capsuleRadius);
             shape.setColor(palette.accent);

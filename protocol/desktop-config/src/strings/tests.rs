@@ -108,6 +108,9 @@ fn the_language_setting_follows_the_system_only_on_auto() {
 mod sources;
 use sources::{MARKED_ONLY, SOURCES};
 
+/// Names the strings only iOS shows, such as what Siri listens for.
+const IOS_PACKAGE: &str = include_str!("../../../desktop/package-ios.py");
+
 /// The source before its test module: a `#[cfg(test)]` on a single item (a test-only helper)
 /// does not end it, or the production code after the helper would go unscanned.
 fn production(source: &str) -> &str {
@@ -479,6 +482,7 @@ const SAME_IN_ENGLISH: &[&str] = &[
     "GPU",
     "Guide",
     "Start",
+    "Zoom",
     "Radeon Anti-Lag",
     "Radeon Chill",
     "Radeon Boost",
@@ -604,6 +608,8 @@ const SAME_IN_ENGLISH: &[&str] = &[
     "PC GPU",
     "PC GPU {}",
     "{}-bit",
+    "Monitor {}",
+    "Monitor: {}",
 ];
 
 #[test]
@@ -644,7 +650,17 @@ fn a_test_only_item_does_not_end_the_scanned_source() {
 
 #[test]
 fn every_table_is_clean() {
-    let used: std::collections::HashSet<&str> = marked().iter().map(|m| m.text.as_str()).collect();
+    let ios = IOS_PACKAGE
+        .lines()
+        .filter(|line| {
+            line.starts_with("SHORTCUT_TITLES = ") || line.starts_with("SHORTCUT_PHRASES = ")
+        })
+        .flat_map(|line| line.split('"').skip(1).step_by(2));
+    let used: std::collections::HashSet<&str> = marked()
+        .iter()
+        .map(|m| m.text.as_str())
+        .chain(ios)
+        .collect();
     for (lang, ..) in &LANGS[1..] {
         let mut seen = std::collections::HashSet::new();
         for (english, text) in lang.entries() {
@@ -806,8 +822,9 @@ fn no_shown_text_says_experimental_in_any_language() {
     let shown =
         |file: &str, text: &str| all_marked.iter().any(|m| m.file == file && m.text == text);
     for (file, text) in [
-        ("stream_menu.rs", "Send image to PC"),
-        ("stream_menu.rs", "Copy PC image here"),
+        ("stream_menu.rs", "Send clipboard"),
+        ("stream_menu.rs", "Get clipboard"),
+        ("stream_menu.rs", "Overlay & diagnostics"),
         ("ui/pages.rs", "Shared folders"),
         ("ui/settings/video_sections.rs", "4:4:4 full color"),
         ("ui/pages.rs", "Co-op"),

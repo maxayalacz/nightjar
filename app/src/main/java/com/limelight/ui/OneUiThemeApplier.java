@@ -116,6 +116,9 @@ public final class OneUiThemeApplier {
         if (view instanceof RadialQuickWheelView) {
             ((RadialQuickWheelView) view).refreshTheme();
         }
+        if (view instanceof StageArt) {
+            ((StageArt) view).refreshTheme();
+        }
         if (view instanceof ShellFrame && !PortalBackgroundHelper.isRobolectric()) {
             view.setBackgroundColor(Color.TRANSPARENT);
         }
@@ -291,8 +294,12 @@ public final class OneUiThemeApplier {
         }
         if (view instanceof com.limelight.preferences.SettingsPreviewCard) {
             ((com.limelight.preferences.SettingsPreviewCard) view).refreshTheme();
+        } else if (view instanceof ControllerPartView) {
+            ((ControllerPartView) view).refreshTheme();
+        } else if (view instanceof PartTile) {
+            ((PartTile) view).refreshTheme();
         } else if (view instanceof ControllerStudioCardView) {
-            ((ControllerStudioCardView) view).invalidate();
+            ((ControllerStudioCardView) view).refreshTheme();
         }
 
         // Theme TextViews (preserve destructive red text, GlassButton moon contrast, and EditTexts already themed above)

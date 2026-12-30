@@ -14,7 +14,7 @@ pub(crate) use buttons::{
 };
 pub(super) use buttons::{cover_page, link_button, quiet_icon, quiet_icon_inset, text_button};
 pub(crate) use rows::{Sharing, WordLine, name_width, row, words_and_control};
-pub(super) use words::cut_after_a_word;
+pub(super) use words::{cut_after_a_word, longest_word};
 
 /// A switch, ruby when on; returns whether it changed.
 pub(crate) fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
@@ -178,13 +178,14 @@ pub(crate) fn dialog_scrim() -> Color32 {
 pub(crate) fn modal(ctx: &egui::Context, name: &str, add: impl FnOnce(&mut Ui)) {
     let id = egui::Id::unique(name);
     let mut dialog = egui::Modal::new(id);
-    if super::safe_area::duo(ctx).is_some() {
+    let mobile = super::safe_area::mobile_context(ctx);
+    if mobile.touch_device || mobile.duo.is_some() {
         // Where it was drawn last, for its size; a dialog's first pass is not shown.
         let size = ctx
             .memory(|m| m.area_rect(id))
             .map_or(Vec2::ZERO, |r| r.size());
         let middle =
-            super::safe_area::duo_dialog_room(ctx, size).center() - ctx.content_rect().center();
+            super::safe_area::mobile_dialog_room(ctx, size).center() - ctx.content_rect().center();
         dialog =
             dialog.area(egui::Modal::default_area(id).anchor(egui::Align2::CENTER_CENTER, middle));
     }
@@ -202,11 +203,12 @@ pub(crate) fn modal(ctx: &egui::Context, name: &str, add: impl FnOnce(&mut Ui)) 
         });
 }
 
-/// Makes a dialog `width` wide. iPhone Duo's outer screen is narrower than most dialogs: there one
-/// is as wide as the screen leaves room for, so its text and its buttons stay on it.
+/// Keep the dialog frame and its outer margin inside the current mobile safe area.
 pub(crate) fn dialog_width(ui: &mut Ui, width: f32) {
-    let width = if super::safe_area::duo(ui.ctx()).is_some() {
-        width.min(ui.ctx().content_rect().width() - 2.0 * (DIALOG_MARGIN + space::M))
+    let mobile = super::safe_area::mobile_context(ui.ctx());
+    let width = if mobile.touch_device || mobile.duo.is_some() {
+        let room = mobile.safe.inset_rect(ui.ctx().content_rect());
+        width.min((room.width() - 2.0 * (DIALOG_MARGIN + space::M)).max(1.0))
     } else {
         width
     };
@@ -564,7 +566,7 @@ pub(super) fn scroll_area(
         if frame::runs_under_hints(ui.ctx()) {
             hints_shade(ui, &list, frame::canvas(ui.ctx()));
         } else if frame::hints_at(ui.ctx()).is_some() {
-            scroll_bottom_fade(ui, &list, frame::canvas(ui.ctx()), frame::HINTS_FADE);
+            scroll_bottom_fade(ui, &list, frame::canvas(ui.ctx()), frame::FOOT_FADE);
         }
         list.state.clamped_offset().y
     })
@@ -1203,6 +1205,79 @@ pub(crate) fn name_for_readers(ui: &Ui, response: &Response, label: &str, descri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_dialog_and_cover_grid_follow_each_window_change() {
+        use crate::ui::{covers::CoverGrid, frame, safe_area::*};
+        use nightjar_policy::viewport_scale::FormFactor;
+        let ctx = egui::Context::default();
+        for (w, h, foldable, columns, form) in [
+            (390., 844., false, 2, FormFactor::Phone),
+            (320., 850., false, 2, FormFactor::Phone),
+            // The same narrow window beside another app needs room for the Duo's rail.
+            (320., 850., true, 1, FormFactor::Phone),
+            (469., 669., true, 2, FormFactor::Phone),
+            (780., 840., true, 4, FormFactor::Desktop),
+            (840., 780., true, 5, FormFactor::Desktop),
+            (850., 320., true, 5, FormFactor::Phone),
+            (320., 850., true, 1, FormFactor::Phone),
+            (320., 850., false, 2, FormFactor::Phone),
+        ] {
+            let size = vec2(w, h);
+            let mobile = MobileContext {
+                safe: SafeAreaInsets {
+                    top: 24.,
+                    bottom: 20.,
+                    left: if h < 400. { 60. } else { 0. },
+                    right: 0.,
+                },
+                keyboard_bottom: 130.,
+                touch_device: true,
+                form: classify_form_factor(true, false, w, h),
+                duo: foldable.then(Duo::default),
+                ..Default::default()
+            }
+            .with_rail_room(size, false);
+            set_mobile_context(&ctx, mobile);
+            let screen = Rect::from_min_size(Pos2::ZERO, size);
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                assert_eq!(form_factor(&ctx), form);
+                let center =
+                    crate::ui::control_center::geometry_for(screen, form, mobile.safe, None);
+                assert!(mobile.safe.inset_rect(screen).contains_rect(center.panel));
+                assert_eq!(
+                    center.placement == nightjar_policy::control_center::Placement::Sheet,
+                    w < 560.
+                );
+                let (left, right) = frame::margins(&ctx);
+                if let Some(duo) = mobile.duo {
+                    let rail = nav_rail_rect(screen, mobile.safe, duo, 4);
+                    assert!(left >= rail.right(), "{size:?}: rail covers the grid");
+                }
+                let width = w - left - right;
+                let grid = CoverGrid::of(frame::Form::of(&ctx), width, 128.);
+                assert_eq!(grid.columns, columns, "{size:?}");
+                assert!(grid.width >= 128., "{size:?}");
+                assert!(
+                    grid.width * columns as f32 + grid.gap * (columns - 1) as f32 <= width + 0.01
+                );
+                let room = mobile_dialog_room(&ctx, Vec2::ZERO);
+                assert_eq!(room.left(), mobile.safe.left);
+                assert_eq!(room.bottom(), h - 130.);
+                dialog_width(ui, 800.);
+                assert!(
+                    (ui.available_width() + 2. * (DIALOG_MARGIN + space::M) - room.width()).abs()
+                        < 0.01
+                );
+            })
+            .textures_delta
+            .clear();
+        }
+    }
 
     #[test]
     fn a_spinner_turns_as_evenly_after_a_month_as_at_the_start() {

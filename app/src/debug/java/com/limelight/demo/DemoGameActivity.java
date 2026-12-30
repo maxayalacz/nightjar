@@ -122,7 +122,7 @@ public class DemoGameActivity extends Activity implements SurfaceHolder.Callback
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         }
         AdaptiveLayout.attach(this, findViewById(android.R.id.content));
-        stream.initializeSurface(false);
+        stream.initializeSurface();
         stream.getHolder().addCallback(this);
         overlay = findViewById(R.id.performanceOverlay);
         com.limelight.ui.StreamGlass.dressHud(findViewById(R.id.performanceOverlayScroll), findViewById(R.id.streamMenuHint),
@@ -313,6 +313,10 @@ public class DemoGameActivity extends Activity implements SurfaceHolder.Callback
         options.videoFormat = MoonBridge.VIDEO_FORMAT_H265_MAIN10;
         options.bitrateKbps = demoBitrate;
         options.bitrateChange = kbps -> demoBitrate = kbps;
+        // Without Auto here, Undo brings back only a rate.
+        options.bitrateRestore = (setBy, kbps) -> {
+            if (kbps > 0) demoBitrate = kbps;
+        };
         options.overlayMode = mode;
         options.overlayPosition = corner.key;
         options.onscreenControls = showControls;

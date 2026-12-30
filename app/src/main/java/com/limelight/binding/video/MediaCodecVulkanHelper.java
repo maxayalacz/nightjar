@@ -71,10 +71,13 @@ final class MediaCodecVulkanHelper {
     private long lastVulkanDiagnosticsNs;
     // The Vulkan renderer's last diagnostics line, for this stream's row in the problem report
     volatile String vulkanDiagnostics;
+    // Why Vulkan draws this stream and what it never showed, for the same row
+    final VulkanStreamReport report = new VulkanStreamReport();
     // Whether HDR10+ reached the screen at some time in this stream, for the same row
     volatile boolean hdr10PlusSeen;
     // The HDR format this stream had before the PC switched to SDR, for the same row
     volatile String hdrBeforeSdr;
+    volatile HdrDisplayDiagnostics.StaticMetadataState metadataBeforeSdr;
     volatile boolean vulkanHandoverPending;
     // The renderer such a stream was handed back from: stopped, freed with the decoder
     volatile VulkanRendererBridge handedBackVulkan;
@@ -116,7 +119,7 @@ final class MediaCodecVulkanHelper {
         }
         logVulkanDiagnostics(vulkan);
         r.colorLut.pollVulkanDomainAndStatus(vulkan);
-        handBackToneMappedHdr(vulkan);
+        handBackFailedHdr(vulkan);
         drainVulkanPresentReports(vulkan);
         pollFrameGeneration(vulkan::takeFrameGen, vulkan::setFrameGenPaused);
     }
@@ -277,25 +280,23 @@ final class MediaCodecVulkanHelper {
         LimeLog.info(text);
     }
 
-    // An HDR stream the Vulkan renderer can only tone map looks washed out, while the standard
-    // renderer shows the same HDR on this screen (its own surface refused the dataspace or format).
-    // Hand the stream back once, on the next decoder restart, and log why. A stream the PC reports
-    // as SDR is never handed back.
-    private void handBackToneMappedHdr(VulkanRendererBridge vulkan) {
-        if (r.vulkanHandedBack || vulkanFailure != null ||
-                !HdrPolicy.handsBackFromVulkan(Boolean.TRUE.equals(r.currentHdrMode), vulkan.isHdrToneMapped())) {
-            return;
-        }
+    // Hand back once on a decoder restart. A successful HDR swapchain can still
+    // receive SDR buffers or lose its HDR tag on the way to the compositor.
+    private void handBackFailedHdr(VulkanRendererBridge vulkan) {
+        if (r.vulkanHandedBack || vulkanFailure != null) return;
+        boolean toneMapped = vulkan.isHdrToneMapped();
+        if (!HdrPolicy.handsBackFromVulkan(Boolean.TRUE.equals(r.currentHdrMode),
+                toneMapped || vulkan.hasHdrDataspaceMismatch())) return;
         String diagnostics = vulkan.getDiagnosticsText();
         if (!r.recovery.requestHdrHandback(vulkan)) return;
         // The renderer is let go at the handover: keep the reason in the problem report.
         if (diagnostics != null) vulkanDiagnostics = diagnostics;
-        LimeLog.warning("Vulkan HDR can only be shown as SDR" +
+        LimeLog.warning((toneMapped ? "Vulkan HDR can only be shown as SDR" : "Vulkan HDR dataspace mismatch") +
                 (diagnostics == null ? "" : " (" + diagnostics + ")") +
                 "; handing this stream to the standard renderer");
     }
 
-    // The configure of the restart a tone-mapped HDR stream asked for: the codec has let go of the
+    // The configure of the restart an HDR handover asked for: the codec has let go of the
     // Vulkan renderer's surface (stop, reset or recreate), so the renderer stops presenting here and,
     // once its stop finished, the decoder draws on the standard (direct/GL) path from this configure
     // on. The stopped renderer waits for cleanup rather than being freed on a recovery thread.
@@ -307,7 +308,9 @@ final class MediaCodecVulkanHelper {
             return false;
         }
         VulkanRendererBridge vulkan = r.vulkanRenderer;
+        report.drain(r, vulkan);
         boolean stopFinished = vulkan == null || vulkan.stop();
+        report.drain(r, vulkan);
         // A stop that gave up after RendererGate.STOP_WAIT_MS is still running, and its native part
         // may not have let go of the output window: MediaCodec must not configure onto that same
         // window then. The gate stays closed, so the Vulkan path cannot be kept either (it would
@@ -413,6 +416,9 @@ final class MediaCodecVulkanHelper {
         if (choice.renderer == VideoRendererChoice.Renderer.VULKAN) {
             r.wantVulkan = true;
             frameWarp = choice.frameWarp && warpOffered;
+            report.chosenBy(VulkanStreamReport.reasons(r.prefs.vulkanRender, warpOffered && r.prefs.frameWarp,
+                    warpOffered && r.prefs.motionCover, generates,
+                    colorLutRequested && (hdrOrTenBit || choiceUpscaling == UpscalingPolicy.Mode.OFF), hdrOrTenBit));
             r.upscalingPolicy.fail(UpscalingPolicy.Reason.DISABLED);
             if (choice.upscalingOverridden) {
                 notifyVulkan(r.context.getString(R.string.vulkan_overrides_upscaling));
@@ -683,7 +689,8 @@ final class MediaCodecVulkanHelper {
             configureVulkanHdr10Plus();
             vulkanPresentReports = renderer.reportsPresentTimes();
             LimeLog.info("Using Vulkan renderer, presentation timing " +
-                    (vulkanPresentReports ? "supported for queued frames" : "unavailable"));
+                    (vulkanPresentReports ? "supported for queued frames" : "unavailable") +
+                    ", chosen by " + report.started(vulkanPresentReports));
             renderer.setVsyncOffset(r.outputDisplay.getAppVsyncOffsetNanos());
             renderer.setAdaptiveRefresh(r.vsyncPacer.holdsNothingForVrr());
             if (r.streamFrameRateMilliHz >= FramePacingPolicy.MIN_FPS_MILLI_HZ

@@ -70,7 +70,7 @@
     <string name="conn_starting">Iniciando</string>
     <string name="conn_error_title">No se pudo conectar</string>
     <string name="conn_terminated_title">Transmisión finalizada</string>
-    <string name="ip_hint">Dirección IP o nombre del PC</string>
+    <string name="ip_hint">Dirección IP o nombre (incluido Tailscale)</string>
     <string name="searching_pc">Buscando PC…</string>
     <string name="yes">Sí</string>
     <string name="lost_connection">Se ha perdido la conexión con el PC</string>
@@ -101,6 +101,10 @@
     <string name="applist_menu_cancel">Cancelar</string>
     <string name="applist_menu_details">Ver detalles</string>
     <string name="applist_menu_scut">Crear acceso directo</string>
+    <string name="hide_device">Ocultar dispositivo</string>
+    <string name="unhide_device">Volver a mostrar el dispositivo</string>
+    <string name="show_hidden_devices">Mostrar ocultos (%1$d)</string>
+    <string name="show_fewer_devices">Mostrar menos (%1$d)</string>
     <string name="applist_menu_hide_app">Ocultar juego</string>
     <string name="applist_quit_app">Cerrando</string>
     <string name="applist_quit_success">Cerrado correctamente</string>
@@ -397,6 +401,13 @@
     <string name="keyboard_shortcuts_save">Guardar</string>
     <string name="keyboard_shortcuts_delete">Eliminar</string>
     <string name="keyboard_shortcuts_name">Nombre del botón</string>
+    <string name="macro_add">Añadir paso</string>
+    <string name="macro_remove">Quitar paso</string>
+    <string name="macro_step">Paso %1$d</string>
+    <string name="macro_hold">Mantener (ms)</string>
+    <string name="macro_wait">Esperar (ms)</string>
+    <string name="macro_limits">Usa 1–16 pasos, mantén 10–5000 ms y espera 0–10000 ms, hasta 30 s en total.</string>
+    <string name="macro_hotkeys">Ctrl + Alt + Mayús + 1–9 ejecuta las primeras nueve macros en el orden de la lista. Usa 0 para detenerlas.</string>
     <string name="keyboard_shortcuts_chord">Teclas, por ejemplo CTRL + C</string>
     <string name="keyboard_shortcuts_invalid">Introduce un nombre y de 1 a 8 teclas compatibles sin repetir.</string>
     <string name="keyboard_shortcuts_import">Importar atajos</string>
@@ -1194,4 +1205,17 @@
     <string name="wake_relay_host_running">Se ejecuta en segundo plano.</string>
     <string name="wake_relay_host_paused">En pausa mientras transmites.</string>
     <string name="wake_relay_host_turn_off">Desactivar</string>
+    <string name="title_custom_decoder_flags">Marcadores personalizados del decodificador</string>
+    <string name="summary_custom_decoder_flags">Envía claves adicionales de Android MediaFormat al decodificador de vídeo por hardware antes de configurarlo, reemplazando los marcadores integrados de baja latencia y del fabricante. Los valores incorrectos pueden añadir retraso, dañar el HDR o impedir la decodificación; déjalo vacío salvo que pruebes claves concretas.</string>
+    <string name="custom_decoder_flags_dialog_help">Envía claves adicionales de Android MediaFormat al decodificador de vídeo por hardware antes de configurarlo, reemplazando los marcadores de baja latencia y del fabricante de Nightjar. Claves o valores incorrectos pueden añadir retraso, dañar el HDR o impedir la decodificación; déjalo vacío salvo que pruebes claves concretas.\n\nUna entrada por línea (o separada por comas/punto y coma):\n• key=value (entero, decimal, long con L o texto)\n• -key para quitar un marcador\n• # comentario</string>
+    <string name="custom_decoder_flags_none">Desactivado</string>
+    <string name="custom_decoder_flags_count">%1$d marcadores</string>
+    <string name="custom_decoder_flags_with_invalid">%1$s (%2$d omitidos)</string>
+    <string name="custom_decoder_flags_clear">Borrar</string>
+    <string name="custom_decoder_flags_invalid">Entrada no válida: %1$s</string>
+    <string name="custom_decoder_flags_dropped_notice">El decodificador rechazó tus marcadores personalizados, así que Nightjar se inició sin ellos.</string>
+    <string name="perf_overlay_custom_decoder_flags">Marcadores personalizados del decodificador: %1$s</string>
+    <string name="perf_overlay_custom_decoder_flags_dropped">Marcadores personalizados del decodificador: omitidos (rechazados por el decodificador)</string>
+    <string name="title_hdr_window_color_mode">Modo de color HDR de ventana</string>
+    <string name="summary_hdr_window_color_mode">Solicita a Android 14+ una ventana HDR al transmitir en HDR; puede aumentar la carga de composición de la GPU o afectar al brillo de las superposiciones. Déjalo desactivado salvo que el HDR se vea lavado o tenue.</string>
 </resources>

@@ -32,11 +32,30 @@ pub(in crate::ui) fn cover_width(ctx: &egui::Context) -> f32 {
     let height = ctx.content_rect().height();
     match Form::of(ctx) {
         Form::Phone => 128.0,
-        Form::Desktop => 152.0,
+        // More picture in a taller window, not only more covers.
+        Form::Desktop => (152.0 * height / 800.0).clamp(152.0, 176.0).round(),
         // With its names under it the first shelf ends above the button hints.
-        Form::Handheld => (98.0 * height / 540.0).clamp(84.0, 116.0).round(),
+        Form::Handheld => (98.0 * height / 540.0).clamp(LOW_COVER, 116.0).round(),
         Form::Tv => (110.0 * height / 540.0).clamp(96.0, 160.0).round(),
     }
+}
+
+/// The least a handheld's cover gets for its shelf to fit under the stage.
+pub(super) const LOW_COVER: f32 = 84.0;
+
+/// Height left on a low screen for the stage and covers together. Always allow both caption lines so
+/// starting a game or moving focus between covers cannot shift the shelf.
+pub(super) fn low_room(ctx: &egui::Context) -> Option<f32> {
+    let end = match Form::of(ctx) {
+        Form::Tv if frame::hints_at(ctx).is_some() => {
+            frame::page_rect(ctx).height() - frame::NAMES_AIR
+        }
+        Form::Handheld => frame::over_hints(ctx),
+        _ => return None,
+    };
+    let heading = shelf_gap(ctx, true) + HEAD_H;
+    let captions = Caption { lines: 2 }.height();
+    Some(end - heading - captions)
 }
 
 /// The air over a shelf's heading: less under a stage, whose foot is air already.
@@ -158,9 +177,21 @@ fn pager(ui: &mut Ui, id: Id, covers: Rect, forward: bool) -> bool {
     response.clicked()
 }
 
+/// The button at `rect` when it is `drawn`. One that is not takes no pointer, or a click beside a TV's button
+/// hints would open what nobody sees. The focus still finds it there, and is what draws it.
+fn button_place(ui: &Ui, rect: Rect, id: Id, drawn: bool) -> Response {
+    if drawn {
+        ui.interact(rect, id, Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        ui.interact(rect, id, Sense::focusable_noninteractive())
+    }
+}
+
 impl Launcher {
     /// A shelf's heading: its name, how many there are and a quiet chevron, all one button that opens them.
-    /// `gap` is the air over it.
+    /// `gap` is the air over it. One that a TV's button hints would cut keeps its place without its words
+    /// until the focus comes to it.
     pub(super) fn shelf_heading(&mut self, ui: &mut Ui, heading: Heading<'_>, gap: f32) {
         const COUNT_GAP: f32 = 8.0;
         const CHEVRON: f32 = 18.0;
@@ -187,9 +218,12 @@ impl Launcher {
         let words = Rect::from_min_size(row.min, vec2(name.size().x + after, HEAD_H));
         let press = words.expand2(vec2(HEAD_PAD, 0.0));
         let key = format!("heading:{}", heading.key);
-        let response = ui
-            .interact(press, Id::unique(&key), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let mid = row.center().y;
+        let whole = frame::shows_words(ui.ctx(), mid + t::TYPE_SECTION_LINE / 2.0);
+        let drawn = |ui: &Ui, id: Id| whole || ui.memory(|m| m.has_focus(id));
+        let id = Id::unique(&key);
+        let shown = drawn(ui, id);
+        let response = button_place(ui, press, id, shown);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, heading.said.clone())
         });
@@ -202,7 +236,6 @@ impl Launcher {
             t::RADIUS_CONTROL,
             feel.lift,
         );
-        let mid = row.center().y;
         let mut x = words.left();
         let mut line = |galley: std::sync::Arc<egui::Galley>, ink: Color32| {
             let at = pos2(x, mid - galley.size().y / 2.0);
@@ -216,7 +249,9 @@ impl Launcher {
             Vec2::splat(CHEVRON),
         );
         shapes.extend(icons::shapes(Icon::Right, chevron, quiet));
-        ui.painter().extend(shapes);
+        if shown {
+            ui.painter().extend(shapes);
+        }
         let inset = if self.tv {
             glass::focus_reach(ui.ctx()) + RING_AIR
         } else {
@@ -241,7 +276,13 @@ impl Launcher {
             let said = tr("View");
             let id = Id::unique("home-view");
             let inset = if self.tv { inset } else { 0.0 };
-            let view = quiet_icon_inset(ui, rect, inset, id, Icon::Sliders, said, true);
+            let view = if drawn(ui, id) {
+                quiet_icon_inset(ui, rect, inset, id, Icon::Sliders, said, true)
+            } else {
+                let view = button_place(ui, rect, id, false);
+                view.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, said));
+                view
+            };
             self.focus_item(&view, "home-view", false);
             if view.clicked() {
                 self.open_menu(Dialog::HomeView, Anchor::Below(rect), "home-view".into());
@@ -256,8 +297,10 @@ impl Launcher {
                 centre(ui, shelf);
                 return;
             }
-            let inset = self.scroll_inset;
-            ui.scroll_to_rect(shelf.with_min_y(shelf.top() - inset), None);
+            let whole = shelf
+                .with_min_y(shelf.top() - self.scroll_inset)
+                .with_max_y(shelf.bottom() + frame::focus_foot(ui.ctx()));
+            ui.scroll_to_rect(whole, None);
         }
     }
 

@@ -40,6 +40,8 @@ mod upload;
 mod video_only;
 
 pub use color::hdr_negotiated;
+#[cfg(target_os = "ios")]
+pub use color::set_hdr_white_nits;
 #[cfg(windows)]
 pub(in crate::stream) use color::{
     SDL_COLORSPACE_BT2020_SDR_FULL, SDL_COLORSPACE_BT2020_SDR_LIMITED,
@@ -533,6 +535,13 @@ impl VideoTexture {
         self.vulkan
             .as_ref()
             .map(crate::vulkan_video::Planes::has_copy_planes)
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::stream) fn sampled_video_images(&self) -> Option<usize> {
+        let cached = self.vulkan.as_ref()?.cached_video_images()?;
+        assert!(self.planes.as_ref().is_some_and(|pass| pass.is_sampling()));
+        Some(cached)
     }
 
     /// Whether the stream is HDR now, as far as the PC and the session say.

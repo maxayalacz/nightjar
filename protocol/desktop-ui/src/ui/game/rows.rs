@@ -212,18 +212,30 @@ impl Launcher {
         rows
     }
 
+    /// What a stream of `app` starts with now: the network's profile, then the PC's own settings and
+    /// the game's.
+    pub(super) fn stream_settings(
+        &self,
+        host: &Host,
+        app: Option<&nightjar_policy::http::App>,
+    ) -> crate::config::Settings {
+        let kind = self.network.kind(&self.profiles.home_wifi);
+        let settings = host
+            .record
+            .settings(&self.profiles.settings(&self.settings, kind));
+        match app.and_then(|a| host.record.app_settings(&a.uuid, a.id)) {
+            Some(own) => own.apply(&settings),
+            None => settings,
+        }
+    }
+
     /// Only build technical summaries when someone has opened Stream settings.
     pub(super) fn stream_controls(&self, host: &Host, state: &PlayState) -> Vec<GameRow> {
         use nightjar_policy::launch::{self, InputOnlyBlocker};
         let classic = state.classic.as_ref();
         let kind = self.network.kind(&self.profiles.home_wifi);
-        let mut settings = host
-            .record
-            .settings(&self.profiles.settings(&self.settings, kind));
+        let settings = self.stream_settings(host, classic);
         let own = classic.and_then(|a| host.record.app_settings(&a.uuid, a.id));
-        if let Some(overrides) = own {
-            settings = overrides.apply(&settings);
-        }
         let (w, h, fps, kbps) = stream_mode(&settings, self.display);
         let mut summary = console::stream_summary(w, h, fps, kbps);
         if !settings.emulated_controller.is_empty()
@@ -322,21 +334,9 @@ impl Launcher {
             act: classic.map_or(RowAct::Nothing, |app| RowAct::ControllerEditor(app.clone())),
         });
         if !self.profiles.entries.is_empty() {
-            // A profile kept for this screen decides as a network choice does.
-            let decided = self.profiles.for_screen().is_some()
-                || self.profiles.automatic
-                    && match kind {
-                        crate::network_types::Kind::Mobile => self.profiles.mobile,
-                        crate::network_types::Kind::HomeWifi => self.profiles.home,
-                        crate::network_types::Kind::Wifi => self.profiles.wifi,
-                        crate::network_types::Kind::Other => None,
-                    }
-                    .is_some();
-            let shown = if decided {
-                self.profiles.selected(kind)
-            } else {
-                self.profiles.active
-            };
+            let automatic = self.profiles.automatic_choice(kind);
+            let decided = automatic.is_some();
+            let shown = automatic.or_else(|| self.profiles.active_choice());
             let name = self
                 .profiles
                 .entries
@@ -650,7 +650,7 @@ impl Launcher {
     /// The list of profiles under their row: a click opens it, a pick is what the Profiles page's Active
     /// profile does.
     fn pick_profile(&mut self, row: &Response, commands: &mut Vec<Command>) {
-        let active = self.profiles.active;
+        let active = self.profiles.active_choice();
         let own = self.profiles.entries.iter();
         let choices: Vec<(Option<u64>, String)> =
             std::iter::once((None, tr("Main settings").to_owned()))
@@ -667,7 +667,7 @@ impl Launcher {
         if let Some(id) = picked
             && id != active
         {
-            self.profiles.active = id;
+            self.profiles.choose(id);
             commands.push(Command::SaveProfiles);
         }
     }

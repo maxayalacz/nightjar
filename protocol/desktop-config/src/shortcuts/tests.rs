@@ -245,3 +245,28 @@ fn chord_for_matches_keys_in_across_scopes_and_custom_hotkeys() {
     turn_off_hotkey("overlay").unwrap();
     assert_eq!(chord_for(Scope::Stream, Action::Overlay), None);
 }
+
+#[test]
+fn editor_keeps_single_chords_classic_and_refuses_bad_timing_atomically() {
+    use policy::MacroStep;
+    let mut list = Shortcuts::default();
+    let step = MacroStep::from_chord("CTRL + C", 100, 0).unwrap();
+    save_steps(&mut list, None, "Copy", vec![step.clone()]).unwrap();
+    assert!(!list.encode().contains("steps"));
+    let id = list.data[0].id.clone();
+    let short = MacroStep { hold_ms: 40, ..step.clone() };
+    save_steps(&mut list, Some(&id), "Short", vec![short.clone()]).unwrap();
+    assert_eq!(parse(&list.encode()).unwrap().data[0].steps, [short]);
+    save_steps(
+        &mut list,
+        Some(&id),
+        "Twice",
+        vec![step.clone(), step.clone()],
+    )
+    .unwrap();
+    assert_eq!(parse(&list.encode()).unwrap(), list);
+    let before = list.clone();
+    let invalid = MacroStep { hold_ms: 0, ..step };
+    assert!(save_steps(&mut list, Some(&id), "Invalid", vec![invalid]).is_err());
+    assert_eq!(list, before);
+}

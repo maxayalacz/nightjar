@@ -287,6 +287,9 @@ public final class NightjarPolicyJni {
     public static native int exitCodeAfterSilence(String reason);
     public static native boolean exitRefusedInHandshake(String stage);
 
+    /** Whether a copy that may also hold a picture goes as its text (nightjar-policy clipboard.rs); null does not. */
+    public static native boolean clipboardGoesAsText(String text);
+
     public static native int inputOnlyMode(boolean anyHostEnabled, boolean remoteSessionTiles, boolean hostListsInputOnly);
     public static native int inputOnlySmallStreamBlocker(boolean paired, long permission);
 
@@ -343,7 +346,7 @@ public final class NightjarPolicyJni {
 
     public static native int displayIntGate(int op, int a, int b, int c, int d, int e, int f, boolean flag, float hz);
     public static native boolean displayBoolGate(int op, int sdk, boolean a, boolean b, boolean c,
-                                                 boolean d, boolean e, boolean f);
+                                                 boolean d, boolean e);
     public static native float displayRateCalc(int op, float a, float b, float c, boolean mayReduce, float[] seamlessHz);
     public static native int displayWindowModeForVote(int sdk, float voteHz, int flags, int[] activeMeta, float activeHz,
                                                       float[] activeAlts, int[] modeIds, int[] modeWs, int[] modeHs,
@@ -389,7 +392,7 @@ public final class NightjarPolicyJni {
     public static native boolean displayQueueApplies(boolean settingOn, boolean latencyOrBalanced,
                                                      boolean scheduled, boolean renderCallbacks,
                                                      boolean vrr, int streamFrameRateMilliHz, long refreshNs);
-    public static native long displayQueueOp(int op, long handle, long a, long b, boolean flag);
+    public static native long displayQueueOp(int op, long handle, long a, long b, long c);
     public static native String displayQueueTakeEvent(long handle);
     public static native long compositorWatchOp(int op, long handle, long a, long b, boolean flag);
     public static native String compositorWatchTakeEvent(long handle);
@@ -446,15 +449,9 @@ public final class NightjarPolicyJni {
             int colorRangeCode, int rawColorRange, boolean hasColorAspects);
     public static native boolean fullRangeCanUseVulkanSdk(int sdkInt);
 
-    public static native boolean videoRendererNeedsVulkanProbe(
-            boolean vulkanPreferred, boolean pyroWave, int sdkInt, boolean packed444,
-            boolean frameWarp);
     public static native boolean videoRendererNeedsVulkanProbeWithLut(
             boolean vulkanPreferred, boolean pyroWave, int sdkInt, boolean packed444,
             boolean frameWarp, boolean upscalingOn, boolean hdrOrTenBit, boolean colorLut);
-    public static native int videoRendererChoose(
-            boolean vulkanPreferred, boolean pyroWave, int sdkInt, boolean vulkanSupported,
-            boolean packed444, boolean upscalingOn, boolean frameWarp, boolean hdrOrTenBit);
     public static native int videoRendererChooseWithLut(
             boolean vulkanPreferred, boolean pyroWave, int sdkInt, boolean vulkanSupported,
             boolean packed444, boolean upscalingOn, boolean frameWarp, boolean hdrOrTenBit,
@@ -527,6 +524,13 @@ public final class NightjarPolicyJni {
     public static native String videoTenBitOutputIssue(boolean displayHdr10, boolean gpuTenBitOutput);
     public static native String videoPictureReport(
             int format, boolean packed, boolean offered444, String without444, String hdr);
+    /**
+     * The diagnostics report's "Picture check" ({@code nightjar_policy::picture_diagnostics}): {@code sizes} holds width
+     * and height of the requested, received and drawn picture. An unknown size or rate is 0 or less and is left out.
+     */
+    public static native String videoPictureCheck(
+            int format, boolean packed, boolean offered444, String without444, int[] sizes,
+            float requestedFps, float receivedFps, int sessionKbps, int encoderKbps, float receivedMbps);
     public static native int videoCapabilitiesFor(
             int format, boolean sdr10, boolean hasRunner, byte runnerSlices, boolean runnerDirectSubmit,
             byte slices8, byte slices10, boolean directSubmit8, boolean rfiAvc, boolean rfiHevc,

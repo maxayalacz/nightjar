@@ -10,6 +10,7 @@ import android.preference.PreferenceManager;
 import android.preference.PreferenceScreen;
 
 import com.limelight.R;
+import com.limelight.ui.ControllerPart;
 
 import org.junit.After;
 import org.junit.Test;
@@ -21,6 +22,7 @@ import org.robolectric.annotation.Config;
 import org.xmlpull.v1.XmlPullParser;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -166,6 +168,65 @@ public class SettingsTiersTest {
         }
     }
 
+    /**
+     * Every row a section's page has to show, in order: on the Controller page first those of the chosen part, whichever tier they
+     * are of, in the part's order; then the section's rows in the order of preferences.xml, the folded ones only while More is
+     * open. Only what this device cannot use, or what does not apply with these values, is left out.
+     */
+    private static List<String> expected(StreamSettings screen, String section, List<String> all, boolean open) {
+        StreamSettings.SettingsFragment fragment = (StreamSettings.SettingsFragment) shown(screen);
+        List<String> part = StreamSettings.CONTROLLER_SECTION.equals(section) ? screen.controllerPart.keys : new ArrayList<>();
+        List<String> rows = new ArrayList<>(part);
+        for (String key : all) {
+            if (!part.contains(key) && (open || !StreamSettings.foldsInSection(context(), section, key))) rows.add(key);
+        }
+        rows.removeIf(key -> !fragment.allPreferences.containsKey(key) || fragment.hidden.contains(key) || fragment.idle.contains(key));
+        return rows;
+    }
+
+    /** Which rows stand with each part, and which stay below, written out: nothing here is asked of the page itself. */
+    @Test
+    @Config(sdk = 34)
+    public void everyPartOfTheControllerShowsExactlyItsRowsAndTheRestStaysInPlace() throws Exception {
+        for (String feature : new String[] {PackageManager.FEATURE_TOUCHSCREEN, PackageManager.FEATURE_SENSOR_ACCELEROMETER, PackageManager.FEATURE_SENSOR_GYROSCOPE}) {
+            shadowOf(context().getPackageManager()).setSystemFeature(feature, true);
+        }
+        List<String> all = sectionKeys(new LinkedHashMap<>()).get(StreamSettings.CONTROLLER_SECTION);
+        Map<ControllerPart, List<String>> parts = new LinkedHashMap<>();
+        parts.put(ControllerPart.STICKS, Arrays.asList("seekbar_deadzone", "seekbar_stick_outer_deadzone", "controller_stick_calibration"));
+        parts.put(ControllerPart.TRIGGERS, Arrays.asList("seekbar_trigger_deadzone"));
+        parts.put(ControllerPart.BUTTONS, Arrays.asList("checkbox_flip_face_buttons", "list_emulated_controller", "controller_button_mapping"));
+        parts.put(ControllerPart.VIBRATION, Arrays.asList("list_rumble_feel", "checkbox_vibrate_fallback"));
+        parts.put(ControllerPart.MOTION, Arrays.asList("checkbox_gamepad_motion_sensors", "list_gyro_button", "gyro_mapping_profiles",
+                "checkbox_gamepad_motion_fallback"));
+        parts.put(ControllerPart.SHORTCUTS, Arrays.asList("list_gamepad_menu_combo", "list_guide_menu_hold", "checkbox_mouse_emulation",
+                "gamepad_radial_wheel"));
+        assertEquals("every part", new HashSet<>(Arrays.asList(ControllerPart.values())), parts.keySet());
+        try (ActivityController<StreamSettings> controller = Robolectric.buildActivity(StreamSettings.class).setup()) {
+            StreamSettings screen = controller.get();
+            for (Map.Entry<ControllerPart, List<String>> entry : parts.entrySet()) {
+                screen.controllerPart = entry.getKey();
+                StreamSettings.SettingsFragment fragment = openFolded(screen, StreamSettings.CONTROLLER_SECTION);
+                String part = entry.getKey().name();
+                List<String> main = new ArrayList<>(Arrays.asList("controllers", "controller_button_mapping", "controller_test",
+                        "list_rumble_feel", "more_controller"));
+                main.removeAll(entry.getValue());
+                List<String> folded = new ArrayList<>(entry.getValue());
+                folded.addAll(main);
+                for (boolean open : new boolean[] {false, true, false}) {
+                    PreferenceGroup group = (PreferenceGroup) fragment.getPreferenceScreen().getPreference(0);
+                    assertEquals(part, StreamSettingsFragment.PART_GROUP, group.getKey());
+                    assertEquals(part + "'s own rows, More open: " + open, entry.getValue(), SettingsStructureTest.keys(group));
+                    assertEquals(part + "'s page, More open: " + open,
+                            open ? expected(screen, StreamSettings.CONTROLLER_SECTION, all, true) : folded, visible(fragment));
+                    if (open) assertTrue(visible(fragment).size() > folded.size());
+                    click(fragment.findPreference("more_controller"));
+                    settle(screen);
+                }
+            }
+        }
+    }
+
     @Test
     public void eachSectionOpensOnItsMainRowsAndItsMoreRowShowsEveryOtherInPlace() throws Exception {
         shadowOf(context().getPackageManager()).setSystemFeature(PackageManager.FEATURE_TOUCHSCREEN, true);
@@ -199,8 +260,10 @@ public class SettingsTiersTest {
                 assertTrue("a D-pad reaches the More row", more.isSelectable() && more.isEnabled());
                 assertEquals("the fold has one plain label, never the section name again",
                         screen.getString(R.string.settings_more), String.valueOf(more.getTitle()));
+                assertEquals(section + " shows its main rows, all and in order", expected(screen, section, sections.get(section), false), folded);
+                List<String> part = StreamSettings.CONTROLLER_SECTION.equals(section) ? screen.controllerPart.keys : new ArrayList<>();
                 for (String key : folded) {
-                    assertFalse(key + " folds in " + section, StreamSettings.foldsInSection(context(), section, key));
+                    assertTrue(key + " folds in " + section, part.contains(key) || !StreamSettings.foldsInSection(context(), section, key));
                 }
 
                 click(more);
@@ -217,9 +280,7 @@ public class SettingsTiersTest {
                 assertEquals("the label stays plain when the rows unfold",
                         screen.getString(R.string.settings_more), String.valueOf(more.getTitle()));
                 // In place: the rows keep the order of preferences.xml.
-                List<String> order = new ArrayList<>(sections.get(section));
-                order.retainAll(open);
-                assertEquals(section + " keeps its order", order, open);
+                assertEquals(section + " keeps its order", expected(screen, section, sections.get(section), true), open);
 
                 click(more);
                 settle(screen);

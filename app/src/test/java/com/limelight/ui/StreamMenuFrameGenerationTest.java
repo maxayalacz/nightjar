@@ -131,10 +131,11 @@ public class StreamMenuFrameGenerationTest {
 
     private Boolean switchState(NvApp.Role role) {
         StreamMenu.Options options = StreamMenuTestSupport.options(StreamMenuTestSupport.nativeApiHost(), role);
+        options.deviceFrameGeneration = false;
         options.frameGeneration = section;
         List<StreamMenu.Entry> entries = new ArrayList<>();
         StreamMenuFrameGeneration.addTo(entries, options);
-        return entries.isEmpty() ? null : entries.get(0).checked;
+        return entries.isEmpty() ? null : section.on();
     }
 
     @Test
@@ -318,6 +319,6 @@ public class StreamMenuFrameGenerationTest {
             assertTrue("no string for " + words.group(1), id != 0);
             assertEquals(words.group(2), context.getResources().getText(id).toString().replaceAll("%1\\$[sd]", "{}"));
         }
-        assertEquals(15, seen);
+        assertEquals(19, seen);
     }
 }

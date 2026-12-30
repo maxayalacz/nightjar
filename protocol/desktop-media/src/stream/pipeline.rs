@@ -965,6 +965,10 @@ impl Decoder {
         true
     }
 
+    fn try_prime(&self) -> bool {
+        !self.prime_refused && crate::kms::prime_for_stream(self.kms_planes)
+    }
+
     fn after_refusal(&mut self, attempt: Attempt, format: u32) -> Vec<Hardware> {
         if attempt == Attempt::Prime {
             self.prime_refused = true;
@@ -1011,7 +1015,7 @@ impl Decoder {
                 self.pictures(&setup),
                 rest,
                 setup.chroma_packing != 0,
-                self.kms_planes && !self.prime_refused,
+                self.try_prime(),
                 log_unavailable,
             )
         };
@@ -1139,9 +1143,6 @@ impl Decoder {
         #[cfg(target_os = "linux")]
         drop(self.clock_hold.take());
         self.generation = super::decoder_cache::generation();
-        self.shared
-            .fps_millihz
-            .store(setup.fps.max(1) as u32 * 1000, Ordering::Relaxed);
         self.pool_waiting = pool_waiting(
             self.shared.host_times.load(Ordering::Relaxed),
             self.shared.queue_limit,
@@ -1705,7 +1706,7 @@ impl Decoder {
                         }
                     };
                 }
-                media::VideoDecoder::open_stream(codec, pictures, order, setup.chroma_packing != 0, self.kms_planes && !self.prime_refused, log_unavailable).or_else(|e| {
+                media::VideoDecoder::open_stream(codec, pictures, order, setup.chroma_packing != 0, self.try_prime(), log_unavailable).or_else(|e| {
                     if setup.chroma_packing != 0 {
                         return Err(e);
                     }
@@ -1763,6 +1764,10 @@ impl Decoder {
 
 impl VideoDecoder for Decoder {
     fn setup(&mut self, setup: &VideoSetup) -> Result<(), i32> {
+        // Only here, once a session: a decoder opened again finds the rate the stream has by then.
+        self.shared
+            .fps_millihz
+            .store(setup.fps.max(1) as u32 * 1000, Ordering::Relaxed);
         self.setup_with_notice(setup, true)
     }
 

@@ -386,7 +386,8 @@ impl Launcher {
         let mut entries = Vec::new();
         if place == ListPlace::Side {
             ui.add_space(SIDE_INSET);
-            ui.spacing_mut().item_spacing.y = space::XS;
+            // A TV's focus ring stands further out: closer, the next entry's fill would lie on it.
+            ui.spacing_mut().item_spacing.y = if self.apple_tv { space::M } else { space::XS };
         }
         // Simple first: the sections most people need, then More settings,
         // which unfolds Profiles and the sections of detail under it.
@@ -458,9 +459,12 @@ impl Launcher {
             entries.push((*name, item.id));
             if item.clicked() {
                 self.settings_view.open(name);
-                // Its page takes the list's place, so the focus goes to its rows.
-                if place == ListPlace::Page {
+                // Its page takes the list's place, so the focus goes to its rows. It does so from an
+                // Apple TV's side list too, whose remote has just chosen them.
+                if place == ListPlace::Page || self.apple_tv {
                     self.settings_view.focus_rows = true;
+                }
+                if place == ListPlace::Page {
                     self.settings_view.to_top = true;
                 }
             }
@@ -507,13 +511,15 @@ pub(in crate::ui) fn setting_row(
         std::mem::take(&mut rows.room),
     );
     let (reason, held, defer_reset, custom_reset) = (
-        rows.idle.take(),
+        rows.row_reason(),
         std::mem::take(&mut rows.held),
         std::mem::take(&mut rows.defer_reset),
         rows.custom_reset.take(),
     );
+    let line = std::mem::take(&mut rows.line);
     let id = keys.first().copied().or(action).unwrap_or_default();
     let scope_keys = super::rows::scope_keys(keys);
+    let parent = reason.as_ref().and_then(|idle| idle.parent);
     let has_reason = reason.is_some();
     let row_id = action.unwrap_or(id);
     let kept_id = egui::Id::unique(("setting row in use", row_id));
@@ -574,7 +580,14 @@ pub(in crate::ui) fn setting_row(
         return None;
     }
     let idle = need_idle && !changed && !kept && !rows.customized_only();
-    let pinned = foldable && (changed || kept);
+    // A link may lead behind a closed fold. Surface just its target, then let the existing
+    // focused-row rule keep it there without changing the user's saved folds.
+    let landing = if rows.listing() {
+        None
+    } else {
+        row::parent_pass(ui, rows.layer_id, id)
+    };
+    let pinned = foldable && (changed || kept || landing.is_some());
     let shows = rows.shows(ui, id, label, description, idle, pinned);
     // Contextual preview: stays tucked away behind "Show details" until the user opens it,
     // changes this setting, or searches for words inside its diagram legend.
@@ -588,6 +601,7 @@ pub(in crate::ui) fn setting_row(
         }
         return None;
     }
+    let guide = id == "simple_smoothness" && preview.is_some();
     let was_preview_open =
         preview.is_some() && (rows.open_previews.contains(&id) || preview_matched);
     let card = std::cell::RefCell::new(None::<PreviewSlot>);
@@ -602,7 +616,7 @@ pub(in crate::ui) fn setting_row(
             } else {
                 (kind.picture(s), kind.caption(s))
             };
-            if !picture.tells_the_value() {
+            if !guide && !picture.tells_the_value() {
                 return;
             }
             *card.borrow_mut() = Some(PreviewSlot {
@@ -612,11 +626,18 @@ pub(in crate::ui) fn setting_row(
                 caption,
                 open: was_preview_open || opened_now,
                 toggled: false,
+                toggle: None,
             });
         }
     };
-    if let Some(reason) = reason.filter(|_| note.is_none()) {
-        note = Some((reason, *ON_SURFACE_VARIANT));
+    if let Some(idle) = reason {
+        if let Some((text, _)) = &mut note {
+            if parent.is_some() {
+                *text = format!("{} · {text}", idle.reason);
+            }
+        } else {
+            note = Some((idle.reason, *ON_SURFACE_VARIANT));
+        }
     }
     if let Some(also) = also.filter(|_| note.is_none()) {
         note = Some((trf("Also: {}", &[&also]), *ON_SURFACE_VARIANT));
@@ -635,6 +656,25 @@ pub(in crate::ui) fn setting_row(
             .size()
             .x
             + 2.0 * size.pad
+    };
+    // Do not run a blocked editor, even inside a disabled Ui. Sliders can clamp while
+    // drawing and action editors can open another page. The parent link takes their focus.
+    let control = |ui: &mut Ui, settings: &mut Settings| {
+        if let Some(parent) = parent {
+            let saved = value_text_for(id, settings, &rows.display, rows.style, rows.tv);
+            row::inactive(ui, rows.layer_id, id, label, &saved, parent, note)
+        } else {
+            control(ui, settings)
+        }
+    };
+    let row_text = |state, quiet| row::RowText {
+        label,
+        hint: description,
+        guide,
+        note,
+        state,
+        quiet,
+        inactive: parent.is_some(),
     };
     let essentials = rows.essentials();
     let response = match (rows.layer.as_mut(), first) {
@@ -672,20 +712,15 @@ pub(in crate::ui) fn setting_row(
             };
             // Both actions occupy one target. Keeping a choice doesn't move its Reset or the
             // value beside it, and custom inputs for the same keys need no second action.
-            let width = if second {
+            let show_action = !second && (own || parent.is_none());
+            let width = if !show_action {
                 0.0
             } else {
                 action_width(tr("Keep this value"), size).max(action_width(tr("Use default"), size))
             };
             settings_row(
                 ui,
-                &row::RowText {
-                    label,
-                    hint: description,
-                    note,
-                    state: Some(state),
-                    quiet: false,
-                },
+                &row_text(Some(state), false),
                 width + room,
                 &card,
                 |ui| {
@@ -710,7 +745,7 @@ pub(in crate::ui) fn setting_row(
                     if preview_changed {
                         auto_open_preview = true;
                     }
-                    if !second {
+                    if show_action {
                         let action = if own {
                             tr("Use default")
                         } else {
@@ -741,7 +776,11 @@ pub(in crate::ui) fn setting_row(
                         } else {
                             name
                         };
-                        if button.on_hover_text(tooltip).clicked() {
+                        let button = button.on_hover_text(tooltip);
+                        if button.clicked() {
+                            if parent.is_some() && button.has_focus() {
+                                value.request_focus();
+                            }
                             if own {
                                 overrides.clear(scope_keys);
                                 *settings = overrides.apply(inherited);
@@ -761,13 +800,7 @@ pub(in crate::ui) fn setting_row(
             )
         }
         (None, Some(_)) if essentials && custom_reset.is_none() && !defer_reset => {
-            let text = row::RowText {
-                label,
-                hint: description,
-                note,
-                state: None,
-                quiet: true,
-            };
+            let text = row_text(None, true);
             settings_row(ui, &text, room, &card, |ui| {
                 let value = control(ui, settings);
                 name_for_readers(ui, &value, label, description);
@@ -794,44 +827,31 @@ pub(in crate::ui) fn setting_row(
                 }
             };
             let mut reset = false;
-            let response = settings_row(
-                ui,
-                &row::RowText {
-                    label,
-                    hint: description,
-                    note,
-                    state: None,
-                    quiet: false,
-                },
-                reset_w + room,
-                &card,
-                |ui| {
-                    let preview_before =
-                        (preview.is_some() && chosen(ui)).then(|| settings.digest());
-                    let value = control(ui, settings);
-                    name_for_readers(ui, &value, label, description);
-                    let preview_changed = preview_before.is_some_and(|b| settings.digest() != b)
-                        || (preview.is_some() && value.changed());
-                    if preview_changed {
-                        auto_open_preview = true;
+            let response = settings_row(ui, &row_text(None, false), reset_w + room, &card, |ui| {
+                let preview_before = (preview.is_some() && chosen(ui)).then(|| settings.digest());
+                let value = control(ui, settings);
+                name_for_readers(ui, &value, label, description);
+                let preview_changed = preview_before.is_some_and(|b| settings.digest() != b)
+                    || (preview.is_some() && value.changed());
+                if preview_changed {
+                    auto_open_preview = true;
+                }
+                build_card(settings, preview_changed);
+                if differs {
+                    let button =
+                        text_button(ui, "Reset").on_hover_text(trf("Default: {}", &[&default]));
+                    rows.actions.push((button.id, value.id));
+                    let name = trf("Reset {} to its default, {}", &[&tr(label), &default]);
+                    ui.ctx()
+                        .accesskit_node_builder(button.id, |node| node.set_label(name));
+                    reset = button.clicked();
+                    // This Reset disappears at the default. Keep the keyboard on its row.
+                    if reset && button.has_focus() {
+                        value.request_focus();
                     }
-                    build_card(settings, preview_changed);
-                    if differs {
-                        let button =
-                            text_button(ui, "Reset").on_hover_text(trf("Default: {}", &[&default]));
-                        rows.actions.push((button.id, value.id));
-                        let name = trf("Reset {} to its default, {}", &[&tr(label), &default]);
-                        ui.ctx()
-                            .accesskit_node_builder(button.id, |node| node.set_label(name));
-                        reset = button.clicked();
-                        // This Reset disappears at the default. Keep the keyboard on its row.
-                        if reset && button.has_focus() {
-                            value.request_focus();
-                        }
-                    }
-                    value
-                },
-            );
+                }
+                value
+            });
             if reset {
                 if defer_reset {
                     rows.reset_clicked = true;
@@ -843,32 +863,20 @@ pub(in crate::ui) fn setting_row(
             }
             response
         }
-        _ => settings_row(
-            ui,
-            &row::RowText {
-                label,
-                hint: description,
-                note,
-                state: None,
-                quiet: false,
-            },
-            room,
-            &card,
-            |ui| {
-                let value = control(ui, settings);
-                name_for_readers(ui, &value, label, description);
-                build_card(settings, false);
-                value
-            },
-        ),
+        _ => settings_row(ui, &row_text(None, false), room, &card, |ui| {
+            let value = control(ui, settings);
+            name_for_readers(ui, &value, label, description);
+            build_card(settings, false);
+            value
+        }),
     };
     ui.set_opacity(opacity);
     if auto_open_preview {
         rows.reveal_preview(id);
     }
-    if let Some(slot) = card.into_inner()
-        && slot.toggled
-    {
+    let slot = card.into_inner();
+    let details = slot.as_ref().and_then(|slot| slot.toggle);
+    if let Some(slot) = slot.filter(|slot| slot.toggled) {
         if let Some(pos) = rows
             .open_previews
             .iter()
@@ -879,8 +887,26 @@ pub(in crate::ui) fn setting_row(
             rows.open_previews.push(slot.id);
         }
     }
-    if std::mem::take(&mut rows.focus_first) {
+    if rows.focus_first || landing == Some(0) {
+        rows.focus_first = false;
         response.request_focus();
+    }
+    let line = line.filter(|_| parent.is_none());
+    let upright = line.and_then(|line| line.upright(ui));
+    rows.walk(
+        ui,
+        super::rows::RowSpot {
+            control: response.id,
+            rect: response.rect,
+            ends: upright.unwrap_or([response.id; 2]),
+            details,
+            line: line.is_some(),
+            link: parent.is_some(),
+        },
+    );
+    // Follow the moving parent without taking focus back from the next D-pad press.
+    if landing.is_some() && response.has_focus() {
+        crate::gui::scroll_into_view(ui, response.rect, frame::page_top(ui.ctx()));
     }
     if check_changed {
         // The control that has the focus or the drag, if it is this row's: a slider's rail or its number
@@ -1113,15 +1139,6 @@ pub(super) fn rail_fold_item(ui: &mut Ui, open: bool, place: ListPlace) -> Respo
         false,
     );
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, words));
-    response
-}
-
-/// A preset or another choice of several in a line: the current one is a stronger neutral.
-pub(super) fn section_chip(ui: &mut Ui, name: &str, current: bool, size: Size) -> Response {
-    let words = tr(name);
-    let tone = if current { Tone::Selected } else { Tone::Quiet };
-    let response = button(ui, None, words, tone, size);
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, current, words));
     response
 }
 

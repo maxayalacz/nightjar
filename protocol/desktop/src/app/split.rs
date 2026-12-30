@@ -280,6 +280,17 @@ pub(super) fn other_side_plan<'a>(
     }
 }
 
+#[cfg(target_os = "macos")]
+/// A queued event can belong to either side, regardless of which side opened the menu.
+pub(super) fn suppresses_puck_event(
+    split: Option<&SplitScreen>,
+    pads: &Gamepads,
+    event: &SDL_Event,
+) -> bool {
+    pads.suppresses_puck_event(event)
+        || split.is_some_and(|s| s.other_pads.suppresses_puck_event(event))
+}
+
 /// The controllers that drive the Control Center: the presenting side's (`pads`), or the other
 /// side's where that side opened it.
 pub(crate) fn menu_pads<'a>(split: Option<&'a SplitScreen>, pads: &'a Gamepads) -> &'a Gamepads {
@@ -381,6 +392,10 @@ fn for_both(kind: SDL_EventType) -> bool {
             | SDL_EVENT_WINDOW_DISPLAY_CHANGED
             | SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED
             | SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED
+            | SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED
+            | SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED
+            | SDL_EVENT_DISPLAY_USABLE_BOUNDS_CHANGED
+            | SDL_EVENT_DISPLAY_MOVED
             | SDL_EVENT_DISPLAY_ADDED
             | SDL_EVENT_DISPLAY_REMOVED
             | SDL_EVENT_AUDIO_DEVICE_ADDED
@@ -1367,6 +1382,43 @@ impl App {
         if !split.both_play() {
             return;
         }
+        // Coordinate Windows USB forwarding SDL_INIT_GAMEPAD suspend/resume across both
+        // Split Screen Gamepads instances before either side runs `drain_notices`, so one side
+        // never quits SDL_INIT_GAMEPAD while the other still holds open `SDL_Gamepad*` handles.
+        let mut resumed_split_pads = false;
+        if let Some((current, _)) = self.streaming.as_mut()
+            && let Some((other, _)) = split.other.as_mut()
+        {
+            let primary_audio = current.controller_audio_available();
+            let primary_input = current
+                .sends_controllers()
+                .then(|| current.session.input_handle());
+            let other_audio = other.controller_audio_available();
+            let other_input = other
+                .sends_controllers()
+                .then(|| other.session.input_handle());
+            let (primary_failed, other_failed, resumed) = Gamepads::arbitrate_split_handle(
+                &mut self.pads,
+                primary_input.as_ref(),
+                primary_audio,
+                &mut split.other_pads,
+                other_input.as_ref(),
+                other_audio,
+            );
+            for why in primary_failed {
+                current.show_toast(why.message());
+            }
+            for why in other_failed {
+                other.show_toast(why.message());
+            }
+            resumed_split_pads = resumed;
+        }
+        if resumed_split_pads {
+            self.split_sync_filter();
+        }
+        let Some(split) = self.split.as_mut() else {
+            return;
+        };
         // SAFETY: a live window.
         let flags = unsafe { SDL_GetWindowFlags(window) };
         let away = flags & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN) != 0;
@@ -1533,7 +1585,9 @@ impl App {
             return false;
         }
         // The pages open on this side are its own; the Control Center itself carries on.
+        let center = self.overlay.menu.center.clone();
         self.overlay.sync_to_stream(current);
+        self.overlay.menu.center = center;
         self.split_swap();
         self.split_follow_host();
         self.overlay.split_card = self.split_card_view();

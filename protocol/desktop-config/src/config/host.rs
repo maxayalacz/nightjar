@@ -29,6 +29,10 @@ pub struct HostRecord {
     /// This device's last explicit Home choice. Never a grant or a launch request.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub last_home_work: bool,
+    /// The monitor of the PC this device's streams start on, by the ID the PC lists it under, or
+    /// None for the PC's own choice (`nightjar_policy::launch_monitor`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_monitor: Option<String>,
     /// Last address that answered, then the others it was known by.
     pub address: String,
     pub http_port: u16,
@@ -71,6 +75,9 @@ pub struct HostRecord {
     /// What this PC's answers to full chroma left: its last offered modes and whether it refused
     /// the last stream that asked (Android's `HostPackedModes`).
     pub full_chroma: nightjar_policy::full_chroma::Memory,
+    /// What "Sound buffer: Automatic" settled on in this PC's streams, for the next one.
+    #[serde(skip_serializing_if = "nightjar_policy::audio_memory::Memory::is_empty")]
+    pub sound_memory: nightjar_policy::audio_memory::Memory,
     /// The PC's `/internet-play/v1` reply as it came, read on its network while paired: its
     /// rendezvous secret for this device, IPv6 addresses and forwarded ports, for reaching it
     /// from outside (`nightjar_core::internet`). None until a PC that offers it answered.

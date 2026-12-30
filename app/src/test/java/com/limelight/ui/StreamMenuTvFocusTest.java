@@ -175,8 +175,8 @@ public class StreamMenuTvFocusTest {
             Activity activity = controller.get();
             StreamMenu menu = open(activity, new ArrayList<>());
             layOut(menu);
-            int moon = androidx.core.content.ContextCompat.getColor(activity, R.color.nj_color_moon);
-            assertEquals("Return to stream is the ruby action", moon, middle(menu.sheet().primary()));
+            int accent = AppThemePalette.getCurrent(activity).accent;
+            assertEquals("Return to stream uses the active theme accent", accent, middle(menu.sheet().primary()));
             assertNotEquals("a card at rest has its tint", 0, android.graphics.Color.alpha(middle(menu.row(KEYBOARD))));
             assertNotEquals("the lit module has its container", 0,
                     android.graphics.Color.alpha(middle(menu.sheet().railEntry(ControlCenterModel.QUICK))));

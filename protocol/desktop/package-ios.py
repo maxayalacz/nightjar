@@ -572,17 +572,29 @@ def top_shelf_info_plist(info):
     })
 
 
+# What Siri listens for, with the app's name in place of {}; Shortcuts.swift has the same phrases.
+SHORTCUT_TITLES = ("Continue my last game", "Show games", "Show PCs", "Continue", "Games", "PCs")
+SHORTCUT_PHRASES = ("Continue my last game in {}", "Show games in {}", "Show PCs in {}")
+
+
 def localized_strings(bundle, keys):
     """Writes `keys` from the desktop string tables into `bundle`, one .lproj per language."""
+    localized_tables(bundle, {"Localizable": {key: key for key in keys}})
+
+
+def localized_tables(bundle, tables):
+    """Writes each table of `tables`, from its own key to the desktop string it shows."""
     locales = {"pt_br": "pt-BR", "zh_hans": "zh-Hans", "zh_hant": "zh-Hant"}
 
     def write(locale, strings):
         folder = bundle / f"{locale}.lproj"
         folder.mkdir()
-        (folder / "Localizable.strings").write_bytes(plistlib.dumps(
-            {key: strings[key] for key in keys}, fmt=plistlib.FMT_BINARY))
+        for name, keys in tables.items():
+            (folder / f"{name}.strings").write_bytes(plistlib.dumps(
+                {key: strings[source].replace("{}", "${applicationName}") for key, source in keys.items()},
+                fmt=plistlib.FMT_BINARY))
 
-    write("en", {key: key for key in keys})
+    write("en", {source: source for keys in tables.values() for source in keys.values()})
     for path in (WORKSPACE / "desktop-config/src/strings").glob("*.jsonl"):
         lines = path.read_text(encoding="utf-8").splitlines()
         write(locales.get(path.stem, path.stem), dict(json.loads(line) for line in lines if line.startswith("[")))
@@ -591,6 +603,48 @@ def localized_strings(bundle, keys):
 def widget_strings(bundle):
     localized_strings(bundle, ("Continue", "Games", "PCs", "Recently played", "Streaming",
                                "Reconnecting…", "Open", "Return to stream"))
+
+
+def build_shortcuts(app, info, sdk, arch, work):
+    """Describe the app's Siri and Shortcuts actions to iOS, as Xcode does when it builds an app. The
+    actions themselves are in the binary (desktop-media/build.rs), under the same module name."""
+    localized_tables(app, {
+        "Localizable": {key: key for key in SHORTCUT_TITLES},
+        "AppShortcuts": {phrase.replace("{}", "${applicationName}"): phrase for phrase in SHORTCUT_PHRASES},
+    })
+    source = DESKTOP_MEDIA / "src/ios_bridge/Shortcuts.swift"
+    values = work / "shortcuts.swiftconstvalues"
+    protocols, sources, value_list = work / "protocols.json", work / "sources.txt", work / "values.txt"
+    protocols.write_text(json.dumps(["AppIntent", "AppShortcutsProvider"]), encoding="utf-8")
+    sources.write_text(f"{source}\n", encoding="utf-8")
+    value_list.write_text(f"{values}\n", encoding="utf-8")
+    deploy = info["MinimumOSVersion"]
+    target = f"{arch}-apple-ios{deploy}" + ("-simulator" if sdk == "iphonesimulator" else "")
+    sysroot = output("xcrun", "--sdk", sdk, "--show-sdk-path")
+    subprocess.run([
+        "xcrun", "--sdk", sdk, "swiftc", "-sdk", sysroot, "-target", target, "-parse-as-library",
+        "-swift-version", "5", "-module-name", "NightjarPlay", "-whole-module-optimization",
+        "-emit-const-values-path", str(values),
+        "-Xfrontend", "-const-gather-protocols-file", "-Xfrontend", str(protocols),
+        "-emit-object", str(source), "-o", str(work / "shortcuts.o"),
+    ], check=True)
+    subprocess.run([
+        "xcrun", "appintentsmetadataprocessor", "--output", str(app),
+        "--toolchain-dir", str(Path(output("xcrun", "--find", "swiftc")).parents[2]),
+        "--module-name", "NightjarPlay", "--sdk-root", sysroot,
+        "--xcode-version", output("xcodebuild", "-version").split()[-1],
+        "--platform-family", "iOS", "--deployment-target", deploy, "--target-triple", target,
+        "--source-file-list", str(sources), "--swift-const-vals-list", str(value_list), "--force",
+    ], check=True)
+    # What lets Siri understand a phrase that is not said word for word. Apple's tool empties its
+    # temporary folder first.
+    phrases = work / "phrases"
+    phrases.mkdir()
+    subprocess.run([
+        "xcrun", "appintentsnltrainingprocessor", "--infoplist-path", str(app / "Info.plist"),
+        "--temp-dir-path", str(phrases), "--bundle-id", info["CFBundleIdentifier"], "--product-path", str(app),
+        "--extracted-metadata-path", str(app / "Metadata.appintents"), "--archive-ssu-assets",
+    ], check=True, stdout=subprocess.DEVNULL)
 
 
 def build_widget(app, info, sdk, arch):
@@ -617,31 +671,41 @@ def build_widget(app, info, sdk, arch):
     subprocess.run(["codesign", "--force", "--sign", "-", str(bundle)], check=True)
 
 
-def build_top_shelf(app, info, sdk, arch):
+def write_app_group(path, info):
+    """The entitlement for the folder the app and its Top Shelf share. A sideloader registers the group
+    under its own name only when the binaries ask for one."""
+    group = "group." + info["CFBundleIdentifier"]
+    path.write_bytes(plistlib.dumps({"com.apple.security.application-groups": [group]}))
+    return path
+
+
+def build_top_shelf(app, info, sdk, arch, entitlements):
     """Build and sign the Apple TV Top Shelf extension before signing its enclosing app."""
     bundle = app / f"PlugIns/{TOP_SHELF_NAME}.appex"
     bundle.mkdir(parents=True)
     metadata = top_shelf_info_plist(info)
     (bundle / "Info.plist").write_bytes(plistlib.dumps(metadata, fmt=plistlib.FMT_BINARY))
-    localized_strings(bundle, ("Continue", "Games", "PCs"))
+    localized_strings(bundle, ("Continue", "Games", "PCs", "Recently played"))
     for card in TOP_SHELF_CARDS:
         for scale, size in TOP_SHELF_ART_SIZES.items():
             top_shelf_png(bundle / f"{card}-{scale}.png", card, size)
     binary = bundle / metadata["CFBundleExecutable"]
     deploy = info["MinimumOSVersion"]
     simulator = sdk == "appletvsimulator"
+    section = ["-sectcreate", "__TEXT", "__entitlements", str(entitlements)] if simulator else []
     target = f"{arch}-apple-tvos{deploy}" + ("-simulator" if simulator else "")
     subprocess.run([
         "xcrun", "--sdk", sdk, "swiftc", "-sdk", output("xcrun", "--sdk", sdk, "--show-sdk-path"),
         "-target", target, "-application-extension", "-parse-as-library", "-O", "-swift-version", "5",
         "-module-name", TOP_SHELF_NAME,
+        *[part for flag in section for part in ("-Xlinker", flag)],
         # An extension has no main of its own: the system's entry point loads the principal class.
         "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
         str(DESKTOP / "packaging/tvos/NightjarTopShelf.swift"), "-o", str(binary),
     ], check=True)
     check_binary(binary, arch, "tvos", simulator, deploy)
     check_principal_class(binary, TOP_SHELF_CLASS)
-    subprocess.run(["codesign", "--force", "--sign", "-", str(bundle)], check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", "--entitlements", str(entitlements), str(bundle)], check=True)
 
 
 def objc_class_names(listing):
@@ -874,16 +938,20 @@ def main():
         with (app / "Info.plist").open("wb") as plist_file:
             plistlib.dump(info, plist_file, fmt=plistlib.FMT_BINARY)
 
+        entitlements = []
         if platform == "ios":
+            build_shortcuts(app, info, sdk, args.arch, work)
             build_widget(app, info, sdk, args.arch)
         elif args.top_shelf:
             # Without the asset catalog there is no static image to fall back on.
             if not has_asset_catalog:
                 raise RuntimeError("--top-shelf needs the compiled Top Shelf image: actool failed")
-            build_top_shelf(app, info, sdk, args.arch)
+            group = write_app_group(work / "app-group.entitlements", info)
+            build_top_shelf(app, info, sdk, args.arch, group)
+            entitlements = ["--entitlements", str(group)]
 
         # Ad-hoc sign Nightjar.app (required for Apple Silicon Simulator; sideloaders re-sign .ipa).
-        subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", *entitlements, str(app)], check=True)
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
 
         final, final_ipa = output_paths(target, version, platform, args.arch, args.top_shelf)

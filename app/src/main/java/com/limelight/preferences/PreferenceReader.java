@@ -26,21 +26,11 @@ import static com.limelight.preferences.SettingsCatalogGen.*;
  * Reads global and layered (named profile, PC, game) {@link PreferenceConfiguration} snapshots from {@link SharedPreferences}.
  */
 final class PreferenceReader {
-    // Android-only switch (the desktop runs the network test only by hand): the automatic port test
-    // after a failure may be turned off.
-    static final String CONNTEST_AUTO_PREF_STRING = "conntest_auto";
-
     private PreferenceReader() {}
-
-    /** Whether the network port test may run by itself after a failure (on unless turned off). */
-    static boolean conntestAuto(Context context) {
-        return PreferenceManager.getDefaultSharedPreferences(context)
-                .getBoolean(CONNTEST_AUTO_PREF_STRING, true);
-    }
 
     static StreamLayers.Input layerInput(Context context, PreferenceConfiguration main, String hostUuid,
                                          String appUuid, int appId) {
-        return layerInput(context, main, hostUuid, appUuid, null, appId);
+        return layerInput(context, main, hostUuid, appUuid, null, appId, null);
     }
 
     /**
@@ -50,10 +40,11 @@ final class PreferenceReader {
      */
     static volatile String pinnedProfile;
 
-    static StreamLayers.Input layerInput(Context context, PreferenceConfiguration main, String hostUuid,
-                                         String appUuid, String stableId, int appId) {
+    private static StreamLayers.Input layerInput(Context context, PreferenceConfiguration main, String hostUuid,
+                                                 String appUuid, String stableId, int appId, String startProfile) {
         StreamLayers.Input input = new StreamLayers.Input();
-        input.profiles = StreamProfiles.load(context).pinned(pinnedProfile);
+        input.profiles = startProfile == null ? StreamProfiles.load(context).pinned(pinnedProfile)
+                : StreamProfiles.saved(context).forStream(startProfile);
         input.pcValues = HostStreamProfile.raw(context, hostUuid);
         input.gameValues = AppStreamSettings.raw(context, hostUuid, appUuid, stableId, appId);
         input.mobileLimitKbps = main.mobileBitrateLimit;
@@ -70,18 +61,18 @@ final class PreferenceReader {
     static PreferenceConfiguration readLayered(Context context, String hostUuid, HostCapabilities caps,
                                                String appUuid, int appId, StreamLayers.Network network,
                                                StreamScreen screen) {
-        return readLayered(context, hostUuid, caps, appUuid, null, appId, network, screen);
+        return readLayered(context, hostUuid, caps, appUuid, null, appId, network, screen, null);
     }
 
     static PreferenceConfiguration readLayered(Context context, String hostUuid, HostCapabilities caps,
                                                String appUuid, String stableId, int appId,
-                                               StreamLayers.Network network, StreamScreen screen) {
+                                               StreamLayers.Network network, StreamScreen screen, String startProfile) {
         PreferenceConfiguration config = readGlobal(context);
         if (hostUuid != null) config.applyLowerBitrate(AutoBitrateChoice.forPc(context, hostUuid));
         PreferenceConfiguration.FormatOption allPcsFormat = config.videoFormat;
         PreferenceMigrations.migratePcProfilesToOverrides(context);
         config.hostDisplay = hostUuid == null ? null : HostDisplayChoice.load(context, hostUuid);
-        StreamLayers.Input input = layerInput(context, config, hostUuid, appUuid, stableId, appId);
+        StreamLayers.Input input = layerInput(context, config, hostUuid, appUuid, stableId, appId, startProfile);
         if (network == null) {
             StreamNetwork.fill(context, input);
         } else {
@@ -131,7 +122,7 @@ final class PreferenceReader {
         config.contentRateFrameRate = com.limelight.binding.video.DisplayFrameRatePolicy.tracksContentRate(
                 PreferenceManager.getDefaultSharedPreferences(context)
                         .getBoolean(CONTENT_RATE_FRAME_RATE_PREF_STRING, false), config.reduceRefreshRate,
-                config.vrr, false);
+                config.vrr);
         return config;
     }
 
@@ -378,12 +369,12 @@ final class PreferenceReader {
         config.enableHdr = prefs.getBoolean(ENABLE_HDR_PREF_STRING, DEFAULT_ENABLE_HDR)
                 && !PreferenceConfiguration.isShieldAtvFirmwareWithBrokenHdr();
         config.hdrMaxBrightness = prefs.getBoolean(HDR_MAX_BRIGHTNESS_PREF_STRING, false);
+        config.hdrWindowColorMode = prefs.getBoolean(HDR_WINDOW_COLOR_MODE_PREF_STRING, false);
         config.hdrFormat = HdrFormatChoice.fromPreference(
                 prefs.getString(HdrFormatChoice.PREF_KEY, HdrFormatChoice.AUTO.value));
         config.enableSdr10Bit = prefs.getBoolean(ENABLE_SDR10_PREF_STRING, DEFAULT_ENABLE_SDR10);
         config.enablePip = prefs.getBoolean(ENABLE_PIP_PREF_STRING, DEFAULT_ENABLE_PIP);
         config.autoReconnect = prefs.getBoolean(AUTO_RECONNECT_PREF_STRING, DEFAULT_AUTO_RECONNECT);
-        config.conntestAuto = prefs.getBoolean(CONNTEST_AUTO_PREF_STRING, true);
         config.autoQuickSuspend = prefs.getBoolean(AUTO_QUICK_SUSPEND_PREF_STRING, DEFAULT_AUTO_QUICK_SUSPEND);
         config.networkGraceSeconds = com.limelight.utils.NetworkGrace.parseSeconds(
                 prefs.getString(NETWORK_GRACE_PREF_STRING, "0"));
@@ -410,6 +401,8 @@ final class PreferenceReader {
         config.bindAllUsb = prefs.getBoolean(BIND_ALL_USB_STRING, DEFAULT_BIND_ALL_USB);
         config.mouseEmulation = prefs.getBoolean(MOUSE_EMULATION_STRING, DEFAULT_MOUSE_EMULATION);
         config.gamepadRadialWheel = prefs.getBoolean(GAMEPAD_RADIAL_WHEEL_PREF_STRING, false);
+        config.gamepadRadialWheelButton = "guide".equals(
+                prefs.getString(GAMEPAD_RADIAL_WHEEL_BUTTON_PREF_STRING, "start")) ? "guide" : "start";
         config.mouseEmulationFixedStep = prefs.getBoolean(MOUSE_EMULATION_FIXED_STEP_STRING, false);
         config.mouseEmulationSensitivity = Math.max(25, Math.min(200,
                 prefs.getInt(MOUSE_EMULATION_SENSITIVITY_PREF_STRING, DEFAULT_MOUSE_EMULATION_SENSITIVITY)));
@@ -490,9 +483,10 @@ final class PreferenceReader {
                 prefs.getBoolean(ABSOLUTE_MOUSE_MODE_PREF_STRING, DEFAULT_ABSOLUTE_MOUSE_MODE));
         config.absoluteMouseMode = config.mouseMode == MouseModeChoice.DESKTOP;
         config.enableAudioFx = prefs.getBoolean(ENABLE_AUDIO_FX_PREF_STRING, DEFAULT_ENABLE_AUDIO_FX);
-        config.audioPassthrough = prefs.getBoolean(AUDIO_PASSTHROUGH_PREF_STRING, false);
-        config.audioPassthroughCodec = AudioPassthrough.selectedCodec(
-                prefs.getString(AUDIO_PASSTHROUGH_FORMAT_PREF_STRING, "auto"));
+        config.audioPassthrough = !FoldedChoice.AUDIO_PASSTHROUGH.isOff(prefs);
+        config.audioPassthroughCodec = config.audioPassthrough
+                ? AudioPassthrough.selectedCodec(FoldedChoice.AUDIO_PASSTHROUGH.valueWhileOn(prefs))
+                : 0;
         config.muteAudio = prefs.getBoolean(MUTE_AUDIO_PREF_STRING, false);
         config.muteOnFocusLoss = prefs.getBoolean(MUTE_ON_FOCUS_LOSS_PREF_STRING, false);
         // Anything but the chosen value pauses: nobody's private call reaches the PC by accident.
@@ -514,6 +508,7 @@ final class PreferenceReader {
         config.av1LowLatencyMode = PreferenceConfiguration.readAv1LowLatencyMode(prefs);
         config.mtkLowLatencyMode = PreferenceConfiguration.readMtkLowLatencyMode(prefs);
         config.lowLatencyReleaseMode = PreferenceConfiguration.readLowLatencyReleaseMode(prefs);
+        config.customDecoderFlags = PreferenceConfiguration.readCustomDecoderFlags(prefs);
         config.phonePerformanceHints = prefs.getBoolean(PHONE_PERFORMANCE_HINTS_PREF_STRING, false);
         config.decoderCpuWarmup = prefs.getString(DECODER_CPU_WARMUP_PREF_STRING, "off");
         config.fractionalVsync = prefs.getBoolean(FRACTIONAL_VSYNC_PREF_STRING, DEFAULT_FRACTIONAL_VSYNC);

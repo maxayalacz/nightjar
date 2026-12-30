@@ -69,7 +69,68 @@ pub(super) struct Shown {
     pub(super) kms_displayed: bool,
 }
 
+/// The main loop keeps the input in a wait shorter than this: handing it over and taking it back
+/// costs about 20 us (measured on Wayland), and the loop reads its events right after. On macOS,
+/// `direct_motion::waits::cocoa` only reads input for waits strictly above its 500 us tail sleep
+/// (`SLEPT_NS`), so shorter waits skip rule lookup and lending locks altogether.
+#[cfg(target_os = "macos")]
+const LENDS_FROM_NS: u64 = 500_001;
+#[cfg(not(target_os = "macos"))]
+const LENDS_FROM_NS: u64 = 100_000;
+
+/// Lends `rules` for a `delay` of `ns` and takes them back. Setup time comes off the delay on both
+/// paths, so the wake is late only by teardown and scheduler jitter (around 13 us median on
+/// Wayland, higher under load). Without keys to lend (the menu has them, or the capture is gone)
+/// there are no clicks either, and it falls back to a plain delay for the remaining time.
+///
+/// Controllers stay the main loop's: they are lent on their own, around a present only
+/// (`direct_motion::DirectMotion::lend`).
+pub(super) fn delay_lent(
+    ns: u64,
+    rules: impl FnOnce() -> direct_motion::Rules,
+    lend: impl Fn(Option<direct_motion::Rules>),
+    delay: impl FnOnce(u64),
+) {
+    if ns < LENDS_FROM_NS {
+        delay(ns);
+        return;
+    }
+    let begun = Instant::now();
+    let rules = rules();
+    if rules.keys.is_none() {
+        let spent = u64::try_from(begun.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        if let Some(left) = ns.checked_sub(spent).filter(|left| *left > 0) {
+            delay(left);
+        }
+        return;
+    }
+    lend(Some(direct_motion::Rules {
+        pads: false,
+        ..rules
+    }));
+    let spent = u64::try_from(begun.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    if let Some(left) = ns.checked_sub(spent).filter(|left| *left > 0) {
+        delay(left);
+    }
+    lend(None);
+}
+
 impl Streaming {
+    /// The main loop's last wait before a picture, too short for SDL's own wait for events, in
+    /// place of `SDL_DelayNS`, which reads none: keys, clicks and the pointer leave during it as
+    /// they do during a present, instead of up to 1.5 ms later. The loop changes nothing
+    /// meanwhile, and reads its events right before and after: a stream shortcut or a focus change
+    /// that comes now holds subsequent keys and clicks until the main loop handles it (pointer
+    /// motion may still pass before a menu opens).
+    pub fn delay_lending(&self, window: *mut SDL_Window, ns: u64) {
+        delay_lent(
+            ns,
+            || self.direct_rules(window),
+            |rules| self.direct_motion.presenting(rules),
+            direct_motion::delay_ns,
+        );
+    }
+
     /// `hold_for_turn` before the present lends the input, as Frame Warp's hold before its draw
     /// does: keys, clicks and controllers leave from their own threads while it waits
     /// (`direct_motion`), so Frame Warp's shift takes them in. Lent only for the wait: the draws
@@ -1096,6 +1157,16 @@ impl Streaming {
     /// the timing CSV's row and the latencies. Both sides of a split screen count theirs after
     /// the one present that showed them.
     pub(super) fn record_shown(&mut self, p: present::Pending, at: Shown) {
+        #[cfg(target_os = "ios")]
+        if std::mem::take(&mut self.mobile.awaiting_picture)
+            && self
+                .toast
+                .as_ref()
+                .is_some_and(|(text, _)| text == tr("Reconnecting…"))
+        {
+            self.toast = None;
+            self.needs_redraw = true;
+        }
         let presented = at.returned_us;
         let w = &mut self.window;
         w.shown += 1;

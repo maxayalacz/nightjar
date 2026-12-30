@@ -3,6 +3,8 @@
 
 use super::*;
 
+pub(crate) mod external_display;
+
 #[cfg(target_os = "linux")]
 mod steam_overlay;
 
@@ -77,7 +79,10 @@ pub(crate) fn display_of_with_info(
             Some((m.w, m.h, m.pixel_density, m.refresh_rate)),
             panel_pixels(id),
         );
-        stream_types::below_notch(display, space_notch_rows(window, id, display.height))
+        stream_types::below_notch(
+            display,
+            space_notch_rows(window, id, display.width, display.height),
+        )
     }
 }
 
@@ -182,26 +187,12 @@ pub(crate) fn follow_headroom(window: *mut SDL_Window, info: &ios_bridge::Displa
 }
 
 /// Captures live safe-area insets, soft keyboard height, and phone/tablet form factor for egui.
-pub(crate) fn mobile_context(
-    window: *mut SDL_Window,
-    zoom: f32,
-    rail_right: bool,
-) -> ui::safe_area::MobileContext {
-    let mobile = mobile_context_with_info(window, zoom, None);
-    if mobile.duo.is_none() {
-        return mobile;
-    }
-    let (mut w, mut h) = (0, 0);
-    // SAFETY: live SDL window on the main thread.
-    unsafe { SDL_GetWindowSize(window, &mut w, &mut h) };
-    mobile.with_rail_room(egui::vec2(w as f32, h as f32) / zoom.max(0.1), rail_right)
-}
-
-/// Like [`mobile_context`], reusing a cached [`ios_bridge::DisplayInfo`] when already queried this frame.
+/// Only the launcher reserves room for a rail. Use the same window size for it and the form.
 pub(crate) fn mobile_context_with_info(
     window: *mut SDL_Window,
     zoom: f32,
     ios_info: Option<ios_bridge::DisplayInfo>,
+    launcher_rail_right: Option<bool>,
 ) -> ui::safe_area::MobileContext {
     if !cfg!(any(target_os = "ios", target_os = "tvos")) {
         let _ = (window, zoom, ios_info);
@@ -211,8 +202,7 @@ pub(crate) fn mobile_context_with_info(
     let (mut w, mut h) = (0, 0);
     // SAFETY: live SDL window on the main thread.
     unsafe { SDL_GetWindowSize(window, &mut w, &mut h) };
-    let info = ios_info.or_else(|| ios_bridge::display_info(ios_bridge::uikit_window(window)));
-    let safe_pt = match info {
+    let safe_pt = match ios_info {
         Some(i) => stream::mobile_runtime::SafeInsets {
             top: i.safe_top.max(0.0),
             bottom: i.safe_bottom.max(0.0),
@@ -222,11 +212,11 @@ pub(crate) fn mobile_context_with_info(
         // SAFETY: live SDL window on the main thread.
         None => unsafe { stream::mobile_runtime::SafeInsets::of_window(window) },
     };
-    let is_pad = info.is_some_and(|i| i.is_pad);
+    let is_pad = ios_info.is_some_and(|i| i.is_pad);
     let kb_pt = ios_bridge::keyboard_height().max(0.0);
     let width_pt = (w.max(1) as f32) / zoom;
     let height_pt = (h.max(1) as f32) / zoom;
-    ui::safe_area::MobileContext {
+    let mobile = ui::safe_area::MobileContext {
         safe: ui::safe_area::SafeAreaInsets {
             top: safe_pt.top / zoom,
             bottom: safe_pt.bottom / zoom,
@@ -245,6 +235,10 @@ pub(crate) fn mobile_context_with_info(
         finger: false,
         clicked: false,
         duo: duo_layout(window, zoom),
+    };
+    match launcher_rail_right {
+        Some(right) => mobile.with_rail_room(egui::vec2(width_pt, height_pt), right),
+        None => mobile,
     }
 }
 
@@ -259,27 +253,48 @@ fn duo_layout(window: *mut SDL_Window, zoom: f32) -> Option<ui::safe_area::Duo> 
         }),
         // The launcher's: set with the rail's room (`with_rail_room`).
         rail_right: false,
+        shares_screen: false,
     })
+}
+
+/// Cache for macOS native panel pixels and camera-notch rows, invalidated on display
+/// reconfiguration, clamshell changes, and external-monitor hotplug.
+#[cfg(target_os = "macos")]
+static MAC_DISPLAY_CACHE: std::sync::Mutex<mac_display::DisplayMetricsCache> =
+    std::sync::Mutex::new(mac_display::DisplayMetricsCache::new());
+
+/// Drops cached macOS native panel pixels and camera-notch rows so the next display query
+/// reflects reconfigured modes, clamshell transitions, or hotplugged external displays.
+#[cfg(target_os = "macos")]
+pub(crate) fn invalidate_mac_display_caches() {
+    MAC_DISPLAY_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .invalidate();
 }
 
 /// macOS with Own Space (`sdl::fullscreen_spaces_on`): the rows of the window's panel, `height`
 /// pixels tall, beside a MacBook's camera notch (`mac_display::notch_rows`). The stream's
 /// fullscreen Space stops below them, so Native leaves them out. 0 without Own Space, where
-/// Borderless is SDL's own fullscreen over the whole panel. Kept once read, for the last display.
+/// Borderless is SDL's own fullscreen over the whole panel. Cached per display until
+/// [`invalidate_mac_display_caches`] runs on display reconfiguration or hotplug.
 #[cfg(target_os = "macos")]
-pub(crate) fn space_notch_rows(window: *mut SDL_Window, id: SDL_DisplayID, height: u32) -> u32 {
-    /// The display last read, its panel's height, and the rows beside its notch.
-    static NOTCH: std::sync::Mutex<Option<(SDL_DisplayID, u32, u32)>> = std::sync::Mutex::new(None);
+pub(crate) fn space_notch_rows(
+    window: *mut SDL_Window,
+    id: SDL_DisplayID,
+    width: u32,
+    height: u32,
+) -> u32 {
     if !sdl::fullscreen_spaces_on() {
         return 0;
     }
-    let mut notch = NOTCH.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((known, known_height, rows)) = *notch
-        && known == id
-        && known_height == height
-    {
-        return rows;
-    }
+    let generation = {
+        let cache = MAC_DISPLAY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rows) = cache.notch_rows(id.0, width, height) {
+            return rows;
+        }
+        cache.generation()
+    };
     let mut bounds = SDL_Rect {
         x: 0,
         y: 0,
@@ -287,47 +302,64 @@ pub(crate) fn space_notch_rows(window: *mut SDL_Window, id: SDL_DisplayID, heigh
         h: 0,
     };
     // SAFETY: a display query with a valid out-pointer; SDL's live window, on the main thread.
-    let top = unsafe {
+    let (window_display, top) = unsafe {
         if !SDL_GetDisplayBounds(id, &mut bounds) {
             return 0;
         }
-        mac_display::notch_points(SDL_GetPointerProperty(
+        let window_display = SDL_GetDisplayForWindow(window);
+        let top = mac_display::notch_points(SDL_GetPointerProperty(
             SDL_GetWindowProperties(window),
             SDL_PROP_WINDOW_COCOA_WINDOW_POINTER,
             std::ptr::null_mut(),
-        ))
+        ));
+        (window_display, top)
     };
-    // Not kept without a screen to read: the next call asks again.
+    // Not kept without a screen to read, or if the window is transiently on a different display
+    // during hotplug: the next call asks again once the display settles.
     let Some(top) = top else { return 0 };
-    let rows = mac_display::notch_rows(top, f64::from(bounds.h), height);
-    *notch = Some((id, height, rows));
+    let safe_rows = mac_display::notch_rows(top, f64::from(bounds.h), height);
+    let rows = if safe_rows > 0 {
+        let modes = sdl::display_middle(id)
+            .map(|(x, y)| mac_display::modes_at(x, y))
+            .unwrap_or_default();
+        mac_display::notch_rows_for_modes(&modes, (width, height), safe_rows)
+    } else {
+        0
+    };
+    if window_display == id {
+        let mut cache = MAC_DISPLAY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.generation() == generation {
+            cache.set_notch_rows(id.0, width, height, rows);
+        }
+    }
     rows
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn space_notch_rows(_: *mut SDL_Window, _: SDL_DisplayID, _: u32) -> u32 {
+pub(crate) fn space_notch_rows(_: *mut SDL_Window, _: SDL_DisplayID, _: u32, _: u32) -> u32 {
     0
 }
 
 /// macOS: the panel's own size in pixels, from its native mode (`mac_display::native_pixels`),
-/// read once for each display. SDL's mode there is the desktop's backing store, which a scaled
-/// mode makes larger than the panel. None elsewhere, and on a Mac whose display lists no native
-/// mode: SDL's mode is used then.
+/// cached per display until [`invalidate_mac_display_caches`] runs on reconfiguration or hotplug.
+/// SDL's mode there is the desktop's backing store, which a scaled mode makes larger than the
+/// panel. None elsewhere, and on a Mac whose display lists no native mode: SDL's mode is used then.
 #[cfg(target_os = "macos")]
 pub(crate) fn panel_pixels(id: SDL_DisplayID) -> Option<(u32, u32)> {
-    /// The display last read, and its panel's size.
-    type Read = Option<(SDL_DisplayID, Option<(u32, u32)>)>;
-    static PANEL: std::sync::Mutex<Read> = std::sync::Mutex::new(None);
-    let mut panel = PANEL.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((known, pixels)) = *panel
-        && known == id
-    {
-        return pixels;
-    }
-    // None is not kept: the next call asks again.
+    let generation = {
+        let cache = MAC_DISPLAY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pixels) = cache.panel_pixels(id.0) {
+            return pixels;
+        }
+        cache.generation()
+    };
+    // None from display_middle is not kept: the next call asks again.
     let (x, y) = sdl::display_middle(id)?;
     let pixels = mac_display::native_pixels(&mac_display::modes_at(x, y));
-    *panel = Some((id, pixels));
+    let mut cache = MAC_DISPLAY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.generation() == generation {
+        cache.set_panel_pixels(id.0, pixels);
+    }
     pixels
 }
 
@@ -354,12 +386,34 @@ pub(crate) fn screen_of(window: *mut SDL_Window) -> Option<config::DisplayMatche
     config::DisplayMatcher::new(&name, &name)
 }
 
-/// Whether the window now stands on another display, or its display on another mode.
+/// Whether the window now stands on another display, or its display arrangement/mode changed
+/// (including external-monitor hotplug, clamshell transitions, and desktop refresh/resolution edits).
 pub(crate) fn another_display(kind: SDL_EventType) -> bool {
     matches!(
         kind,
-        SDL_EVENT_WINDOW_DISPLAY_CHANGED | SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED
+        SDL_EVENT_WINDOW_DISPLAY_CHANGED
+            | SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED
+            | SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED
+            | SDL_EVENT_DISPLAY_ADDED
+            | SDL_EVENT_DISPLAY_REMOVED
+            | SDL_EVENT_DISPLAY_MOVED
     )
+}
+
+/// Whether a display event can invalidate cached macOS panel pixels, camera-notch rows, or
+/// refresh/EDR telemetry (hotplug, clamshell, scaling, usable-bounds, HDR, or color-profile shifts).
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn mac_display_reconfigured(kind: SDL_EventType) -> bool {
+    another_display(kind)
+        || matches!(
+            kind,
+            SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED
+                | SDL_EVENT_WINDOW_HDR_STATE_CHANGED
+                | SDL_EVENT_WINDOW_ICCPROF_CHANGED
+                | SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED
+                | SDL_EVENT_DISPLAY_USABLE_BOUNDS_CHANGED
+                | SDL_EVENT_DISPLAY_ORIENTATION
+        )
 }
 
 /// Whether the window's display may now have other colors: another display, another mode, or
@@ -478,7 +532,7 @@ pub(crate) fn log_display(window: *mut SDL_Window, display: Display) {
     };
     // Own Space's Native stops below a MacBook's notch (`space_notch_rows`).
     let notch = match panel_pixels(id)
-        .filter(|&(_, h)| space_notch_rows(window, id, h) > 0)
+        .filter(|&(w, h)| space_notch_rows(window, id, w, h) > 0)
         .map(|(_, h)| h.saturating_sub(display.height)) {
         Some(rows) if rows > 0 => format!(", {rows} rows beside the notch left out for Own Space"),
         _ => String::new(),
@@ -671,16 +725,17 @@ pub(crate) fn utc_offset(secs: u64) -> i64 {
     0
 }
 
-/// tvOS can empty Library/Caches. The pairing key and the hosts' Internet Play rendezvous
-/// secrets belong in the Keychain. Only bounded preferences go into NSUserDefaults.
+/// tvOS can empty Library/Caches. The pairing key, the hosts' Internet Play rendezvous secrets
+/// and the PIN lock belong in the Keychain. Only bounded preferences go into NSUserDefaults.
 #[cfg(target_os = "tvos")]
 mod tvos_backup {
     use super::ios_bridge::{self, Stored};
 
     fn place(name: &str) -> Stored {
-        match name {
-            "identity.json" | "hosts.json" => Stored::Keychain,
-            _ => Stored::Defaults,
+        if crate::tv_pin::uses_keychain(name) {
+            Stored::Keychain
+        } else {
+            Stored::Defaults
         }
     }
 
@@ -696,6 +751,13 @@ mod tvos_backup {
     pub(super) fn load(name: &str) -> std::io::Result<Option<Vec<u8>>> {
         ios_bridge::stored_read(place(name), name)
     }
+
+    pub(super) fn remove(name: &str) -> bool {
+        match place(name) {
+            Stored::Keychain => crate::tv_pin::keychain_delete(name),
+            Stored::Defaults => true,
+        }
+    }
 }
 
 /// Registers crate-level callback hooks before SDL and the UI initialize.
@@ -705,8 +767,10 @@ pub(crate) fn register_hooks() {
         config::set_backup(config::Backup {
             save: tvos_backup::save,
             load: tvos_backup::load,
+            remove: tvos_backup::remove,
         });
         nightjar_core::hosts::io::set_backup_on_save(config::back_up_copy);
+        nightjar_core::hosts::io::set_backup_on_remove(config::remove_backed_up_copy);
     }
     nightjar_desktop_config::register_internet_hook(private_networks::setting_changed);
     shortcuts_runtime::register_hooks();
@@ -774,6 +838,10 @@ pub(crate) fn register_hooks() {
             font_loader::system_fonts,
             font_loader::is_usable_outline_face,
         )),
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+        first_letters: font_loader::first_letters,
+        #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "tvos")))]
+        first_letters: |_| None,
     });
 }
 
@@ -1353,34 +1421,42 @@ pub(crate) fn refresh_linux_vrr_support(window: *mut SDL_Window, launcher: &mut 
     launcher.tearing_supported = capable != Some(false);
 }
 
-/// Asks the Mac's screen `window` is on whether a stream can use Real VRR there. The stream then sees
-/// for itself whether the screen follows (`stream::macos_metal_present::Follows`).
+/// Asks the Mac's screen `window` is on whether a stream can use Real VRR there, refreshes EDR
+/// headroom and notch telemetry, and logs concise display diagnostics whenever the display profile
+/// changes. The stream then sees for itself whether the screen follows
+/// (`stream::macos_metal_present::Follows`).
 #[cfg(target_os = "macos")]
 pub(crate) fn refresh_mac_vrr_support(window: *mut SDL_Window, launcher: &mut Launcher) {
+    static TELEMETRY: std::sync::Mutex<mac_display::DisplayTelemetryTracker> =
+        std::sync::Mutex::new(mac_display::DisplayTelemetryTracker::new());
     // SAFETY: SDL's live window, on the main thread.
-    let timing = unsafe {
-        mac_display::of_window(SDL_GetPointerProperty(
+    let (id, timing, edr) = unsafe {
+        let cocoa = SDL_GetPointerProperty(
             SDL_GetWindowProperties(window),
             SDL_PROP_WINDOW_COCOA_WINDOW_POINTER,
             std::ptr::null_mut(),
-        ))
+        );
+        (
+            SDL_GetDisplayForWindow(window),
+            mac_display::of_window(cocoa),
+            mac_display::edr_of_window(cocoa),
+        )
     };
+    let notch_rows = panel_pixels(id).map_or(0, |(w, h)| space_notch_rows(window, id, w, h));
     launcher.tearing_supported =
         mac_display::real_vrr(timing, stream::env_flag("NIGHTJAR_MAC_VRR"));
-    match timing {
-        Some(timing) => {
-            let (slowest, fastest) = timing.range_hz();
-            eprintln!(
-                "nightjar: the display refreshes at {slowest:.0} to {fastest:.0} Hz, steps of {:.2} ms, Real VRR {}",
-                timing.display_update_granularity * 1000.0,
-                if launcher.tearing_supported {
-                    "on offer"
-                } else {
-                    "off"
-                }
-            );
-        }
-        None => eprintln!("nightjar: the display reports no refresh range"),
+    let telemetry = mac_display::DisplayTelemetry {
+        timing,
+        edr,
+        notch_rows,
+        real_vrr_offered: launcher.tearing_supported,
+    };
+    if TELEMETRY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .update(telemetry)
+    {
+        eprintln!("nightjar: macOS display: {}", telemetry.summary());
     }
 }
 

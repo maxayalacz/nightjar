@@ -69,6 +69,13 @@ pub enum Command {
         host: u64,
         work: bool,
     },
+    /// Read which monitors of this PC a stream may start on: a game's page or menu opened.
+    ReadLaunchMonitors(u64),
+    /// Start this device's streams of the PC on this monitor; None is the PC's own choice.
+    PickMonitor {
+        host: u64,
+        monitor: Option<String>,
+    },
     SetQuitOnLeave {
         host: u64,
         uuid: String,
@@ -370,6 +377,11 @@ pub enum Command {
     TestConnection,
     /// Star the game, or take its star off.
     ToggleFavourite(crate::config::Favourite),
+    /// Save a local visibility choice without changing the host registry.
+    SetDeviceHidden {
+        key: String,
+        hidden: bool,
+    },
     /// Hides these games on this device, or shows them again.
     SetHidden {
         games: Vec<crate::config::Favourite>,
@@ -693,6 +705,7 @@ pub enum Dialog {
         id: Option<String>,
         name: String,
         chord: String,
+        steps: super::macro_editor::MacroEditor,
         combo: Option<nightjar_policy::controller::pad_shortcut::Combo>,
         error: Option<String>,
     },
@@ -718,6 +731,13 @@ pub enum Dialog {
     GameMenu {
         host: u64,
         game: GameTarget,
+    },
+    /// The monitors of the PC a stream can start on, from the button beside Play or, with `play`,
+    /// from the game's menu: choosing one then starts it.
+    MonitorMenu {
+        host: u64,
+        game: GameTarget,
+        play: bool,
     },
     Rename {
         host: u64,

@@ -385,36 +385,79 @@ fn a_player_with_only_the_remote_hears_that_games_need_a_controller() {
 fn stream_input_mode_hides_cursor_and_tracks_mouse_and_meta_capture() {
     // Inactive (menu, Control Center, curtain, on-screen keyboard, or exit) restores all.
     assert_eq!(
-        StreamInputMode::for_state(false, MouseMode::Capture, true),
+        StreamInputMode::for_state(false, MouseMode::Capture, true, false),
+        StreamInputMode::default()
+    );
+    assert_eq!(
+        StreamInputMode::for_state(false, MouseMode::Capture, true, true),
         StreamInputMode::default()
     );
     // Active stream in Captured mode hides cursor, enables relative mode, and captures Meta.
     assert_eq!(
-        StreamInputMode::for_state(true, MouseMode::Capture, true),
+        StreamInputMode::for_state(true, MouseMode::Capture, true, false),
         StreamInputMode {
             cursor_hidden: true,
+            pointer_hidden: true,
             relative_mouse: true,
             capture_meta: true,
         }
     );
     // Active stream in Desktop pointer (Absolute) mode still hides TV cursor without relative warp.
     assert_eq!(
-        StreamInputMode::for_state(true, MouseMode::Absolute, false),
+        StreamInputMode::for_state(true, MouseMode::Absolute, false, false),
         StreamInputMode {
             cursor_hidden: true,
+            pointer_hidden: true,
             relative_mouse: false,
             capture_meta: false,
         }
     );
     // Automatic mode (no host cursor-shape surface on webOS) falls back to Captured (relative).
     assert_eq!(
-        StreamInputMode::for_state(true, MouseMode::Automatic, true),
+        StreamInputMode::for_state(true, MouseMode::Automatic, true, false),
         StreamInputMode {
             cursor_hidden: true,
+            pointer_hidden: true,
             relative_mouse: true,
             capture_meta: true,
         }
     );
+    // On webOS 9+ (webOS 24+), skip SDL_ShowCursor(false) while still sleeping the Magic Remote
+    // pointer and keeping relative mouse deltas enabled so the TV's system pointer never freezes.
+    assert_eq!(
+        StreamInputMode::for_state(true, MouseMode::Capture, true, true),
+        StreamInputMode {
+            cursor_hidden: false,
+            pointer_hidden: true,
+            relative_mouse: true,
+            capture_meta: true,
+        }
+    );
+    assert_eq!(
+        StreamInputMode::for_state(true, MouseMode::Absolute, false, true),
+        StreamInputMode {
+            cursor_hidden: false,
+            pointer_hidden: true,
+            relative_mouse: false,
+            capture_meta: false,
+        }
+    );
+}
+
+#[test]
+fn webos_24_rehides_the_pointer_after_sdl_redraws_the_normal_cursor() {
+    let menu = StreamInputMode::default();
+    let captured = StreamInputMode::for_state(true, MouseMode::Capture, true, true);
+    let absolute = StreamInputMode::for_state(true, MouseMode::Absolute, true, true);
+    let older = StreamInputMode::for_state(true, MouseMode::Capture, true, false);
+    assert!(captured.needs_pointer_hide(menu));
+    assert!(absolute.needs_pointer_hide(captured));
+    assert!(captured.needs_pointer_hide(absolute));
+    assert!(captured.rehide_on_enter());
+    assert!(absolute.rehide_on_enter());
+    assert!(!captured.needs_pointer_hide(captured));
+    assert!(!menu.rehide_on_enter());
+    assert!(!older.rehide_on_enter());
 }
 
 #[test]
@@ -1182,6 +1225,41 @@ fn webos_stream_warnings_and_hints_are_suppressed_by_default_and_available_on_op
 }
 
 #[test]
+fn stream_editor_back_dismisses_the_numpad_before_leaving_the_draft() {
+    use super::overlay::{MenuPage, Overlay};
+    use nightjar_desktop_ui::ui::numpad;
+
+    let ctx = egui::Context::default();
+    let owner = egui::Id::unique("wait");
+    let mut overlay = Overlay {
+        open: true,
+        page: MenuPage::Editor,
+        focus_first: false,
+        ..Default::default()
+    };
+    overlay.draft.name = "Copy".into();
+    overlay.draft.toggle("C");
+    let draft = overlay.draft.clone();
+    numpad::open(&ctx, owner, 100., 0., 10000., 1., false);
+    assert!(overlay.back(&ctx));
+    assert_eq!(overlay.page, MenuPage::Editor);
+    assert_eq!(overlay.draft, draft);
+    assert!(overlay.open && !overlay.focus_first);
+    assert!(!numpad::is_open(&ctx));
+    assert_eq!(numpad::take_committed(&ctx, owner), None);
+    assert_eq!(ctx.memory(|m| m.focused()), Some(owner));
+    assert!(overlay.back(&ctx));
+    assert_eq!(overlay.page, MenuPage::Shortcuts);
+    assert!(overlay.focus_first);
+
+    overlay.page = MenuPage::Editor;
+    numpad::open(&ctx, owner, 100., 0., 10000., 1., false);
+    overlay.close(&ctx);
+    assert!(!overlay.open && !numpad::is_open(&ctx));
+    assert_eq!(overlay.page, MenuPage::Grid);
+}
+
+#[test]
 fn back_leads_to_the_page_a_control_center_page_was_opened_from() {
     use super::overlay::MenuPage;
     assert_eq!(MenuPage::ConfirmCommand(3).back(), Some(MenuPage::Commands));
@@ -1207,4 +1285,29 @@ fn an_absolute_pointer_is_measured_against_the_legacy_picture() {
     // The pointer's pixels need not be the plane's, and 16:9 fills the screen as before.
     assert_eq!(on_picture((160, 0), (1280, 720), narrow), (0, 0, 960, 720));
     assert_eq!(on_picture((120, 340), tv, None), (120, 340, 1920, 1080));
+}
+
+#[test]
+fn saved_macro_schedules_each_tv_key_edge_and_skips_physical_keys() {
+    use nightjar_core::input::{InputQueue, shortcuts::Playback};
+    use nightjar_policy::shortcuts::Shortcuts;
+
+    let saved = Shortcuts::parse(r#"{"data":[{"id":"a","name":"A","steps":[{"keys":["CTRL","C"],"delay_ms":65},{"keys":["V"],"hold_ms":25}]}]}"#).unwrap();
+    let mut q = InputQueue::new(&Default::default());
+    let mut playback = Playback::new(&saved.data[0], Instant::now()).unwrap();
+    let physical = std::collections::BTreeSet::from([0xA2]);
+    for wait in [40, 65, 25] {
+        let now = playback.deadline();
+        let before = q.len();
+        playback.advance(now, false, &physical, &mut q).unwrap();
+        assert_eq!(q.len(), before + 1);
+        let schedule = WaitSchedule {
+            has_waker: true,
+            shortcut_at: Some(playback.deadline()),
+            ..WaitSchedule::default()
+        };
+        assert_eq!(schedule.wait_ms(now), wait);
+    }
+    playback.advance(playback.deadline(), true, &physical, &mut q).unwrap();
+    assert!(playback.finished());
 }

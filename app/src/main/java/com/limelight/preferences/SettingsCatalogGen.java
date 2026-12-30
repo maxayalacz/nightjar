@@ -87,6 +87,7 @@ public class SettingsCatalogGen {
     static final String LEGACY_DISABLE_FRAME_DROP_PREF_STRING = "checkbox_disable_frame_drop";
     static final String ENABLE_HDR_PREF_STRING = "checkbox_enable_hdr";
     static final String HDR_MAX_BRIGHTNESS_PREF_STRING = "checkbox_hdr_max_brightness";
+    static final String HDR_WINDOW_COLOR_MODE_PREF_STRING = "checkbox_hdr_window_color_mode";
     static final String THERMAL_PROTECTION_PREF_STRING = "checkbox_thermal_protection";
     static final String ENABLE_SDR10_PREF_STRING = "checkbox_enable_sdr_10bit";
     static final String ENABLE_PIP_PREF_STRING = "checkbox_enable_pip";
@@ -101,6 +102,7 @@ public class SettingsCatalogGen {
     static final String BIND_ALL_USB_STRING = "checkbox_usb_bind_all";
     static final String MOUSE_EMULATION_STRING = "checkbox_mouse_emulation";
     static final String GAMEPAD_RADIAL_WHEEL_PREF_STRING = "gamepad_radial_wheel";
+    static final String GAMEPAD_RADIAL_WHEEL_BUTTON_PREF_STRING = "list_gamepad_radial_wheel_button";
     static final String MOUSE_EMULATION_FIXED_STEP_STRING = "checkbox_mouse_emulation_fixed_step";
     static final String MOUSE_EMULATION_SENSITIVITY_PREF_STRING = "seekbar_mouse_emulation_sensitivity";
     static final String BACK_AS_META_PREF_STRING = "checkbox_back_as_meta";
@@ -158,7 +160,6 @@ public class SettingsCatalogGen {
     static final String FRAME_PACING_PREF_STRING = "frame_pacing";
     static final String ABSOLUTE_MOUSE_MODE_PREF_STRING = "checkbox_absolute_mouse_mode";
     static final String ENABLE_AUDIO_FX_PREF_STRING = "checkbox_enable_audiofx";
-    static final String AUDIO_PASSTHROUGH_PREF_STRING = "checkbox_audio_passthrough";
     static final String AUDIO_PASSTHROUGH_FORMAT_PREF_STRING = "list_audio_passthrough_format";
     static final String MUTE_AUDIO_PREF_STRING = "checkbox_mute_audio";
     static final String SOUND_BUFFER_PREF_STRING = "list_sound_buffer";
@@ -299,6 +300,8 @@ public class SettingsCatalogGen {
             "keep_bitrate",
             "checkbox_trackpad_acceleration",
             "checkbox_disable_rumble",
+            "conntest_auto",
+            "checkbox_audio_passthrough",
             "checkbox_trackpad_acceleration_v2",
             "checkbox_trackpad_momentum",
             "checkbox_always_dark",
@@ -395,6 +398,7 @@ public class SettingsCatalogGen {
             {"seekbar_bitrate_kbps", "blocky picture", "blurry", "bandwidth", "mbps", "automatic bitrate", "adaptive bitrate"},
             {"list_mobile_bitrate_kbps", "data usage", "5g", "lte", "cellular", "roaming"},
             {"video_format", "h265", "h264", "hevc", "av1", "pyrowave"},
+            {"checkbox_hdr_window_color_mode", "hdr washed out", "hdr dim", "color mode", "hdr window"},
             {"hdr_calibration", "hdr too dark", "washed out colors", "nits", "brightness", "tone mapping"},
             {"checkbox_hdr_max_brightness", "hdr too dark", "dim screen"},
             {"sharp_color", "blurry text", "chroma", "yuv444", "remote desktop", "text clarity"},
@@ -452,7 +456,7 @@ public class SettingsCatalogGen {
             {"list_mic_echo_cancel", "hear myself", "feedback"},
             {"checkbox_mic_noise_suppression", "background noise", "fan noise", "keyboard noise"},
             {"audio_output_device", "headphones", "speakers", "wrong speaker", "bluetooth audio"},
-            {"checkbox_audio_passthrough", "dolby", "dts", "atmos", "av receiver", "soundbar"},
+            {"list_audio_passthrough_format", "dolby", "dts", "atmos", "av receiver", "soundbar"},
             {"list_sound_buffer", "sound buffer", "crackle", "stutter", "audio delay"},
             {"checkbox_enable_perf_overlay", "fps counter", "ping", "stats", "latency", "frame time"},
             {"performance_overlay_size", "smaller overlay", "overlay too large", "text size"},
@@ -478,6 +482,7 @@ public class SettingsCatalogGen {
             {"list_reduce_motion", "animations", "motion sickness"},
             {"gpu_driver", "turnip", "adreno", "mesa"},
             {"list_direct_to_screen", "front buffer", "tearing"},
+            {"custom_decoder_flags", "mediaformat", "vendor keys", "decoder options", "codec flags"},
             {"list_fec_choice", "packet loss", "glitches", "artifacts", "lost packets"},
             {"latency_benchmark", "input lag", "measure delay"},
     };

@@ -38,11 +38,17 @@ pub(super) fn draw_controls_sections(
         links,
         style,
         commands,
+        ctx.studio,
+        ctx.saved_shortcuts,
         ctx.controller_test,
         &mut open_controllers,
         &mut open_page,
     );
     rows.section(ui, en("Mouse & keyboard"));
+    // An Apple TV takes no mouse.
+    if open == en("Mouse & keyboard") && !rows.listing() && !rows.apple_tv {
+        super::pointer_pad::draw(ui, s, rows, links);
+    }
     if rows.ios {
         setting_row(
             ui,
@@ -1028,7 +1034,7 @@ pub(super) fn draw_controls_sections(
         rows,
         &["internet_play"],
         "Play over the internet",
-        "Connect to your PC from outside your home network without port forwarding. First connect once at home or through a VPN.",
+        "Connect to your PC from outside your home network without port forwarding.",
         |ui, s| toggle(ui, &mut s.internet_play),
     );
     rows.always();
@@ -1506,7 +1512,15 @@ pub(super) fn draw_controls_sections(
             rows,
             &["games_outside"],
             "Show games outside Nightjar",
-            "Your PCs’ games appear in this device’s own search, where a tap opens its page. Their names stay on this device. A PIN lock turns this off.",
+            if cfg!(target_os = "tvos") {
+                en(
+                    "The games you played last show at the top of the Home Screen while Nightjar is selected in the top row. Selecting one opens its page. Their names and covers stay on this device.",
+                )
+            } else {
+                en(
+                    "Your PCs’ games appear in this device’s own search, where a tap opens its page. Their names stay on this device. A PIN lock turns this off.",
+                )
+            },
             |ui, s| toggle(ui, &mut s.games_outside),
         );
         // iPhone Duo only: folded, the bar fills the strip beside the camera and has no choice of side.

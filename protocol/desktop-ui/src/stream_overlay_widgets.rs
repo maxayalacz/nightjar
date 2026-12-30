@@ -212,6 +212,37 @@ pub fn bitrate_slider_bar_for(
     bitrate_slider_inner(ui, value, max_kbps, enabled, false, focus_first)
 }
 
+/// The bitrate on the Control Center's tuning line ([`crate::ui::control_center::scale`]). `auto` is whether
+/// it is chosen by itself, where it can be. Answers whether the new value should be sent, and whether Auto was
+/// pressed.
+pub fn bitrate_on_line(
+    ui: &mut egui::Ui,
+    value: &mut u32,
+    max_kbps: u32,
+    enabled: bool,
+    auto: Option<bool>,
+    auto_enabled: bool,
+    focus_first: bool,
+) -> (bool, bool) {
+    let shown = bitrate_label(*value);
+    let mut toggled = false;
+    let send = scrubbed(ui, value, max_kbps, enabled, false, |ui, at, steps| {
+        let scale = crate::ui::control_center::Scale {
+            label: tr("Bitrate"),
+            shown: &shown,
+            last: steps.last(),
+            auto,
+            auto_enabled,
+            enabled,
+            focus_first,
+        };
+        let (slider, pressed) = crate::ui::control_center::scale(ui, at, &scale);
+        toggled = pressed;
+        slider
+    });
+    (send && !toggled, toggled)
+}
+
 fn bitrate_slider_inner(
     ui: &mut egui::Ui,
     value: &mut u32,
@@ -220,21 +251,8 @@ fn bitrate_slider_inner(
     show_label: bool,
     focus_first: bool,
 ) -> bool {
-    let ceiling = ceiling_for(max_kbps);
-    // Keep an off-step value exact until an edit. Rounding on display would repeatedly send
-    // the PC's own answer back, and would swallow a typed change to the nearest whole step.
-    let held = *value;
-    let before = position_for(held, ceiling);
-    let mut at = before;
-    let mbps = move |at: f64| {
-        f64::from(if at == before {
-            held
-        } else {
-            kbps_for(at, ceiling)
-        }) / 1000.0
-    };
-    let response = ui
-        .horizontal(|ui| {
+    let draw = |ui: &mut egui::Ui, at: &mut f64, steps: Steps| {
+        ui.horizontal(|ui| {
             if show_label {
                 ui.add_space(menu_style::PAD);
                 ui.label(tr("Bitrate"));
@@ -242,25 +260,73 @@ fn bitrate_slider_inner(
             ui.add_enabled_ui(enabled, |ui| {
                 crate::theme::column_slider(
                     ui,
-                    &mut at,
-                    0.0..=f64::from(positions_for(ceiling)),
+                    at,
+                    0.0..=steps.last(),
                     1.0,
-                    |at| trf("{} Mbps", &[&mbps(at)]),
+                    |at| trf("{} Mbps", &[&steps.mbps(at)]),
                     |rail| rail.step_by(1.0).clamping(egui::SliderClamping::Edits),
                     |field| {
                         field
                             .speed(0.25)
                             .suffix(" Mbps")
-                            .custom_formatter(move |at, _| mbps(at).to_string())
+                            .custom_formatter(move |at, _| steps.mbps(at).to_string())
                             .custom_parser(move |text| {
-                                parse_bitrate_for(text, ceiling).map(|k| position_for(k, ceiling))
+                                parse_bitrate_for(text, steps.ceiling)
+                                    .map(|k| position_for(k, steps.ceiling))
                             })
                     },
                 )
             })
             .inner
         })
-        .inner;
+        .inner
+    };
+    scrubbed(ui, value, max_kbps, enabled, focus_first, draw)
+}
+
+/// The steps of a bitrate slider.
+#[derive(Clone, Copy)]
+struct Steps {
+    /// The bitrate as it was, and where on the steps that is. It stays exact until an edit: rounding on
+    /// display would repeatedly send the PC's own answer back, and would swallow a typed change to the
+    /// nearest whole step.
+    held: u32,
+    before: f64,
+    ceiling: u32,
+}
+
+impl Steps {
+    fn last(self) -> f64 {
+        f64::from(positions_for(self.ceiling))
+    }
+
+    fn mbps(self, at: f64) -> f64 {
+        f64::from(if at == self.before {
+            self.held
+        } else {
+            kbps_for(at, self.ceiling)
+        }) / 1000.0
+    }
+}
+
+/// Moves `value` with the slider that `draw` shows along its steps; true when the new value should be sent.
+fn scrubbed(
+    ui: &mut egui::Ui,
+    value: &mut u32,
+    max_kbps: u32,
+    enabled: bool,
+    focus_first: bool,
+    draw: impl FnOnce(&mut egui::Ui, &mut f64, Steps) -> egui::Response,
+) -> bool {
+    let ceiling = ceiling_for(max_kbps);
+    let before = position_for(*value, ceiling);
+    let mut at = before;
+    let steps = Steps {
+        held: *value,
+        before,
+        ceiling,
+    };
+    let response = draw(ui, &mut at, steps);
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_label(tr("Bitrate")));
     if focus_first && enabled {
@@ -570,7 +636,9 @@ pub fn usb_leftover_notice(ui: &mut egui::Ui, left: usize, giving_back: bool) ->
 /// The stream controls' USB section rendered from a pure `UsbPanelView`.
 pub fn usb_show(ui: &mut egui::Ui, view: &UsbPanelView) -> Vec<UsbUiAction> {
     let mut actions = Vec::new();
-    let visible: Vec<&UsbDeviceView> = view.devices.iter().filter(|d| !d.ignored).collect();
+    let mut visible: Vec<&UsbDeviceView> = view.devices.iter().filter(|d| !d.ignored).collect();
+    // Keep Detach close at hand, then remembered models, retaining name order within groups.
+    visible.sort_by_key(|d| (d.active.is_none(), !d.opening, !d.auto_on));
     let hidden: Vec<&UsbDeviceView> = view.devices.iter().filter(|d| d.ignored).collect();
     if view.devices.is_empty() {
         menu_style::note(ui, tr("No USB devices are plugged in here."));
@@ -593,7 +661,7 @@ pub fn usb_show(ui: &mut egui::Ui, view: &UsbPanelView) -> Vec<UsbUiAction> {
                 menu_style::note(ui, &format!("{:04x}:{:04x}", device.vid, device.pid));
                 menu_style::buttons(ui, |ui| {
                     let show = menu_style::button(ui, tr("Show"));
-                    if clicked_for(&show, ("usb-show", &device.busid)) {
+                    if clicked_for(&show, ("usb-show", &device.busid, device.vid, device.pid)) {
                         actions.push(UsbUiAction::SetIgnored(device.busid.clone(), false));
                     }
                 });
@@ -627,31 +695,33 @@ pub fn usb_show(ui: &mut egui::Ui, view: &UsbPanelView) -> Vec<UsbUiAction> {
 /// One plugged-in device: its name, what the system calls it and how it stands, and what can be done.
 fn usb_device(ui: &mut egui::Ui, device: &UsbDeviceView, actions: &mut Vec<UsbUiAction>) {
     menu_style::name(ui, &device.name);
-    let mut facts = format!("{:04x}:{:04x} · {}", device.vid, device.pid, device.busid);
+    let identity = (&device.busid, device.vid, device.pid);
     let phase = if device.opening {
-        Some(tr("Waiting for your password"))
+        Some(tr("Connecting"))
     } else {
         device.active.as_ref().map(|(_, phase)| phase.as_str())
     };
+    let mut facts = format!("{:04x}:{:04x} · {}", device.vid, device.pid, device.busid);
     if let Some(phase) = phase {
-        facts.push_str(" · ");
-        facts.push_str(phase);
+        facts = format!("{phase} · {facts}");
     }
     menu_style::note(ui, &facts);
-    if let Some(blocked) = &device.blocked_message {
+    if let Some(blocked) = device.blocked_message.as_ref().filter(|_| phase.is_none()) {
         menu_style::problem(ui, blocked);
     }
     if device.can_auto {
         let mut on = device.auto_on;
         // The whole row takes the switch's press, so it is known by its device, not its place.
-        let id = egui::Id::unique(("usb-auto", &device.busid));
+        let id = egui::Id::unique(("usb-auto", identity));
         if ui
             .scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
-                menu_style::switch(ui, crate::glyphs::Icon::Usb, tr("Automatic"), &mut on)
-                    .on_hover_text(tr(
-                        "Attach this device to the PC whenever it is plugged in during a stream.",
-                    ))
-                    .changed()
+                menu_style::switch(
+                    ui,
+                    crate::glyphs::Icon::Usb,
+                    tr("Automatically forward all devices of this model"),
+                    &mut on,
+                )
+                .changed()
             })
             .inner
         {
@@ -672,7 +742,7 @@ fn usb_device(ui: &mut egui::Ui, device: &UsbDeviceView, actions: &mut Vec<UsbUi
             (None, true) if device.usbipd => {
                 let forward = menu_style::button(ui, tr("Forward with usbipd-win"))
                     .on_hover_text(tr("Windows keeps its own driver on the device: usbipd-win lends it to the PC while it is attached. Windows asks for administrator rights to share it, and again to stop."));
-                if clicked_for(&forward, ("usb-forward", &device.busid)) {
+                if clicked_for(&forward, ("usb-forward", identity)) {
                     actions.push(UsbUiAction::AttachUsbipd(device.busid.clone()));
                 }
             }
@@ -680,14 +750,14 @@ fn usb_device(ui: &mut egui::Ui, device: &UsbDeviceView, actions: &mut Vec<UsbUi
                 let attach = ui
                     .add_enabled_ui(!blocked, |ui| menu_style::button(ui, tr("Attach")))
                     .inner;
-                if clicked_for(&attach, ("usb-attach", &device.busid)) {
+                if clicked_for(&attach, ("usb-attach", identity)) {
                     actions.push(UsbUiAction::Attach(device.busid.clone()));
                 }
             }
         }
         let hide = menu_style::button(ui, tr("Hide"))
             .on_hover_text(tr("Never offer this USB device model for forwarding."));
-        if clicked_for(&hide, ("usb-hide", &device.busid)) {
+        if clicked_for(&hide, ("usb-hide", identity)) {
             actions.push(UsbUiAction::SetIgnored(device.busid.clone(), true));
         }
     });
@@ -1344,11 +1414,15 @@ mod tests {
             move |ui: &mut Ui| usb_show(ui, &view)
         };
         let two = vec![device("1-1"), device("1-2")];
-        for label in ["Attach", "Hide", "Automatic"] {
+        let mut replacement = two.clone();
+        replacement[0].pid += 1;
+        for label in ["Attach", "Hide", "Automatically forward all devices of this model"] {
             let held = pressed_across(label, draw(two.clone()), draw(two.clone()));
             assert_eq!(held.len(), 1, "{label} on an unchanged list: {held:?}");
             let moved = pressed_across(label, draw(two.clone()), draw(two[1..].to_vec()));
             assert!(moved.is_empty(), "{label}: {moved:?}");
+            let swapped = pressed_across(label, draw(two.clone()), draw(replacement.clone()));
+            assert!(swapped.is_empty(), "{label}: {swapped:?}");
         }
     }
 }

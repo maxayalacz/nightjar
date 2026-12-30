@@ -50,15 +50,18 @@ private struct QuickPlay: View {
                         .minimumScaleFactor(0.75)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
                 if family == .systemMedium {
                     VStack(alignment: .leading, spacing: 2) {
                         Link(destination: URL(string: "rubylight://nightjar/games")!) {
                             Label("Games", systemImage: "square.grid.2x2.fill")
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
                         Link(destination: URL(string: "rubylight://nightjar/pcs")!) {
                             Label("PCs", systemImage: "desktopcomputer")
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
                     }
                     .font(.subheadline.weight(.medium))
@@ -112,11 +115,15 @@ private struct NowPlaying: Widget {
 
     private func symbol(_ context: ActivityViewContext<StreamAttributes>) -> String {
         if context.isStale { return "gamecontroller" }
-        return context.state == .reconnecting ? "wifi.exclamationmark" : "gamecontroller.fill"
+        switch context.state {
+        case .playing: return "gamecontroller.fill"
+        case .reconnecting: return "wifi.exclamationmark"
+        case .background: return "pause.circle"
+        }
     }
 
     @ViewBuilder private func elapsed(_ context: ActivityViewContext<StreamAttributes>) -> some View {
-        if !context.isStale {
+        if !context.isStale && context.state == .playing {
             Text(context.attributes.started, style: .timer)
                 .monospacedDigit()
                 .multilineTextAlignment(.trailing)
@@ -154,8 +161,8 @@ private struct NowPlaying: Widget {
             } compactLeading: {
                 Image(systemName: symbol(context)).accessibilityLabel(Text(title(context)))
             } compactTrailing: {
-                if context.isStale {
-                    Image(systemName: "arrow.up.right")
+                if context.isStale || context.state != .playing {
+                    Image(systemName: "arrow.up.right").accessibilityLabel(Text(title(context)))
                 } else {
                     elapsed(context).font(.caption2).frame(width: 50)
                 }

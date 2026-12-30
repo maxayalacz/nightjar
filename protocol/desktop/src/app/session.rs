@@ -8,6 +8,18 @@ mod runtime;
 pub(crate) use runtime::{PendingEnd, StreamDiskIo, TimerResolution};
 use runtime::{REASON_WAIT, StreamAgain, save_stream_settings};
 
+fn numbered_macro(saved: &shortcuts::Shortcuts, digit: usize) -> Option<&shortcuts::Shortcut> {
+    saved.data.iter().filter(|s| !s.steps.is_empty()).nth(digit.checked_sub(1)?)
+}
+
+#[test]
+fn keyboard_macro_numbers_skip_classic_chords_and_reserve_zero_for_cancel() {
+    let saved = shortcuts::Shortcuts::parse(r#"{"data":[{"id":"a","name":"A","keys":["A"]},{"id":"b","name":"B","steps":[{"keys":["B"],"hold_ms":50}]}]}"#).unwrap();
+    assert!(numbered_macro(&saved, 0).is_none());
+    assert_eq!(numbered_macro(&saved, 1).unwrap().id, "b");
+    assert!(numbered_macro(&saved, 2).is_none());
+}
+
 impl App {
     fn connected_pad_style(&self) -> crate::glyphs::Style {
         crate::glyphs::Style::of_brands(self.pads.pads.iter().map(gamepad::Pad::brand))
@@ -95,6 +107,11 @@ impl App {
         // Back press must not escape to the overlay or the returning launcher.
         self.gui.cancel_launcher_nav();
         self.launcher.stream_takes_controllers();
+        #[cfg(target_os = "tvos")]
+        {
+            self.hosts.trim_for_tv_stream();
+            self.gui.release_unused_textures();
+        }
         self.stick_nav.clear();
         self.trigger_nav.clear();
         self.nav_repeat.clear();
@@ -148,6 +165,11 @@ impl App {
         stream::wl_scanout::set_brightness(stream::wl_scanout::Brightness::of_setting(
             settings.hdr_desktop_brightness,
         ));
+        #[cfg(target_os = "ios")]
+        // SAFETY: The stream starts on the main thread with its live renderer.
+        unsafe {
+            stream::present::set_hdr_white_nits(self.renderer, settings.hdr_white_nits);
+        }
         // The stream draws at 1.0: the launcher's white scale is the launcher's alone.
         #[cfg(target_os = "linux")]
         sdl::launcher_white(self.renderer, false);
@@ -236,6 +258,16 @@ impl App {
             streaming.mobile.pad_layout_landscape,
             streaming.mobile.pad_layout_portrait,
         ) = self.store.osc_layouts();
+        #[cfg(target_os = "ios")]
+        if let Some(host) = self.hosts.get(streaming.plan.host_id) {
+            let mobile = &mut streaming.mobile;
+            mobile.game_pads = self.store.game_pads(
+                &host.record.unique_id,
+                streaming.plan.app.id,
+                &mut mobile.pad_layout_landscape,
+                &mut mobile.pad_layout_portrait,
+            );
+        }
         self.overlay
             .magnifier
             .begin(streaming.plan.reconnecting, || self.store.magnifier());
@@ -257,6 +289,13 @@ impl App {
                 ios_bridge::set_device_motion_enabled(true);
             }
             ios_bridge::install_pencil_interaction(ui_win);
+            #[cfg(target_os = "tvos")]
+            if !streaming.audio_only()
+                && streaming.facts.role != nightjar_core::http::AppRole::InputOnly
+            {
+                let (w, h, fps_millihz, hdr) = streaming.negotiated_video_mode();
+                sdl::sync_tv_display_criteria(self.window, w, h, fps_millihz, hdr);
+            }
         }
         // Before automatic bitrate is turned on below. Another PC's off is not this stream's to wait
         // for: it stays for the app's end.
@@ -535,7 +574,7 @@ impl App {
         );
         streaming.note_hand(by_hand, false);
         // A shortcut held behind a launch dialog must not change the return page after play.
-        #[cfg(any(target_os = "ios", target_os = "tvos"))]
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
         self.links.discard_if(crate::apple_page_link::is_page_link);
         self.streaming = Some((streaming, TimerResolution::begin()));
         self.start_second_screen(&settings);
@@ -722,6 +761,11 @@ impl App {
         let Some((mut streaming, _timer)) = self.streaming.take() else {
             return;
         };
+        self.overlay.clear_editor_keypad();
+        // A second Mac process can send a page link during play without an SDL event.
+        // Leave the return page alone, just as for links delivered by Launch Services.
+        #[cfg(target_os = "macos")]
+        self.links.discard_if(crate::apple_page_link::is_page_link);
         // The launcher, and a stream after this one, play with the main mappings again.
         self.pads.set_layers(Default::default());
         // Chosen in the pass that ended the stream, as a step that reconnects is.
@@ -782,6 +826,8 @@ impl App {
         // and back; `App::follow_monitor_want` takes it away when that start ends too.
         if reconnect.is_none() {
             ios_bridge::monitor::hide();
+            #[cfg(target_os = "tvos")]
+            sdl::clear_tv_display_criteria(self.window);
         } else {
             ios_bridge::monitor::note_hdr(None);
         }
@@ -789,6 +835,9 @@ impl App {
         let health = streaming.health_summary().filter(|_| reconnect.is_none());
         if !local_video {
             self.keep_tip_stream(&mut streaming);
+        }
+        if std::mem::take(&mut streaming.sound_unsaved) {
+            self.save_hosts();
         }
         // Whatever Home said was about the streams before this one.
         self.launcher.tip = None;
@@ -882,8 +931,8 @@ impl App {
         self.overlay.agent_banner_rect = None;
         let _ = self.overlay.reset_agent_banner_all();
         self.overlay.forget_pc();
-        if let Some((which, _)) = self.overlay.pending_radial_start_tap.take() {
-            let up_ev = Self::synthetic_start_event(which, false);
+        if let Some((which, button, _)) = self.overlay.pending_radial_start_tap.take() {
+            let up_ev = Self::synthetic_gamepad_button_event(which, button, false);
             streaming.handle(&up_ev, self.window, self.renderer, &mut self.pads);
         }
         self.overlay.radial_wheel = nightjar_policy::radial_wheel::RadialWheelState::new();
@@ -1145,14 +1194,24 @@ impl App {
                 streaming.mobile.last_video_rect = None;
                 streaming.needs_redraw = true;
             }
-            streaming
+            if streaming
                 .mobile
                 .set_cached_safe_insets(stream::mobile_runtime::SafeInsets {
                     top: insets.top,
                     bottom: insets.bottom,
                     left: insets.left,
                     right: insets.right,
-                });
+                })
+            {
+                streaming.needs_redraw = true;
+            }
+            #[cfg(target_os = "tvos")]
+            if !streaming.audio_only()
+                && streaming.facts.role != nightjar_core::http::AppRole::InputOnly
+            {
+                let (w, h, fps_millihz, hdr) = streaming.negotiated_video_mode();
+                sdl::sync_tv_display_criteria(window, w, h, fps_millihz, hdr);
+            }
         }
         // SAFETY: the window lives as long as the app.
         let win_flags = if window.is_null() {
@@ -1365,7 +1424,7 @@ impl App {
             streaming.kms_overlay_engaged(),
         );
         let tap_wait = next_radial_tap_release_wait(
-            self.overlay.pending_radial_start_tap.map(|(_, at)| at),
+            self.overlay.pending_radial_start_tap.map(|(_, _, at)| at),
             Instant::now(),
         );
         let wait = if renderer_lost
@@ -1556,6 +1615,9 @@ impl App {
         let Some((streaming, _)) = self.streaming.as_mut() else {
             return;
         };
+        if let Some(host) = self.hosts.get_mut(streaming.host_id) {
+            streaming.keep_sound_memory(&mut host.record);
+        }
         streaming.pump();
         if let Some(host) = self.hosts.get(streaming.host_id) {
             self.overlay.session_snapshot.update(host);
@@ -2324,7 +2386,7 @@ impl App {
             if self
                 .overlay
                 .pending_radial_start_tap
-                .is_some_and(|(w, _)| w.0 == pad_id)
+                .is_some_and(|(w, _, _)| w.0 == pad_id)
             {
                 self.flush_pending_radial_start_tap();
             }
@@ -2405,19 +2467,9 @@ impl App {
         if self.streaming.is_none() {
             return;
         }
-        if matches!(
-            kind,
-            SDL_EVENT_WINDOW_RESIZED
-                | SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
-                | SDL_EVENT_WINDOW_DISPLAY_CHANGED
-                | SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED
-                | SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED
-                | SDL_EVENT_DISPLAY_ADDED
-                | SDL_EVENT_DISPLAY_REMOVED
-                | SDL_EVENT_WINDOW_HDR_STATE_CHANGED
-        ) {
-            self.overlay.zoom_dirty = true;
-            self.overlay.cached_display = None;
+        #[cfg(target_os = "macos")]
+        if startup::mac_display_reconfigured(kind) {
+            startup::invalidate_mac_display_caches();
         }
         // iPhone Duo's own headroom updates leave the display as it was (`startup::follow_headroom`).
         #[cfg(target_os = "ios")]
@@ -2428,11 +2480,40 @@ impl App {
         let headroom_only = false;
         if matches!(
             kind,
+            SDL_EVENT_WINDOW_RESIZED
+                | SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED
+                | SDL_EVENT_WINDOW_DISPLAY_CHANGED
+                | SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED
+                | SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED
+                | SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED
+                | SDL_EVENT_DISPLAY_CONTENT_SCALE_CHANGED
+                | SDL_EVENT_DISPLAY_USABLE_BOUNDS_CHANGED
+                | SDL_EVENT_DISPLAY_MOVED
+                | SDL_EVENT_DISPLAY_ADDED
+                | SDL_EVENT_DISPLAY_REMOVED
+                | SDL_EVENT_WINDOW_HDR_STATE_CHANGED
+        ) && !headroom_only
+        {
+            self.overlay.zoom_dirty = true;
+            self.overlay.cached_display = None;
+        }
+        let mac_hotplug = cfg!(target_os = "macos")
+            && matches!(
+                kind,
+                SDL_EVENT_DISPLAY_ADDED
+                    | SDL_EVENT_DISPLAY_REMOVED
+                    | SDL_EVENT_DISPLAY_MOVED
+                    | SDL_EVENT_DISPLAY_USABLE_BOUNDS_CHANGED
+            );
+        if (matches!(
+            kind,
             SDL_EVENT_WINDOW_HDR_STATE_CHANGED
                 | SDL_EVENT_WINDOW_DISPLAY_CHANGED
                 | SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED
+                | SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED
                 | SDL_EVENT_DISPLAY_ORIENTATION
-        ) && !headroom_only
+        ) || mac_hotplug)
+            && !headroom_only
             && let Some((streaming, _)) = self.streaming.as_mut()
         {
             streaming.display_changed(self.renderer);
@@ -2802,7 +2883,22 @@ impl App {
             streaming.needs_redraw = true;
         }
         let stream_event = self.overlay.mask_forwarded_pen_event(event);
+        if kind == SDL_EVENT_KEY_DOWN && key_action.is_none() && !repeat {
+            // SAFETY: the event is a key press.
+            let k = unsafe { event.key };
+            if let Some(digit) = shortcuts_runtime::macro_digit(k.scancode, k.r#mod) {
+                let shortcut = numbered_macro(&self.launcher.shortcuts, digit);
+                if (digit == 0 || shortcut.is_some()) && streaming.queue_macro(shortcut) {
+                    return;
+                }
+            }
+        }
         streaming.handle(&stream_event, self.window, self.renderer, &mut self.pads);
+        if kind == SDL_EVENT_KEY_UP {
+            // SAFETY: the event is a key release. Forward the last modifier up before starting.
+            let mods = unsafe { event.key.r#mod };
+            streaming.finish_macro_hotkey(mods);
+        }
         // What opened the Control Center (or acts on the Launch Curtain) names its hints from its first frame on.
         if (streaming.menu_visible || streaming.curtain_down())
             && let Some(source) = input_source::of(event, |id| self.pads.real_pad_type(id))
@@ -2822,15 +2918,18 @@ impl App {
         if !streaming.menu_visible
             || !self.overlay.magnifier.is_shown()
             || streaming.shortcut_sheet.is_some()
+            || ui::numpad::is_open(&self.gui.ctx)
             || egui::Popup::is_any_open(&self.gui.ctx)
         {
             return false;
         }
         let points = self.gui.ctx.pixels_per_point();
-        let panel = ui::control_center::panel(&self.gui.ctx) * points;
+        let ctx = &self.gui.ctx;
+        let covered =
+            |x: f32, y: f32| ui::control_center::covers(ctx, egui::pos2(x / points, y / points));
         self.overlay
             .magnifier
-            .takes_beside(event, kind, Scale::of(self.window), panel)
+            .takes_beside(event, kind, Scale::of(self.window), covered)
     }
 
     fn send_pc_keyboard_events(streaming: &mut Streaming, events: &[ui::pc_keyboard::PcKeyEvent]) {
@@ -2909,11 +3008,20 @@ impl App {
             && streaming.settings.gamepad_radial_wheel
     }
 
+    fn radial_wheel_button(&self) -> SDL_GamepadButton {
+        let choice = self
+            .streaming
+            .as_ref()
+            .map(|(streaming, _)| streaming.settings.gamepad_radial_wheel_button)
+            .unwrap_or(self.launcher.settings.gamepad_radial_wheel_button);
+        radial_wheel_sdl_button(choice)
+    }
+
     fn flush_pending_radial_start_tap(&mut self) {
-        let Some((which, _)) = self.overlay.pending_radial_start_tap.take() else {
+        let Some((which, button, _)) = self.overlay.pending_radial_start_tap.take() else {
             return;
         };
-        let up_ev = Self::synthetic_start_event(which, false);
+        let up_ev = Self::synthetic_gamepad_button_event(which, button, false);
         if let Some((streaming, _)) = self.streaming.as_mut() {
             streaming.handle(&up_ev, self.window, self.renderer, &mut self.pads);
         }
@@ -2923,7 +3031,7 @@ impl App {
         if self
             .overlay
             .pending_radial_start_tap
-            .is_some_and(|(_, at)| now >= at)
+            .is_some_and(|(_, _, at)| now >= at)
         {
             self.flush_pending_radial_start_tap();
         }
@@ -2955,7 +3063,11 @@ impl App {
         streaming.needs_redraw = true;
     }
 
-    fn synthetic_start_event(which: SDL_JoystickID, down: bool) -> SDL_Event {
+    fn synthetic_gamepad_button_event(
+        which: SDL_JoystickID,
+        button: SDL_GamepadButton,
+        down: bool,
+    ) -> SDL_Event {
         SDL_Event {
             gbutton: SDL_GamepadButtonEvent {
                 r#type: if down {
@@ -2964,7 +3076,7 @@ impl App {
                     SDL_EVENT_GAMEPAD_BUTTON_UP
                 },
                 which,
-                button: SDL_GAMEPAD_BUTTON_START.0 as u8,
+                button: button.0 as u8,
                 down,
                 ..Default::default()
             },
@@ -3049,17 +3161,16 @@ impl App {
                 let pad_id = gb.which.0;
                 let down = kind == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
 
-                if button == SDL_GAMEPAD_BUTTON_START {
+                let wheel_button = self.radial_wheel_button();
+                if button == wheel_button {
                     let now_ms = self.overlay.radial_now_ms();
                     if down {
-                        // Flush any earlier deferred Start tap release before a new Start press.
+                        // Flush any earlier deferred button tap release before a new press.
                         self.flush_pending_radial_start_tap();
-                        // If another non-Start button is already held on this controller (e.g.
-                        // Select+Start or Select+LB+RB+Start chords), pass Start straight through.
+                        // If another non-wheel button is already held on this controller (e.g.
+                        // Select+Start or Guide chords), pass this button straight through.
                         let other_held = phase == Phase::Idle
-                            && self
-                                .pads
-                                .has_other_button_held(gb.which, SDL_GAMEPAD_BUTTON_START);
+                            && self.pads.has_other_button_held(gb.which, wheel_button);
                         let allow_hold = radial_allow_start_hold(enabled, phase, other_held);
                         if phase == Phase::Idle {
                             let slots = &self.launcher.settings.radial_wheel_slots;
@@ -3092,10 +3203,11 @@ impl App {
                         match self.overlay.radial_wheel.on_start_up(pad_id, now_ms) {
                             StartUpAction::Pass => return false,
                             StartUpAction::Tap => {
-                                // Send synthetic Start down immediately and defer Start release by
-                                // ~55 ms so games polling at 30-60 Hz reliably observe the tap.
+                                // Send synthetic down immediately and defer release by ~55 ms so
+                                // games polling at 30-60 Hz reliably observe the short press.
                                 self.flush_pending_radial_start_tap();
-                                let down_ev = Self::synthetic_start_event(gb.which, true);
+                                let down_ev =
+                                    Self::synthetic_gamepad_button_event(gb.which, wheel_button, true);
                                 if let Some((streaming, _)) = self.streaming.as_mut() {
                                     streaming.handle(
                                         &down_ev,
@@ -3104,8 +3216,11 @@ impl App {
                                         &mut self.pads,
                                     );
                                 }
-                                self.overlay.pending_radial_start_tap =
-                                    Some((gb.which, Instant::now() + RADIAL_START_TAP_HOLD));
+                                self.overlay.pending_radial_start_tap = Some((
+                                    gb.which,
+                                    wheel_button,
+                                    Instant::now() + RADIAL_START_TAP_HOLD,
+                                ));
                                 return true;
                             }
                             StartUpAction::Commit(place) => {
@@ -3122,12 +3237,12 @@ impl App {
                     }
                 }
 
-                // Another button pressed while Start is in `HoldPending`: cancel the hold and
-                // replay Start down ahead of this button so Start+Select / Start+Select+LB+RB
-                // chords still trigger immediately.
+                // Another button pressed while the wheel button is in `HoldPending`: cancel the
+                // hold and replay its press ahead of this button so chords still trigger at once.
                 if down && phase == Phase::HoldPending && self.overlay.radial_wheel.on_chord(pad_id)
                 {
-                    let down_ev = Self::synthetic_start_event(gb.which, true);
+                    let down_ev =
+                        Self::synthetic_gamepad_button_event(gb.which, wheel_button, true);
                     if let Some((streaming, _)) = self.streaming.as_mut() {
                         streaming.handle(&down_ev, self.window, self.renderer, &mut self.pads);
                     }
@@ -3273,6 +3388,7 @@ impl App {
                 id,
                 keys: Some(keys),
             } => shortcuts::Shortcut {
+                steps: vec![],
                 id: id.to_owned(),
                 name: String::new(),
                 keys: keys.iter().map(|key| (*key).to_owned()).collect(),
@@ -3309,17 +3425,16 @@ impl App {
         ) {
             return;
         }
+        if let Some(page) = control_center::wheel_page(id) {
+            s.toggle_menu(self.window, &mut self.pads);
+            self.overlay.menu.page = page;
+            s.needs_redraw = true;
+            return;
+        }
         match id {
-            "shortcuts" => {
-                s.toggle_menu(self.window, &mut self.pads);
-                self.overlay.menu.page = stream_menu::Page::Shortcuts;
-            }
             "bitrate" => {
                 s.toggle_menu(self.window, &mut self.pads);
-                self.overlay.menu.select(
-                    &self.gui.ctx,
-                    nightjar_policy::control_center::Module::Picture,
-                );
+                self.overlay.menu.tune(&self.gui.ctx);
             }
             "native_page" => {
                 s.toggle_menu(self.window, &mut self.pads);
@@ -4504,7 +4619,16 @@ const KMS_CAPTURE_UNSUPPORTED_MSG: &str =
 /// Whether Start may be withheld for a radial-wheel hold: disabled when the feature is off or
 /// when another non-Start button is already held while `Idle` (so Select+Start / Select+LB+RB+Start
 /// chords pass straight through immediately).
-pub(crate) fn radial_allow_start_hold(
+pub(crate) fn radial_wheel_sdl_button(
+    choice: nightjar_policy::radial_wheel::HoldButton,
+) -> SDL_GamepadButton {
+    match choice {
+        nightjar_policy::radial_wheel::HoldButton::Start => SDL_GAMEPAD_BUTTON_START,
+        nightjar_policy::radial_wheel::HoldButton::Guide => SDL_GAMEPAD_BUTTON_GUIDE,
+    }
+}
+
+fn radial_allow_start_hold(
     enabled: bool,
     phase: nightjar_policy::radial_wheel::Phase,
     other_button_held: bool,
@@ -6605,6 +6729,22 @@ mod pc_keyboard_routing_tests {
         assert!(!radial_is_cancel_button(SDL_GAMEPAD_BUTTON_EAST, true));
         assert!(radial_is_cancel_button(SDL_GAMEPAD_BUTTON_BACK, false));
         assert!(radial_is_cancel_button(SDL_GAMEPAD_BUTTON_BACK, true));
+    }
+
+    #[test]
+    fn radial_wheel_button_selects_start_or_guide_and_suppresses_guide_menu_hold() {
+        use nightjar_policy::radial_wheel::{HoldButton, suppresses_guide_menu_hold};
+        assert_eq!(
+            radial_wheel_sdl_button(HoldButton::Start).0,
+            SDL_GAMEPAD_BUTTON_START.0
+        );
+        assert_eq!(
+            radial_wheel_sdl_button(HoldButton::Guide).0,
+            SDL_GAMEPAD_BUTTON_GUIDE.0
+        );
+        assert!(!suppresses_guide_menu_hold(true, HoldButton::Start));
+        assert!(suppresses_guide_menu_hold(true, HoldButton::Guide));
+        assert!(!suppresses_guide_menu_hold(false, HoldButton::Guide));
     }
 
     #[test]

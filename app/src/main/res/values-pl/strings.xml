@@ -70,7 +70,7 @@
     <string name="conn_starting">Uruchamianie</string>
     <string name="conn_error_title">Nie udało się połączyć</string>
     <string name="conn_terminated_title">Strumień zakończony</string>
-    <string name="ip_hint">Adres IP lub nazwa komputera</string>
+    <string name="ip_hint">Adres IP lub nazwa (także Tailscale)</string>
     <string name="searching_pc">Wyszukiwanie komputerów…</string>
     <string name="yes">Tak</string>
     <string name="lost_connection">Utracono połączenie z komputerem</string>
@@ -101,6 +101,10 @@
     <string name="applist_menu_cancel">Anuluj</string>
     <string name="applist_menu_details">Pokaż szczegóły</string>
     <string name="applist_menu_scut">Utwórz skrót</string>
+    <string name="hide_device">Ukryj urządzenie</string>
+    <string name="unhide_device">Odkryj urządzenie</string>
+    <string name="show_hidden_devices">Pokaż ukryte (%1$d)</string>
+    <string name="show_fewer_devices">Pokaż mniej (%1$d)</string>
     <string name="applist_menu_hide_app">Ukryj grę</string>
     <string name="applist_quit_app">Zamykanie</string>
     <string name="applist_quit_success">Zamknięto</string>
@@ -397,6 +401,13 @@
     <string name="keyboard_shortcuts_save">Zapisz</string>
     <string name="keyboard_shortcuts_delete">Usuń</string>
     <string name="keyboard_shortcuts_name">Nazwa przycisku</string>
+    <string name="macro_add">Dodaj krok</string>
+    <string name="macro_remove">Usuń krok</string>
+    <string name="macro_step">Krok %1$d</string>
+    <string name="macro_hold">Przytrzymanie (ms)</string>
+    <string name="macro_wait">Przerwa (ms)</string>
+    <string name="macro_limits">Ustaw 1–16 kroków, przytrzymanie 10–5000 ms i przerwę 0–10000 ms, łącznie do 30 s.</string>
+    <string name="macro_hotkeys">Ctrl + Alt + Shift + 1–9 uruchamia pierwszych dziewięć makr w kolejności z listy. Zamiast cyfry użyj 0, aby zatrzymać makro.</string>
     <string name="keyboard_shortcuts_chord">Klawisze, np. CTRL + C</string>
     <string name="keyboard_shortcuts_invalid">Wpisz nazwę i 1–8 obsługiwanych klawiszy bez powtórzeń.</string>
     <string name="keyboard_shortcuts_import">Importuj skróty</string>
@@ -1198,4 +1209,17 @@
     <string name="wake_relay_host_running">Działa w tle.</string>
     <string name="wake_relay_host_paused">Wstrzymano podczas strumieniowania.</string>
     <string name="wake_relay_host_turn_off">Wyłącz</string>
+    <string name="title_custom_decoder_flags">Własne flagi dekodera</string>
+    <string name="summary_custom_decoder_flags">Wysyła dodatkowe klucze Android MediaFormat do sprzętowego dekodera wideo przed konfiguracją, zastępując wbudowane flagi niskiego opóźnienia i producenta. Błędne wartości mogą zwiększyć opóźnienie, zepsuć HDR lub uniemożliwić dekodowanie; zostaw puste, chyba że sprawdzasz konkretne klucze.</string>
+    <string name="custom_decoder_flags_dialog_help">Wysyła dodatkowe klucze Android MediaFormat do sprzętowego dekodera wideo przed konfiguracją, zastępując flagi niskiego opóźnienia i producenta w Nightjar. Błędne klucze lub wartości mogą zwiększyć opóźnienie, zepsuć HDR lub uniemożliwić dekodowanie; zostaw puste, chyba że sprawdzasz konkretne klucze.\n\nJeden wpis na linię (lub rozdzielony przecinkiem/średnikiem):\n• key=value (liczba całkowita, dziesiętna, long z L lub tekst)\n• -key, aby usunąć flagę\n• # komentarz</string>
+    <string name="custom_decoder_flags_none">Wyłączone</string>
+    <string name="custom_decoder_flags_count">Flagi: %1$d</string>
+    <string name="custom_decoder_flags_with_invalid">%1$s (pominięto: %2$d)</string>
+    <string name="custom_decoder_flags_clear">Wyczyść</string>
+    <string name="custom_decoder_flags_invalid">Nieprawidłowy wpis: %1$s</string>
+    <string name="custom_decoder_flags_dropped_notice">Dekoder odrzucił własne flagi dekodera, więc Nightjar uruchomił się bez nich.</string>
+    <string name="perf_overlay_custom_decoder_flags">Własne flagi dekodera: %1$s</string>
+    <string name="perf_overlay_custom_decoder_flags_dropped">Własne flagi dekodera: pominięto (odrzucone przez dekoder)</string>
+    <string name="title_hdr_window_color_mode">Tryb kolorów HDR okna</string>
+    <string name="summary_hdr_window_color_mode">Prosi Androida 14+ o okno HDR podczas strumieniowania HDR; może zwiększyć obciążenie kompozycji GPU lub wpłynąć na jasność nakładek. Pozostaw wyłączone, chyba że HDR wygląda na wyblakły lub ciemny.</string>
 </resources>

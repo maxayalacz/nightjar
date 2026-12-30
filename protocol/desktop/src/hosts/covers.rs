@@ -33,7 +33,7 @@ pub(super) const HERO_ART_CAP: usize = 8;
 
 #[cfg(test)]
 pub use nightjar_desktop_ui::hosts_model::cover_used;
-pub use nightjar_desktop_ui::hosts_model::covers_noted;
+use nightjar_desktop_ui::hosts_model::stamp_covers;
 
 impl Hosts {
     /// As [`Self::spawn`], for a cover: on one of the few threads covers load on.
@@ -225,10 +225,7 @@ impl Hosts {
     /// the cover textures hold more than their budget, the ones longest off screen are given up.
     pub fn covers_shown(&mut self, ctx: &egui::Context, store: &Store) {
         self.art_frame += 1;
-        let used = covers_noted(ctx);
-        for texture in used {
-            self.art_used.insert(texture, self.art_frame);
-        }
+        stamp_covers(ctx, &mut self.art_used, self.art_frame);
         let scale = ctx.pixels_per_point();
         let grew = scale > self.art_scale;
         self.art_scale = scale;
@@ -250,6 +247,8 @@ impl Hosts {
                     }
                 }
             }
+            // Replaced textures and removed PCs need neither a stamp nor an ambient copy.
+            self.art_used.retain(|texture, _| live.contains(texture));
             crate::ambient::retain_covers(ctx, |id| live.contains(&id));
         }
     }
@@ -318,6 +317,17 @@ impl Hosts {
     /// screen first, and never one that was drawn or asked for in the frame just shown, so a
     /// cover on screen cannot be dropped and loaded in turns.
     pub(super) fn drop_covers(&mut self, budget: usize) {
+        self.trim_art(budget, HERO_ART_CAP);
+    }
+
+    /// Keep the last launcher page ready for Back. Offscreen artwork competes with
+    /// VideoToolbox surfaces and Metal render targets for the same memory on Apple TV.
+    #[cfg(any(target_os = "tvos", test))]
+    pub(crate) fn trim_for_tv_stream(&mut self) {
+        self.trim_art(0, 0);
+    }
+
+    fn trim_art(&mut self, budget: usize, hero_cap: usize) {
         // The demo's covers are drawn into textures and have no file to come back from.
         if cfg!(feature = "demo-library") {
             return;
@@ -328,13 +338,14 @@ impl Hosts {
         for (at, host) in self.list.iter().enumerate() {
             for (&app, art) in host.art.iter() {
                 if let Art::Ready(texture) = art {
-                    held += texture.byte_size();
+                    let bytes = texture.byte_size();
+                    held += bytes;
                     covers.push((
                         self.art_used.get(&texture.id()).copied().unwrap_or(0),
                         at,
                         app,
                         texture.id(),
-                        texture.byte_size(),
+                        bytes,
                     ));
                 }
             }
@@ -349,13 +360,6 @@ impl Hosts {
                 }
             }
         }
-        // The textures that are gone (dropped here, replaced, their PC removed) need no stamp.
-        let live: std::collections::HashSet<egui::TextureId> = covers
-            .iter()
-            .map(|cover| cover.3)
-            .chain(heroes.iter().map(|hero| hero.3))
-            .collect();
-        self.art_used.retain(|texture, _| live.contains(texture));
         if held > budget {
             covers.sort_unstable_by_key(|&(used, at, app, ..)| (used, at, app));
             for (used, at, app, texture, bytes) in covers {
@@ -369,11 +373,11 @@ impl Hosts {
                 held -= bytes;
             }
         }
-        if heroes.len() > HERO_ART_CAP {
+        if heroes.len() > hero_cap {
             let mut live_heroes = heroes.len();
             heroes.sort_unstable_by_key(|&(used, at, app, _)| (used, at, app));
             for (used, at, app, texture) in heroes {
-                if live_heroes <= HERO_ART_CAP || used >= self.art_frame {
+                if live_heroes <= hero_cap || used >= self.art_frame {
                     break;
                 }
                 let host = &mut self.list[at];
@@ -543,8 +547,11 @@ pub(super) fn prepare_cover(image: egui::ColorImage, scale: f32) -> PreparedArt 
 
 /// Converts an already-decoded [`image::DynamicImage`] to [`egui::ColorImage`] without re-decoding.
 pub(super) fn color_image(decoded: image::DynamicImage) -> egui::ColorImage {
-    let image = decoded.to_rgba8();
-    let size = [image.width() as usize, image.height() as usize];
+    let size = [decoded.width() as usize, decoded.height() as usize];
+    if let image::DynamicImage::ImageRgb8(rgb) = decoded {
+        return egui::ColorImage::from_rgb(size, rgb.as_raw());
+    }
+    let image = decoded.into_rgba8();
     egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw())
 }
 

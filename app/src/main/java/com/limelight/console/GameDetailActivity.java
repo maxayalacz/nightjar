@@ -2,6 +2,7 @@ package com.limelight.console;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ShortcutInfo;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -33,6 +34,7 @@ import com.limelight.utils.UiHelper;
 import org.json.JSONObject;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -74,6 +76,12 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
         thread.setDaemon(true);
         return thread;
     });
+    /** Makes shortcuts, one at a time: a read of the PC can hold {@link #worker} for seconds. It has no thread until the first. */
+    private final ExecutorService shortcuts = Executors.newSingleThreadExecutor(r -> {
+        Thread thread = new Thread(r, "console-shortcut");
+        thread.setDaemon(true);
+        return thread;
+    });
     private final GameDetailView views = new GameDetailView(this);
     private final GameDetailOpenPlay openPlay = new GameDetailOpenPlay(this, handler);
     private final PictureSheet pictures = new PictureSheet(this, new PictureSheet.Screen() {
@@ -94,6 +102,10 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
     String titleExtra;
     String hostNameExtra;
     private int generation;
+    /** Counts what ends a pressed Create shortcut: a pause, another game, a removed PC. */
+    private int shortcutGeneration;
+    /** A Create shortcut of this {@link #shortcutGeneration} is still on its way to the launcher. */
+    private boolean shortcutPending;
     /** When the page first came to the front, in the time of input events; 0 before that. */
     private long shownAt;
     /** When a finger last left the page, or 0: the button or the pull that closes it. */
@@ -124,6 +136,8 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
     String stableId;
     /** The UUID a start from the PC's app list knows {@link #model}'s game by, or "": a native library entry has none. */
     String listedUuid = "";
+    /** {@link #model}'s entry in the PC's app list, read with it off the UI thread, or null: its library has the game or no list does. */
+    NvApp listedApp;
     /** {@link #model} comes from a finished read of the PC, not from what was saved or a poll's redraw of it. */
     boolean modelLive;
 
@@ -361,6 +375,7 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
     @Override
     protected void onPause() {
         shown = false;
+        cancelShortcut();
         CoverGlide.end(this);
         wakePressedOnHome = false;
         openPlay.onPause();
@@ -396,6 +411,8 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
 
     @Override
     protected void onDestroy() {
+        cancelShortcut();
+        shortcuts.shutdownNow();
         views.destroy();
         com.limelight.utils.Dialog.closeDialogs(this);
         handler.removeCallbacksAndMessages(null);
@@ -422,6 +439,8 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
             generation++;
             drawn.forget();
             loadedSignature = null;
+            listedApp = null;
+            cancelShortcut();
             clips.clear();
             if (model != null) views.pcRemoved();
             return;
@@ -615,13 +634,17 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
         GameDetailModel next = modelOf(snapshot, computer, online, nativeHost, control);
         String listed = next.source == null ? ""
                 : new com.limelight.nativeapi.CachedAppListSource(getCacheDir()).uuidOf(computer, next.source.installId, next.appId);
+        NvApp inList = next.source == null
+                ? GameShortcut.listed(this, computer, shortcutApp(next)) : null;
         runOnUiThread(() -> {
             if (mine != generation || !shown || isFinishing() || isDestroyed()
                     || !HostFeed.samePc(computer, currentHost())) {
                 return;
             }
+            if (model != null && !GameAction.sameApp(shortcutApp(model), shortcutApp(next))) cancelShortcut();
             model = next;
             listedUuid = listed;
+            listedApp = inList;
             com.limelight.preferences.AppStreamSettings.adoptIdOnly(this, hostUuid, listed, next.appId);
             com.limelight.preferences.AppQuitOnLeave.adoptIdOnly(this, hostUuid, listed, next.appId);
             modelLive = live;
@@ -674,6 +697,53 @@ public class GameDetailActivity extends NightjarActivity implements HostFeed.Lis
         if (heldNow != laidOutFor) followTurnSoon();
         views.render(m, computer);
         if (!quiet()) clips.load(m, computer);
+    }
+
+    /** The game a shortcut to the page of {@code m} starts. */
+    NvApp shortcutApp(GameDetailModel m) {
+        NvApp app = CoverLoaders.appOf(m.title, m.appId, m.source);
+        if (m.source == null && !stableId.isEmpty()) app.setAppUuid(stableId);
+        return app;
+    }
+
+    /**
+     * Create shortcut. The PC's app list may have changed after the page was drawn, so the game is looked up there once
+     * more. A second press while that runs does nothing, and the page is not held by it.
+     */
+    void createShortcut(ComputerDetails pc) {
+        if (shortcutPending || !shown || model == null) return;
+        shortcutPending = true;
+        final int mine = shortcutGeneration;
+        ComputerDetails latest = currentHost();
+        final ComputerDetails asked = new ComputerDetails(HostFeed.samePc(pc, latest) ? latest : pc);
+        final NvApp app = shortcutApp(model);
+        final ConsoleSnapshot.Source source = model.source;
+        final Context context = getApplicationContext();
+        final Handler ui = handler;
+        final WeakReference<GameDetailActivity> page = new WeakReference<>(this);
+        shortcuts.execute(() -> {
+            ShortcutInfo shortcut = GameShortcut.prepare(context, asked, app, source);
+            ui.post(() -> {
+                GameDetailActivity open = page.get();
+                if (open != null) open.askForShortcut(mine, asked, app, shortcut);
+            });
+        });
+    }
+
+    private void askForShortcut(int mine, ComputerDetails asked, NvApp app, ShortcutInfo shortcut) {
+        if (mine != shortcutGeneration) return;
+        shortcutPending = false;
+        ComputerDetails current = currentHost();
+        if (!shown || isFinishing() || isDestroyed() || !HostFeed.samePc(asked, current)
+                || model == null || !GameAction.sameApp(app, shortcutApp(model))) return;
+        // The PC may have taken the permission away meanwhile: this asks for it again.
+        GameShortcut.ask(this, current, shortcut);
+    }
+
+    /** What a Create shortcut under way finds is no longer wanted. */
+    private void cancelShortcut() {
+        shortcutGeneration++;
+        shortcutPending = false;
     }
 
     static boolean offersQuitOnLeave(GameDetailModel m, ComputerDetails computer) {

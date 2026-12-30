@@ -70,7 +70,7 @@
     <string name="conn_starting">Đang bắt đầu</string>
     <string name="conn_error_title">Không thể kết nối</string>
     <string name="conn_terminated_title">Đã kết thúc stream</string>
-    <string name="ip_hint">Địa chỉ IP hoặc tên PC</string>
+    <string name="ip_hint">Địa chỉ IP hoặc tên (kể cả Tailscale)</string>
     <string name="searching_pc">Đang tìm PC…</string>
     <string name="yes">Có</string>
     <string name="lost_connection">Mất kết nối với PC</string>
@@ -101,6 +101,10 @@
     <string name="applist_menu_cancel">Hủy</string>
     <string name="applist_menu_details">Xem chi tiết</string>
     <string name="applist_menu_scut">Tạo lối tắt</string>
+    <string name="hide_device">Ẩn thiết bị</string>
+    <string name="unhide_device">Bỏ ẩn thiết bị</string>
+    <string name="show_hidden_devices">Hiện thiết bị đã ẩn (%1$d)</string>
+    <string name="show_fewer_devices">Hiện ít hơn (%1$d)</string>
     <string name="applist_menu_hide_app">Ẩn trò chơi</string>
     <string name="applist_quit_app">Đang thoát</string>
     <string name="applist_quit_success">Thoát thành công</string>
@@ -397,6 +401,13 @@
     <string name="keyboard_shortcuts_save">Lưu</string>
     <string name="keyboard_shortcuts_delete">Xóa</string>
     <string name="keyboard_shortcuts_name">Tên nút</string>
+    <string name="macro_add">Thêm bước</string>
+    <string name="macro_remove">Xóa bước</string>
+    <string name="macro_step">Bước %1$d</string>
+    <string name="macro_hold">Giữ (ms)</string>
+    <string name="macro_wait">Chờ (ms)</string>
+    <string name="macro_limits">Dùng 1–16 bước, giữ 10–5000 ms, chờ 0–10000 ms, tổng cộng tối đa 30 giây.</string>
+    <string name="macro_hotkeys">Ctrl + Alt + Shift + 1–9 chạy chín macro đầu tiên theo thứ tự danh sách. Dùng số 0 để dừng.</string>
     <string name="keyboard_shortcuts_chord">Phím, ví dụ CTRL + C</string>
     <string name="keyboard_shortcuts_invalid">Nhập tên và 1–8 phím được hỗ trợ, không trùng lặp.</string>
     <string name="keyboard_shortcuts_import">Nhập phím tắt</string>
@@ -1192,4 +1203,17 @@
     <string name="wake_relay_host_running">Đang chạy ở chế độ nền.</string>
     <string name="wake_relay_host_paused">Đã tạm dừng khi đang phát.</string>
     <string name="wake_relay_host_turn_off">Tắt</string>
+    <string name="title_custom_decoder_flags">Cờ bộ giải mã tùy chỉnh</string>
+    <string name="summary_custom_decoder_flags">Gửi thêm khóa Android MediaFormat tới bộ giải mã video phần cứng trước khi thiết lập, ghi đè cờ độ trễ thấp tích hợp và cờ của hãng. Giá trị sai có thể tăng độ trễ, làm hỏng HDR hoặc ngăn giải mã; hãy để trống trừ khi cần kiểm tra khóa cụ thể.</string>
+    <string name="custom_decoder_flags_dialog_help">Gửi thêm khóa Android MediaFormat tới bộ giải mã video phần cứng trước khi thiết lập, ghi đè cờ độ trễ thấp và cờ của hãng từ Nightjar. Khóa hoặc giá trị sai có thể tăng độ trễ, làm hỏng HDR hoặc ngăn giải mã; hãy để trống trừ khi cần kiểm tra khóa cụ thể.\n\nMỗi mục một dòng (hoặc ngăn cách bằng dấu phẩy/chấm phẩy):\n• key=value (số nguyên, số thập phân, long có L hoặc văn bản)\n• -key để gỡ bỏ một cờ\n• # chú thích</string>
+    <string name="custom_decoder_flags_none">Tắt</string>
+    <string name="custom_decoder_flags_count">%1$d cờ</string>
+    <string name="custom_decoder_flags_with_invalid">%1$s (bỏ qua %2$d)</string>
+    <string name="custom_decoder_flags_clear">Xóa</string>
+    <string name="custom_decoder_flags_invalid">Mục không hợp lệ: %1$s</string>
+    <string name="custom_decoder_flags_dropped_notice">Bộ giải mã đã từ chối cờ tùy chỉnh của bạn nên Nightjar đã khởi chạy mà không dùng chúng.</string>
+    <string name="perf_overlay_custom_decoder_flags">Cờ bộ giải mã tùy chỉnh: %1$s</string>
+    <string name="perf_overlay_custom_decoder_flags_dropped">Cờ bộ giải mã tùy chỉnh: đã bỏ qua (bộ giải mã từ chối)</string>
+    <string name="title_hdr_window_color_mode">Chế độ màu HDR cửa sổ</string>
+    <string name="summary_hdr_window_color_mode">Yêu cầu Android 14+ dùng cửa sổ HDR khi phát HDR; có thể tăng tải ghép hình GPU hoặc ảnh hưởng độ sáng lớp phủ. Hãy để tắt trừ khi HDR bị nhợt nhạt hoặc tối.</string>
 </resources>

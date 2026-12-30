@@ -70,6 +70,7 @@ final class PreferenceMigrations {
                 .remove(ENABLE_HDR_PREF_STRING)
                 .remove(ENABLE_SDR10_PREF_STRING)
                 .remove(HdrFormatChoice.PREF_KEY)
+                .remove(HDR_WINDOW_COLOR_MODE_PREF_STRING)
                 .remove(DEBUG_HDR_HLG_ONLY_PREF_STRING)
                 .remove(UNLOCK_FPS_STRING)
                 .remove(FULL_RANGE_PREF_STRING)
@@ -95,6 +96,7 @@ final class PreferenceMigrations {
                 .remove(HEVC_LOW_LATENCY_MODE_PREF_STRING)
                 .remove(DISABLE_HEVC_LOW_LATENCY_PREF_STRING)
                 .remove(PreferenceConfiguration.AV1_LOW_LATENCY_MODE_PREF_STRING)
+                .remove(PreferenceConfiguration.CUSTOM_DECODER_FLAGS_PREF_STRING)
                 .putBoolean(PHONE_PERFORMANCE_HINTS_PREF_STRING, false)
                 .remove(DECODER_CPU_WARMUP_PREF_STRING)
                 .apply();

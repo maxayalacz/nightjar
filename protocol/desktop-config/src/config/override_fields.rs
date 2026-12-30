@@ -250,6 +250,7 @@ settings_fields!(
     plain stream_menu_buttons,
     plain client_command_start,
     plain client_command_end,
+    plain gamepad_radial_wheel_button,
     plain radial_wheel_slots,
     plain analog_scrolling,
     plain mouse_emulation_sensitivity,
@@ -310,6 +311,7 @@ settings_fields!(
     plain audio_haptics_target,
     plain audio_haptics_intensity,
     plain mobile_bitrate_kbps,
+    plain hdr_white_nits,
     plain work_shortcut_mode,
     ;
     bool hdr,
@@ -350,12 +352,10 @@ settings_fields!(
     bool gamepad_radial_wheel,
     bool mouse_fixed_step,
     bool gamepad_touchpad_as_mouse,
-    bool disable_rumble,
     bool background_controllers,
     bool microphone,
     bool mic_noise_suppression,
     bool mic_auto_gain,
-    bool cursor_shapes,
     bool hide_connection_warnings,
     bool client_command_wait,
     bool stream_tips,
@@ -418,7 +418,6 @@ settings_fields!(
     bool mcp_computer_use_enabled,
     bool mcp_troubleshooting_enabled,
     bool mcp_require_session_approval,
-    bool mcp_spectator_virtual_display,
     ;
 );
 

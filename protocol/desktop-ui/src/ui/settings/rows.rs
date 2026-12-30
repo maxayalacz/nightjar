@@ -98,7 +98,7 @@ pub(super) fn start_screen_name(screen: StartScreen, game: Option<&str>) -> Stri
 }
 
 /// How long Guide is held to open the stream menu, as the settings show it: Off, or "1.5 s".
-pub(super) fn guide_hold_name(ms: u32) -> String {
+pub(in crate::ui) fn guide_hold_name(ms: u32) -> String {
     if ms == 0 {
         return tr("Off").to_owned();
     }
@@ -256,7 +256,7 @@ pub(in crate::ui) fn value_text_for(
         "gamepad_quit_combo" => style.quit_combo(s.gamepad_quit_combo),
         "gamepad_menu_combo" => menu_combo_name(s.gamepad_menu_combo, style),
         "gyro_button" => gyro_button_name(s.gyro_button).to_owned(),
-        "disable_rumble" | "rumble_feel" => vibration_name(vibration_choice(s)).to_owned(),
+        "rumble_feel" => tr(crate::config::rumble_feel_label(s.rumble_feel)).to_owned(),
         "client_command_start" if !s.client_command_start.is_empty() => {
             s.client_command_start.clone()
         }
@@ -269,6 +269,10 @@ pub(in crate::ui) fn value_text_for(
             .map(|(key, id)| format!("{}: {}", key.cap(), stream_menu_button_name(Some(id))))
             .collect::<Vec<_>>()
             .join(", "),
+        "gamepad_radial_wheel_button" => tr(crate::config::radial_wheel_button_label(
+            s.gamepad_radial_wheel_button,
+        ))
+        .to_owned(),
         "radial_wheel_slots" if s.radial_wheel_slots.is_empty() => tr("Default").to_owned(),
         "radial_wheel_slots" => tr("Custom").to_owned(),
         "analog_scrolling" => scrolling_name(s.analog_scrolling).to_owned(),
@@ -337,6 +341,7 @@ pub(in crate::ui) fn value_text_for(
         "touch_mode" => tr(super::ios::touch_mode_name(s.touch_mode)).to_owned(),
         "three_finger_tap" => tr(super::ios::finger_tap_name(s.three_finger_tap)).to_owned(),
         "four_finger_tap" => tr(super::ios::finger_tap_name(s.four_finger_tap)).to_owned(),
+        "hdr_white_nits" => trf("{} nits", &[&s.hdr_white_nits]),
         "osc_opacity" => format!("{}%", s.osc_opacity),
         "osc_scale" => format!("{}%", s.osc_scale),
         "osc_stick_mode" => tr(super::ios::osc_stick_mode_name(s.osc_stick_mode)).to_owned(),
@@ -508,10 +513,13 @@ pub(in crate::ui) const ANDROID_KEYS: &[(&str, &str)] = &[
     ("trigger_deadzone", "seekbar_trigger_deadzone"),
     ("controller_motion", "checkbox_gamepad_motion_sensors"),
     ("gyro_button", "list_gyro_button"),
-    ("disable_rumble", "list_rumble_feel"),
     ("rumble_feel", "list_rumble_feel"),
     ("controller_mouse", "checkbox_mouse_emulation"),
     ("gamepad_radial_wheel", "gamepad_radial_wheel"),
+    (
+        "gamepad_radial_wheel_button",
+        "list_gamepad_radial_wheel_button",
+    ),
     ("radial_wheel_slots", "radial_wheel_places"),
     ("analog_scrolling", "analog_scrolling"),
     ("mouse_fixed_step", "checkbox_mouse_emulation_fixed_step"),
@@ -559,7 +567,7 @@ pub(in crate::ui) const ANDROID_KEYS: &[(&str, &str)] = &[
     ("mic_gain", "seekbar_mic_gain"),
     ("mute_audio", "checkbox_mute_audio"),
     ("mute_on_focus_loss", "checkbox_mute_on_focus_loss"),
-    ("audio_passthrough", "checkbox_audio_passthrough"),
+    ("audio_passthrough", "list_audio_passthrough_format"),
     // Streaming
     ("overlay", "checkbox_enable_perf_overlay"),
     ("overlay_position", "performance_overlay_position"),
@@ -718,6 +726,13 @@ pub(super) fn scope_keys<'a>(keys: &'a [&'static str]) -> &'a [&'static str] {
     }
 }
 
+/// An advisory applies to one row. A parent blocks its entire group until `always`.
+#[derive(Clone)]
+pub(super) struct Idle {
+    pub(super) reason: String,
+    pub(super) parent: Option<(&'static str, &'static str)>,
+}
+
 /// The settings page's rows as it draws them: the open section's while browsing, every row the
 /// search finds while searching, each section's and group's heading over its first row drawn.
 pub(in crate::ui) struct Rows<'a> {
@@ -754,6 +769,13 @@ pub(in crate::ui) struct Rows<'a> {
     pub(super) actions: Vec<(Id, Id)>,
     /// On the page of the essential settings, the rows of this pass over the sections.
     pub(super) only: &'static [&'static str],
+    /// The Controller section draws its rows twice: those of the part chosen on the picture (true)
+    /// right below it, then all the others.
+    pub(super) part: Option<(&'static [&'static str], bool)>,
+    /// The next row's control is this line of stops, as wide as the row.
+    pub(super) line: Option<super::pacing_stops::Line>,
+    /// The row drawn last, for the arrow keys' way to it and from it (`walk`).
+    pub(super) above: Option<RowSpot>,
     /// Rows drawn, per section.
     pub(super) found: [usize; SECTION_COUNT],
     /// On a TV, whose rows for the desktop alone are left out (`super::tv`).
@@ -799,7 +821,7 @@ pub(in crate::ui) struct Rows<'a> {
     pub(super) room: f32,
     /// Why the next row does nothing now (`applies`): it is left out while it holds its default,
     /// and search finds it with this reason. `held` says an action row holds a value of its own.
-    pub(super) idle: Option<String>,
+    pub(super) idle: Option<Idle>,
     pub(super) held: bool,
     /// When set for the next row, a click on Reset sets `reset_clicked` instead of resetting only
     /// the row's own keys (used by Recommended's `simple_*` rows and individual stream buttons).
@@ -828,6 +850,33 @@ pub(super) struct FoldRow {
     rect: Rect,
     response: Response,
     open: bool,
+}
+
+/// Where a drawn row's targets are, for the arrow keys.
+#[derive(Clone, Copy)]
+pub(super) struct RowSpot {
+    pub(super) control: Id,
+    /// The control's place; of a line, all its stops'.
+    pub(super) rect: Rect,
+    /// Where Down comes onto the row and where Up does: its control, or the ends of an upright line.
+    pub(super) ends: [Id; 2],
+    /// The row's "Show details".
+    pub(super) details: Option<Id>,
+    pub(super) line: bool,
+    /// The control is the link to the row that turns this one on.
+    pub(super) link: bool,
+}
+
+/// Where `focused` stands on the page `ui` draws, not in a list over it.
+pub(super) fn focus_rect(ui: &Ui, focused: Id) -> Option<Rect> {
+    // As in `row::focus_in_row`: `read_response` could take the focus.
+    ui.ctx().viewport(|v| {
+        let widgets = [&v.this_pass.widgets, &v.prev_pass.widgets];
+        let found = widgets.into_iter().find_map(|w| w.get(focused));
+        found
+            .filter(|r| r.layer_id == ui.layer_id())
+            .map(|r| r.rect)
+    })
 }
 
 impl Rows<'_> {
@@ -875,9 +924,79 @@ impl Rows<'_> {
         self.open == QUICK_SETTINGS && !self.listing()
     }
 
+    /// Up and Down between `row`, just drawn, and the one above it. egui looks for the nearest target
+    /// straight ahead, and from a line of stops, a "Show details" or a link on the left the next row's
+    /// control on the right is none: it would pass that row by. Within an upright line egui's way from
+    /// stop to stop is the right one.
+    pub(super) fn walk(&mut self, ui: &Ui, row: RowSpot) {
+        let above = self.above.replace(row);
+        let ctx = ui.ctx();
+        let pressed = |key| ctx.input(|i| i.modifiers.is_none() && i.key_pressed(key));
+        let (key, down) = if pressed(Key::ArrowDown) {
+            (Key::ArrowDown, true)
+        } else if pressed(Key::ArrowUp) {
+            (Key::ArrowUp, false)
+        } else {
+            return;
+        };
+        let Some(focused) = ctx.memory(|m| m.focused()) else {
+            return;
+        };
+        // On the stop of `line` that nothing of it lies beyond: any where they stand side by side.
+        let leaves = |line: RowSpot| {
+            line.line
+                && focus_rect(ui, focused).is_some_and(|at| {
+                    line.rect.contains(at.center())
+                        && if down {
+                            at.bottom() > line.rect.bottom() - 1.0
+                        } else {
+                            at.top() < line.rect.top() + 1.0
+                        }
+                })
+        };
+        let within = if down {
+            row.details.filter(|_| leaves(row))
+        } else {
+            (row.line && row.details == Some(focused)).then_some(row.ends[1])
+        };
+        let to = within.or_else(|| {
+            let above = above?;
+            let link = row.link || above.link;
+            if down {
+                let from_details = above.details == Some(focused);
+                let past = above.details.is_none() && leaves(above);
+                let onto = (row.line || link) && focused == above.control && !above.line;
+                (from_details || past || onto).then_some(row.ends[0])
+            } else {
+                let onto = (above.line || link) && focused == row.control && !row.line;
+                let past = above.details.is_none() && leaves(row);
+                (onto || past).then_some(above.ends[1])
+            }
+        });
+        if let Some(to) = to {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+            // egui's own move is cancelled.
+            ctx.memory_mut(|m| {
+                m.move_focus(egui::FocusDirection::None);
+                m.request_focus(to);
+            });
+            ctx.request_repaint();
+        }
+    }
+
     /// Whether this pass over the sections leaves the row `id` to another one.
     pub(super) fn elsewhere(&self, id: &str) -> bool {
         self.essentials() && !self.only.contains(&id)
+            || self
+                .part
+                .is_some_and(|(keys, chosen)| keys.contains(&id) != chosen)
+    }
+
+    /// Whether these are the rows of the part chosen on the controller's picture. All of them show, as
+    /// the part is their heading: none waits behind the fold, and the groups they come from say
+    /// nothing here.
+    pub(super) fn of_part(&self) -> bool {
+        self.part.is_some_and(|(_, chosen)| chosen)
     }
 
     /// Starts `title`'s rows.
@@ -912,6 +1031,33 @@ impl Rows<'_> {
 
     pub(super) fn always(&mut self) {
         self.shown = true;
+        self.idle = None;
+    }
+
+    /// Like `when`, but search and saved values still show the children, with a link to the
+    /// first unmet parent. Device and scope exclusions still go through `accepts`.
+    pub(super) fn requires(
+        &mut self,
+        active: bool,
+        key: &'static str,
+        label: &'static str,
+        reason: impl FnOnce() -> String,
+    ) {
+        if !active && self.idle.is_none() {
+            self.idle = Some(Idle {
+                parent: Some((key, label)),
+                reason: reason(),
+            });
+        }
+    }
+
+    /// Only the one-row advisory is consumed. A parent can have several children.
+    pub(super) fn row_reason(&mut self) -> Option<Idle> {
+        if self.idle.as_ref()?.parent.is_some() {
+            self.idle.clone()
+        } else {
+            self.idle.take()
+        }
     }
 
     /// The next row is the action `id`.
@@ -970,7 +1116,12 @@ impl Rows<'_> {
     /// The main settings alone decide, as on Android: for a PC, game or profile whose own choice
     /// makes the row act, search opens it.
     pub(super) fn applies(&mut self, applies: bool, reason: impl FnOnce() -> String) {
-        self.idle = (!applies).then(reason);
+        if self.idle.as_ref().is_none_or(|idle| idle.parent.is_none()) {
+            self.idle = (!applies).then(|| Idle {
+                parent: None,
+                reason: reason(),
+            });
+        }
     }
 
     /// The next row is never left out, since a running stream can make it act without its page
@@ -989,17 +1140,15 @@ impl Rows<'_> {
             && page_offers(self.screen, id)
             && !(nightjar_policy::client_commands::is_key(id) && !self.commands_offered)
             // A section the TV leaves out of its list has no rows for the search to find either.
-            && !(self.tv && (super::tv::hides(id) || super::tv::hides_section(self.section)))
+            && !(self.tv && (super::tv::hides_for(self.apple_tv, id) || super::tv::hides_section(self.apple_tv, self.section)))
             && !(self.ios && super::ios::hides(id))
             && (self.apple_tv || !super::tv::is_apple_tv_only(id))
             && (self.ios
                 || !super::ios::is_ios_only(id)
+                || super::tv::shares_with_ios(self.apple_tv, id)
                 || super::finger_tap_rows::here(id, self.touch_screen))
-            && if self.essentials() {
-                !self.elsewhere(id)
-            } else {
-                self.listing() || self.section == self.open
-            }
+            && !self.elsewhere(id)
+            && (self.essentials() || self.listing() || self.section == self.open)
     }
 
     /// Whether the row `id` is drawn; draws the fold and the headings waiting for it. An `idle`
@@ -1024,7 +1173,7 @@ impl Rows<'_> {
         // without masquerading as structural main rows (otherwise a section with no main rows
         // could hide later default rows after a customized row with no fold button to open them).
         let structural_main = main_row(id) || (self.open == QUICK_SETTINGS && !self.listing());
-        let folded = !structural_main && !cfg!(target_os = "tvos") && !pinned;
+        let folded = !structural_main && !cfg!(target_os = "tvos") && !pinned && !self.of_part();
         // A section without structural main rows here (Advanced on most computers) lists its rows
         // straight away.
         let behind = folded && self.mains > 0;
@@ -1054,7 +1203,7 @@ impl Rows<'_> {
         if !visible {
             return false;
         }
-        let heading = self.heading.take();
+        let heading = self.heading.take().filter(|_| !self.of_part());
         if self.essentials() {
             // The groups of the sections these rows come from say nothing here.
             let of = |id: &str| essentials::group(id);
@@ -1198,9 +1347,11 @@ impl Rows<'_> {
         } else {
             trf("More {} settings ({})", &[&name, &self.folded])
         };
+        // Up to the chevron; long words go on in a second line.
+        let room = fold.rect.width() - 18.0 - 28.0 - 10.0 - space::S;
         let galley = fold
             .painter
-            .layout_no_wrap(words.clone(), semibold(text::BODY), *ON_SURFACE);
+            .layout(words.clone(), semibold(text::BODY), *ON_SURFACE, room);
         let at = Pos2::new(
             fold.rect.left() + 18.0,
             fold.rect.center().y - galley.size().y / 2.0,
@@ -1376,49 +1527,6 @@ pub(in crate::ui) fn gyro_button_name(
     }
 }
 
-/// Vibration's choices: Off, then the feels. One list over the two stored fields, as on Android.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(in crate::ui) enum Vibration {
-    Off,
-    Feel(nightjar_policy::rumble::RumbleFeel),
-}
-
-pub(in crate::ui) const VIBRATION_CHOICES: [Vibration; 4] = {
-    use nightjar_policy::rumble::RumbleFeel;
-    [
-        Vibration::Off,
-        Vibration::Feel(RumbleFeel::Subtle),
-        Vibration::Feel(RumbleFeel::Standard),
-        Vibration::Feel(RumbleFeel::Strong),
-    ]
-};
-
-pub(in crate::ui) fn vibration_choice(s: &Settings) -> Vibration {
-    if s.disable_rumble {
-        Vibration::Off
-    } else {
-        Vibration::Feel(s.rumble_feel)
-    }
-}
-
-/// Off keeps the stored feel, so turning vibration back on restores it; a feel turns vibration on.
-pub(in crate::ui) fn set_vibration_choice(s: &mut Settings, choice: Vibration) {
-    match choice {
-        Vibration::Off => s.disable_rumble = true,
-        Vibration::Feel(feel) => {
-            s.disable_rumble = false;
-            s.rumble_feel = feel;
-        }
-    }
-}
-
-pub(in crate::ui) fn vibration_name(choice: Vibration) -> &'static str {
-    match choice {
-        Vibration::Off => tr("Off"),
-        Vibration::Feel(feel) => tr(crate::config::rumble_feel_label(feel)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1481,6 +1589,9 @@ mod tests {
                 group: "",
                 heading: None,
                 only: &[],
+                part: None,
+                line: None,
+                above: None,
                 actions: Vec::new(),
                 shown: true,
                 more: [false; SECTION_COUNT],

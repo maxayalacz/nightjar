@@ -17,6 +17,7 @@ impl Streaming {
     /// until a network returns; `away`: the window is minimized or hidden.
     pub(super) fn network_lost(&mut self, away: bool) {
         eprintln!("nightjar: the stream's network was lost");
+        self.release_shortcut();
         self.network_lost = true;
         self.show_toast(tr(lost_notice(
             &self.settings,
@@ -342,7 +343,11 @@ impl Streaming {
         }
         if !permitted || self.microphone_muted || controller_route {
             self.microphone = None;
-        } else if self.microphone.is_none() && self.session.microphone_available() {
+        } else if self.microphone.is_none()
+            && self.session.microphone_available()
+            && !(cfg!(any(target_os = "ios", target_os = "tvos"))
+                && crate::ios_bridge::audio_is_interrupted())
+        {
             match microphone::Microphone::open(
                 self.shared.clone(),
                 microphone::echo_for(self.plan.mic_only(), self.settings.mic_echo_cancel),
@@ -455,6 +460,7 @@ impl Streaming {
     /// Records the window's input-focus state when the stream starts before any SDL focus event
     /// arrives (including while the Launch Curtain defers `set_capture`).
     pub fn set_focused(&mut self, focused: bool) {
+        if !focused { self.release_shortcut(); }
         self.focused = focused;
     }
 
@@ -571,7 +577,7 @@ impl Streaming {
         mouse_mode::CursorAsk {
             captured: self.captured,
             absolute: self.absolute,
-            setting: self.settings.cursor_shapes,
+            setting: true,
             host_shapes: self.facts.cursor_shapes,
             host_position: self.facts.cursor_position,
             sdl_cursor_shows,
@@ -752,8 +758,8 @@ impl Streaming {
                     }
                 }
             } else {
-                SDL_SetWindowRelativeMouseMode(window, on);
-                if on {
+                let relative = SDL_SetWindowRelativeMouseMode(window, on);
+                if on && (!cfg!(target_os = "ios") || relative) {
                     // `sync_cursor_mode` -> `cursor.clear()` resets to SDL's default arrow and
                     // calls `SDL_ShowCursor()`; when relative mouse mode was already active,
                     // `SDL_SetWindowRelativeMouseMode` is a no-op and would otherwise leave
@@ -766,7 +772,23 @@ impl Streaming {
             }
             let grab = system_keys::keyboard_grab(on, self.system_keys());
             let sdl_grab = self.direct_motion.keyboard_grab(window, grab);
-            system_keys::log_keyboard_grab_result(SDL_SetWindowKeyboardGrab(window, sdl_grab));
+            let _keyboard =
+                system_keys::log_keyboard_grab_result(SDL_SetWindowKeyboardGrab(window, sdl_grab));
+            #[cfg(target_os = "ios")]
+            {
+                self.mobile.retry_mouse = on
+                    && self.focused
+                    && !self.absolute
+                    && SDL_HasMouse()
+                    && !SDL_GetWindowRelativeMouseMode(window);
+                if self.mobile.retry_mouse {
+                    SDL_ShowCursor();
+                    self.add_toast(tr("Mouse capture failed. Tap the stream to try again."));
+                }
+                if self.focused && sdl_grab && !_keyboard && SDL_HasKeyboard() {
+                    self.add_toast(tr("System shortcuts stay on this device."));
+                }
+            }
             // The Mac's shortcuts are the session's: only while this window is in front.
             #[cfg(target_os = "macos")]
             self.direct_motion
@@ -809,15 +831,9 @@ impl Streaming {
         );
         let mut mobile_actions = std::mem::take(&mut self.mobile.touch_actions_scratch);
         mobile_actions.clear();
-        self.mobile.reset_touch(&mut mobile_actions);
+        let flush_pad = self.mobile.reset_touch(&mut mobile_actions);
         #[cfg(target_os = "ios")]
         self.text_field.cancel_tap();
-        let flush_pad = self.mobile.pad_runtime.state
-            != nightjar_policy::onscreen_pad::VirtualGamepadState::default()
-            || self.mobile.last_pad_sent;
-        if flush_pad {
-            self.mobile.pad_runtime.clear();
-        }
         let mobile = &mut self.mobile;
         let keys_down = &mut self.keys_down;
         let mouse_down = &mut self.mouse_down;
@@ -915,6 +931,24 @@ impl Streaming {
         self.session.input(|q| {
             release_held_win_keys(&mut self.keys_down, direct_win, q);
         });
+    }
+
+    /// Negotiated stream video mode `(width, height, fps_millihz, hdr)` for display criteria
+    /// matching (e.g. tvOS `AVDisplayCriteria`), reflecting both initial negotiation and live
+    /// mid-stream reconfigurations or fractional frame-rate changes. Never `requested_mode`: the
+    /// Control Center's size editor steps through rates there before one is applied, and a TV goes
+    /// dark for a moment at each change of its mode.
+    pub fn negotiated_video_mode(&self) -> (i32, i32, u32, bool) {
+        let fps_millihz = match self.shared.fps_millihz.load(Ordering::Relaxed) {
+            running @ 1000.. => running,
+            _ => self.facts.fps.max(0) as u32 * 1000,
+        };
+        (
+            self.facts.width,
+            self.facts.height,
+            fps_millihz,
+            self.hdr_output.is_some(),
+        )
     }
 
     /// Current lock-free physical human-input preemption epoch.
@@ -1389,14 +1423,19 @@ impl Streaming {
         });
     }
 
+    /// Sends this device's clipboard to the PC (`send == true`) or fetches the PC's clipboard
+    /// (`send == false`). Handles images as well as text when the host supports
+    /// `image_clipboard`: a copy that holds both goes as its text ([`nightjar_policy::clipboard::goes_as_text`]).
     pub fn clipboard(&mut self, send: bool) {
-        if !self.facts.clipboard || self.clipboard_busy {
+        if (!self.facts.clipboard && !self.facts.image_clipboard) || self.clipboard_busy {
             return;
         }
         let client = lock(&self.shared.host_client)
             .clone()
             .expect("connected HTTP client");
-        let text = if send {
+        let text_supported = self.facts.clipboard;
+        let image_supported = self.facts.image_clipboard;
+        if send {
             // SAFETY: SDL clipboard queries run on the main thread; SDL_GetClipboardText returns
             // either null or a newly allocated NUL-terminated buffer freed with SDL_free.
             let read = unsafe {
@@ -1415,89 +1454,101 @@ impl Streaming {
                     }
                 }
             };
-            match non_empty_clipboard_text(read) {
-                Ok(value) => Some(value),
-                Err(message) => {
-                    self.show_toast(tr(message));
-                    return;
+            let as_text = text_supported
+                && read
+                    .as_ref()
+                    .is_ok_and(|text| nightjar_policy::clipboard::goes_as_text(text));
+            let mut image_error_msg = None;
+            if image_supported && !as_text {
+                match crate::clipboard::read() {
+                    Ok(Some(local)) => {
+                        let shared = self.shared.clone();
+                        self.clipboard_busy = true;
+                        std::thread::spawn(move || {
+                            let result = crate::clipboard::to_png(local)
+                                .map_err(|e| trf(MSG_LOCAL_CLIPBOARD_PNG_FAILED, &[&e]))
+                                .and_then(|png| {
+                                    client
+                                        .send_clipboard_image(&png)
+                                        .map_err(|e| image_error(e, true))
+                                })
+                                .map(|()| None);
+                            shared.notify(Notice::ClipboardImage(result));
+                        });
+                        return;
+                    }
+                    Ok(None) => {
+                        if !text_supported {
+                            self.show_toast(tr(MSG_LOCAL_CLIPBOARD_NO_IMAGE));
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        if !text_supported {
+                            self.show_toast(trf(MSG_LOCAL_CLIPBOARD_IMAGE_READ_FAILED, &[&error]));
+                            return;
+                        }
+                        image_error_msg =
+                            Some(trf(MSG_LOCAL_CLIPBOARD_IMAGE_READ_FAILED, &[&error]));
+                    }
                 }
             }
-        } else {
-            None
-        };
-        let shared = self.shared.clone();
-        self.clipboard_busy = true;
-        std::thread::spawn(move || {
-            let result = client
-                .server_info_https()
-                .map_err(|e| e.to_string())
-                .and_then(|info| {
-                    let permission = if send {
-                        nightjar_core::http::PERMISSION_CLIPBOARD_SET
+            let text = match non_empty_clipboard_text(read) {
+                Ok(value) => value,
+                Err(message) => {
+                    if let Some(err) = image_error_msg {
+                        self.show_toast(err);
                     } else {
-                        nightjar_core::http::PERMISSION_CLIPBOARD_READ
-                    };
+                        self.show_toast(tr(message));
+                    }
+                    return;
+                }
+            };
+            let shared = self.shared.clone();
+            self.clipboard_busy = true;
+            std::thread::spawn(move || {
+                let result = client
+                    .server_info_https()
+                    .map_err(|e| e.to_string())
+                    .and_then(|info| {
+                        if !info.capabilities.has(Feature::Clipboard)
+                            || info
+                                .permission
+                                .is_some_and(|p| p & nightjar_core::http::PERMISSION_CLIPBOARD_SET == 0)
+                        {
+                            return Err("The PC denied clipboard access.".into());
+                        }
+                        client.send_clipboard(&text).map(|_| None).map_err(|e| e.to_string())
+                    });
+                shared.notify(Notice::Clipboard(result));
+            });
+        } else {
+            let shared = self.shared.clone();
+            self.clipboard_busy = true;
+            std::thread::spawn(move || {
+                let text = text_supported.then(|| {
+                    let info = client.server_info_https().map_err(|e| e.to_string())?;
                     if !info.capabilities.has(Feature::Clipboard)
-                        || info.permission.is_some_and(|p| p & permission == 0)
+                        || info.permission.is_some_and(|p| {
+                            p & nightjar_core::http::PERMISSION_CLIPBOARD_READ == 0
+                        })
                     {
                         return Err("The PC denied clipboard access.".into());
                     }
-                    match text {
-                        Some(text) => client.send_clipboard(&text).map(|_| None),
-                        None => client.clipboard().map(Some),
-                    }
-                    .map_err(|e| e.to_string())
+                    client.clipboard().map_err(|e| e.to_string())
                 });
-            shared.notify(Notice::Clipboard(result));
-        });
-    }
-
-    /// Sends the image on this device's clipboard to the PC, or (`send` false) puts the PC's
-    /// image on this device's clipboard. Every failure says what failed.
-    pub fn clipboard_image(&mut self, send: bool) {
-        if !self.facts.image_clipboard || self.clipboard_busy {
-            return;
+                let image = image_supported
+                    .then_some(|| client.clipboard_image().map_err(|e| image_error(e, false)));
+                shared.notify(match pc_copy(text, image) {
+                    PcCopy::Text(result) => Notice::Clipboard(result.map(Some)),
+                    PcCopy::Image(result) => Notice::ClipboardImage(result.and_then(|png| {
+                        crate::clipboard::from_png(&png)
+                            .map(Some)
+                            .map_err(|e| trf(MSG_HOST_IMAGE_READ_FAILED, &[&e]))
+                    })),
+                });
+            });
         }
-        let client = lock(&self.shared.host_client)
-            .clone()
-            .expect("connected HTTP client");
-        let local = if send {
-            match crate::clipboard::read() {
-                Ok(Some(local)) => Some(local),
-                Ok(None) => {
-                    self.show_toast(tr(MSG_LOCAL_CLIPBOARD_NO_IMAGE));
-                    return;
-                }
-                Err(error) => {
-                    self.show_toast(trf(MSG_LOCAL_CLIPBOARD_IMAGE_READ_FAILED, &[&error]));
-                    return;
-                }
-            }
-        } else {
-            None
-        };
-        let shared = self.shared.clone();
-        self.clipboard_busy = true;
-        std::thread::spawn(move || {
-            let result = match local {
-                Some(local) => crate::clipboard::to_png(local)
-                    .map_err(|e| trf(MSG_LOCAL_CLIPBOARD_PNG_FAILED, &[&e]))
-                    .and_then(|png| {
-                        client
-                            .send_clipboard_image(&png)
-                            .map_err(|e| image_error(e, true))
-                    })
-                    .map(|()| None),
-                None => match client.clipboard_image() {
-                    Ok(Some(png)) => crate::clipboard::from_png(&png)
-                        .map(Some)
-                        .map_err(|e| trf(MSG_HOST_IMAGE_READ_FAILED, &[&e])),
-                    Ok(None) => Err(tr(MSG_HOST_CLIPBOARD_NO_IMAGE).to_owned()),
-                    Err(e) => Err(image_error(e, false)),
-                },
-            };
-            shared.notify(Notice::ClipboardImage(result));
-        });
     }
 
     /// Opens the stream menu when a held Guide asked for it on the last tick, and returns a new
@@ -1675,7 +1726,9 @@ impl Streaming {
         let system_keys = self
             .system_keys_toggled
             .unwrap_or(self.settings.capture_system_keys);
-        if let Some(why) = shortcut_refusal(ready, system_keys, &shortcut.keys) {
+        if let Some(why) = shortcut_refusal(ready, system_keys, &shortcut.keys).or_else(|| {
+            shortcut.steps.iter().find_map(|step| shortcut_refusal(ready, system_keys, &step.keys))
+        }) {
             self.show_toast(tr(why));
             return;
         }
@@ -1688,15 +1741,11 @@ impl Streaming {
             ));
             return;
         }
-        match self
-            .session
-            .input(|q| crate::shortcuts_runtime::press(&shortcut.keys, &self.keys_down, q))
-        {
-            Ok(chord) => {
-                self.shortcut_held = Some((
-                    chord,
-                    Instant::now() + Duration::from_millis(crate::shortcuts::HOLD_MS),
-                ));
+        let now = Instant::now();
+        match crate::shortcuts_runtime::Playback::new(shortcut, now) {
+            Ok(playback) => {
+                self.shortcut_held = Some(Box::new(playback));
+                self.advance_shortcut(now, false);
             }
             Err(error) => self.show_toast(trf(MSG_SHORTCUT_NOT_SENT, &[&error])),
         }
@@ -1713,38 +1762,50 @@ impl Streaming {
         }
     }
 
-    /// Lets go of the held shortcut's keys once its hold is over; `pump` calls this.
     pub(super) fn release_shortcut_when_due(&mut self, now: Instant) {
-        if self
-            .shortcut_held
-            .as_ref()
-            .is_some_and(|(_, due)| now >= *due)
-        {
-            self.release_shortcut();
+        if self.shortcut_release_in(now).is_some_and(|wait| wait.is_zero()) {
+            self.advance_shortcut(now, !self.focused || !self.captured || self.menu_visible);
         }
     }
 
-    /// When the held shortcut's keys go up, for the loop's wait.
     pub(super) fn shortcut_release_in(&self, now: Instant) -> Option<Duration> {
-        self.shortcut_held
-            .as_ref()
-            .map(|(_, due)| due.saturating_duration_since(now))
+        self.shortcut_held.as_ref().map(|playback| playback.due_in(now))
+    }
+
+    /// Wait for the keyboard trigger's modifiers to go up before pressing the first macro key.
+    pub fn queue_macro(&mut self, shortcut: Option<&crate::shortcuts::Shortcut>) -> bool {
+        let ready = self.focused && self.captured && !self.menu_visible
+            && !self.curtain_down() && !self.audio_only();
+        if !self.pending_macro.queue_macro(shortcut, ready, self.shortcut_held.is_some()) {
+            return false;
+        }
+        self.advance_shortcut(Instant::now(), true);
+        true
+    }
+
+    pub fn finish_macro_hotkey(&mut self, mods: SDL_Keymod) {
+        if let Some(shortcut) = self.pending_macro.finish_macro_hotkey(mods) {
+            self.send_shortcut(&shortcut);
+        }
     }
 
     fn release_shortcut(&mut self) {
-        let Some((mut chord, due)) = self.shortcut_held.take() else {
-            return;
-        };
-        match self
-            .session
-            .input(|q| crate::shortcuts_runtime::release(&mut chord, q))
-        {
-            Ok(()) => {}
-            // Keys left down would stay down on the PC: the queue drains, so the next pump tries again.
-            Err(nightjar_core::input::InputError::QueueFull) => {
-                self.shortcut_held = Some((chord, due))
+        self.pending_macro = Default::default();
+        if self.shortcut_held.is_some() {
+            self.advance_shortcut(Instant::now(), true);
+        }
+    }
+
+    fn advance_shortcut(&mut self, now: Instant, cancel: bool) {
+        let Some(mut playback) = self.shortcut_held.take() else { return };
+        let result = self.session.input(|q| playback.advance(now, cancel, &self.keys_down, q));
+        match result {
+            // Only a full queue can recover. A stopped stream must never spin on a past deadline.
+            Ok(()) | Err(nightjar_core::input::InputError::QueueFull) if !playback.finished() => {
+                self.shortcut_held = Some(playback);
             }
-            Err(error) => eprintln!("nightjar: shortcut keys not released: {error}"),
+            Err(error) => self.show_toast(trf(MSG_SHORTCUT_NOT_SENT, &[&error])),
+            Ok(()) => {}
         }
     }
 
@@ -1907,6 +1968,30 @@ fn record_render_device_lost(
     *render_device_lost = true;
     *retry_now = true;
     exit.get_or_insert(Exit::RenderDeviceLost(reason));
+}
+
+/// What "Get clipboard" takes from the PC.
+#[derive(Debug, PartialEq, Eq)]
+enum PcCopy {
+    Text(Result<String, String>),
+    Image(Result<Vec<u8>, String>),
+}
+
+/// The PC's `text` where it is what was copied, else its picture; `image` is asked for only then. A PC
+/// that offers one of the two leaves the other out.
+fn pc_copy(
+    text: Option<Result<String, String>>,
+    image: Option<impl FnOnce() -> Result<Option<Vec<u8>>, String>>,
+) -> PcCopy {
+    let as_text = matches!(&text, Some(Ok(text)) if nightjar_policy::clipboard::goes_as_text(text));
+    let picture = image.filter(|_| !as_text).map(|image| image());
+    match (picture, text) {
+        (Some(Ok(Some(png))), _) => PcCopy::Image(Ok(png)),
+        (Some(Err(_)), Some(Ok(text))) if !text.is_empty() => PcCopy::Text(Ok(text)),
+        (Some(Err(error)), _) => PcCopy::Image(Err(error)),
+        (_, Some(text)) => PcCopy::Text(text),
+        (_, None) => PcCopy::Image(Err(tr(MSG_HOST_CLIPBOARD_NO_IMAGE).to_owned())),
+    }
 }
 
 /// Validates a local clipboard read before sending it to the PC: empty text refuses the send so
@@ -2320,6 +2405,45 @@ mod direct_motion_raise_keys_tests {
             2,
             "each held key/button is released once"
         );
+    }
+
+    /// Spreadsheet cells are on the PC's clipboard as text and as a picture of themselves.
+    #[test]
+    fn a_copy_with_text_and_a_picture_is_fetched_as_its_text() {
+        let get = |text: Option<Result<&str, &str>>, image: Option<Result<Option<&[u8]>, &str>>| {
+            pc_copy(
+                text.map(|text| text.map(str::to_owned).map_err(str::to_owned)),
+                image.map(|image| {
+                    move || {
+                        image
+                            .map(|png| png.map(<[u8]>::to_vec))
+                            .map_err(str::to_owned)
+                    }
+                }),
+            )
+        };
+        let (png, cells) = (Some(&b"png"[..]), "Name\tScore\r\nAda\t3\r\n");
+        let text = |text: &str| PcCopy::Text(Ok(text.to_owned()));
+        let image = PcCopy::Image(Ok(b"png".to_vec()));
+        assert_eq!(get(Some(Ok(cells)), Some(Ok(png))), text(cells));
+        // A picture alone, one a browser copied with its link, and one from a PC that failed to read text.
+        assert_eq!(get(Some(Ok("")), Some(Ok(png))), image);
+        assert_eq!(
+            get(Some(Ok("https://a.example/b.png")), Some(Ok(png))),
+            image
+        );
+        assert_eq!(get(Some(Err("no text")), Some(Ok(png))), image);
+        assert_eq!(get(None, Some(Ok(png))), image);
+        // A link that was copied as such, with or without an answer about pictures.
+        let link = "https://a.example/";
+        assert_eq!(get(Some(Ok(link)), Some(Ok(None))), text(link));
+        assert_eq!(get(Some(Ok(link)), Some(Err("too large"))), text(link));
+        assert_eq!(get(Some(Ok(link)), None), text(link));
+        // The reason is the picture's where only a picture was there.
+        let refused = PcCopy::Image(Err("too large".to_owned()));
+        assert_eq!(get(Some(Ok("")), Some(Err("too large"))), refused);
+        let denied = PcCopy::Text(Err("denied".to_owned()));
+        assert_eq!(get(Some(Err("denied")), Some(Ok(None))), denied);
     }
 
     #[test]

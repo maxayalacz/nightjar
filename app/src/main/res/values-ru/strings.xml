@@ -70,7 +70,7 @@
     <string name="conn_starting">Запуск</string>
     <string name="conn_error_title">Не удалось подключиться</string>
     <string name="conn_terminated_title">Трансляция завершена</string>
-    <string name="ip_hint">IP-адрес или имя ПК</string>
+    <string name="ip_hint">IP-адрес или имя (включая Tailscale)</string>
     <string name="searching_pc">Поиск ПК…</string>
     <string name="yes">Да</string>
     <string name="lost_connection">Потеряно соединение с ПК</string>
@@ -101,6 +101,10 @@
     <string name="applist_menu_cancel">Отмена</string>
     <string name="applist_menu_details">Подробности</string>
     <string name="applist_menu_scut">Создать ярлык</string>
+    <string name="hide_device">Скрыть устройство</string>
+    <string name="unhide_device">Показать устройство</string>
+    <string name="show_hidden_devices">Показать скрытые (%1$d)</string>
+    <string name="show_fewer_devices">Показать меньше (%1$d)</string>
     <string name="applist_menu_hide_app">Скрыть игру</string>
     <string name="applist_quit_app">Закрытие</string>
     <string name="applist_quit_success">Успешно закрыто:</string>
@@ -397,6 +401,13 @@
     <string name="keyboard_shortcuts_save">Сохранить</string>
     <string name="keyboard_shortcuts_delete">Удалить</string>
     <string name="keyboard_shortcuts_name">Название кнопки</string>
+    <string name="macro_add">Добавить шаг</string>
+    <string name="macro_remove">Удалить шаг</string>
+    <string name="macro_step">Шаг %1$d</string>
+    <string name="macro_hold">Удержание (мс)</string>
+    <string name="macro_wait">Пауза (мс)</string>
+    <string name="macro_limits">От 1 до 16 шагов, удержание 10–5000 мс, пауза 0–10000 мс, всего до 30 с.</string>
+    <string name="macro_hotkeys">Ctrl + Alt + Shift + 1–9 запускает первые девять макросов в порядке списка. Для остановки используйте 0.</string>
     <string name="keyboard_shortcuts_chord">Клавиши, например CTRL + C</string>
     <string name="keyboard_shortcuts_invalid">Введите название и от 1 до 8 поддерживаемых клавиш без повторов.</string>
     <string name="keyboard_shortcuts_import">Импортировать сочетания</string>
@@ -1198,4 +1209,17 @@
     <string name="wake_relay_host_running">Работает в фоновом режиме.</string>
     <string name="wake_relay_host_paused">Приостановлен на время трансляции.</string>
     <string name="wake_relay_host_turn_off">Выключить</string>
+    <string name="title_custom_decoder_flags">Пользовательские флаги декодера</string>
+    <string name="summary_custom_decoder_flags">Отправляет дополнительные ключи Android MediaFormat аппаратному видеодекодеру перед настройкой, переопределяя встроенные флаги низкой задержки и производителя. Неверные значения могут увеличить задержку, сломать HDR или нарушить декодирование; оставьте пустым, если не проверяете конкретные ключи.</string>
+    <string name="custom_decoder_flags_dialog_help">Отправляет дополнительные ключи Android MediaFormat аппаратному видеодекодеру перед настройкой, переопределяя флаги низкой задержки и производителя Nightjar. Неверные ключи или значения могут увеличить задержку, сломать HDR или нарушить декодирование; оставьте пустым, если не проверяете конкретные ключи.\n\nПо одной записи на строку (или через запятую/точку с запятой):\n• key=value (целое, дробное, long с L или текст)\n• -key для удаления флага\n• # комментарий</string>
+    <string name="custom_decoder_flags_none">Выкл.</string>
+    <string name="custom_decoder_flags_count">Флагов: %1$d</string>
+    <string name="custom_decoder_flags_with_invalid">%1$s (пропущено: %2$d)</string>
+    <string name="custom_decoder_flags_clear">Очистить</string>
+    <string name="custom_decoder_flags_invalid">Недопустимая запись: %1$s</string>
+    <string name="custom_decoder_flags_dropped_notice">Декодер отклонил пользовательские флаги, поэтому Nightjar запустился без них.</string>
+    <string name="perf_overlay_custom_decoder_flags">Пользовательские флаги декодера: %1$s</string>
+    <string name="perf_overlay_custom_decoder_flags_dropped">Пользовательские флаги декодера: пропущены (отклонены декодером)</string>
+    <string name="title_hdr_window_color_mode">Цветовой режим HDR окна</string>
+    <string name="summary_hdr_window_color_mode">Запрашивает у Android 14+ HDR-окно во время HDR-стрима; может увеличить нагрузку на композитинг GPU или изменить яркость оверлеев. Оставьте выключенным, если HDR не выглядит блеклым или тусклым.</string>
 </resources>

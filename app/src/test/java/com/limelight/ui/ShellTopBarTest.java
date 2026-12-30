@@ -60,6 +60,17 @@ public class ShellTopBarTest {
         }
     }
 
+    @Test
+    public void theLandscapeNavPillIsAGlassSurfaceContainingTabs() {
+        View bar = LayoutInflater.from(new ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.AppTheme))
+                .inflate(R.layout.view_shell_top, null);
+        View navPill = bar.findViewById(R.id.shell_bar);
+        assertTrue("landscape nav bar should be wrapped in GlassSurface for live blur",
+                navPill instanceof GlassSurface);
+        assertTrue("shell_bar_items must live inside the GlassSurface pill",
+                navPill.findViewById(R.id.shell_bar_items) instanceof GlassTabs);
+    }
+
     @Test public void theRemoteHasFullContrastEvenOnATabThatIsNotSelected() {
         checkContrast(R.style.AppTheme, false);
         checkContrast(R.style.DarkTheme, false);

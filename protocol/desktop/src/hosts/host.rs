@@ -224,6 +224,10 @@ impl Host {
         self.record.server_certificate.is_some() && self.info.as_ref().is_none_or(|i| i.paired)
     }
 
+    pub(crate) fn answered_after(&self, seq: u64) -> bool {
+        self.info_seq > seq
+    }
+
     pub fn latest_poll(&self) -> crate::open_play::Poll {
         crate::open_play::Poll {
             seq: self.poll_seq,
@@ -422,6 +426,11 @@ fn to_policy_path(
 impl Host {
     /// UI-crate snapshot of this host.
     pub fn ui_view(&self) -> nightjar_desktop_ui::hosts_model::Host {
+        let (away_readiness, private_network_hint) = if self.paired() {
+            super::away::summary(&self.record, self.info.as_ref())
+        } else {
+            Default::default()
+        };
         nightjar_desktop_ui::hosts_model::Host {
             id: self.id,
             record: self.record.clone(),
@@ -442,10 +451,8 @@ impl Host {
             classic: self.classic.clone(),
             error: self.error.clone(),
             away_advice: self.away_advice,
-            away_readiness: self
-                .paired()
-                .then(|| super::away::readiness(&self.record, self.info.as_ref()))
-                .flatten(),
+            away_readiness,
+            private_network_hint,
             checking: self.checking,
             via_remote: self.via_remote.clone(),
             path_override: self.path().map(to_policy_path),

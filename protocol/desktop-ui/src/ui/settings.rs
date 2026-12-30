@@ -107,6 +107,7 @@ pub(super) const SECTION_KEYS: [&[&[&str]]; SECTION_COUNT] = [
         &["bitrate_kbps", "lower_bitrate"],
         &["hdr"],
         &["hdr_max_brightness"],
+        &["hdr_white_nits"],
         &["mobile_bitrate_kbps"],
         &["frame_warp"],
         &["motion_cover"],
@@ -143,7 +144,7 @@ pub(super) const SECTION_KEYS: [&[&[&str]]; SECTION_COUNT] = [
     &[
         &["controllers", "multi_controller"],
         &["siri_remote_pointer"],
-        &["disable_rumble", "rumble_feel"],
+        &["rumble_feel"],
         &["gamepad_menu_combo"],
         &["guide_hold_ms"],
         &["back_opens_menu", "back_as_guide"],
@@ -153,6 +154,7 @@ pub(super) const SECTION_KEYS: [&[&[&str]]; SECTION_COUNT] = [
         &["mouse_fixed_step"],
         &["mouse_emulation_sensitivity"],
         &["gamepad_radial_wheel"],
+        &["gamepad_radial_wheel_button"],
         &["radial_wheel_slots"],
         &["stream_menu_buttons"],
         &["show_onscreen_controls"],
@@ -283,12 +285,7 @@ pub(super) const SECTION_KEYS: [&[&[&str]]; SECTION_COUNT] = [
         &["mcp_human_takeover_cooldown_ms"],
         &["mcp_max_actions_per_sec"],
     ],
-    &[
-        &["error_correction"],
-        &["pyrowave_decoder"],
-        &["decoder"],
-        &["cursor_shapes"],
-    ],
+    &[&["error_correction"], &["pyrowave_decoder"], &["decoder"]],
 ];
 
 /// The Resolution menu after Native: Android's 16:9 sizes with common PC and laptop ones, then
@@ -359,11 +356,15 @@ mod advanced_sections;
 mod assist_card;
 mod bitrate;
 mod choices;
+mod controller_card;
 pub(super) mod controller_section;
 mod controls_sections;
 mod finger_tap_rows;
 pub(in crate::ui) mod ios;
 mod narrow;
+mod pacing_stops;
+mod pointer_pad;
+mod preset_cards;
 mod private_networks;
 mod profiles;
 mod row;
@@ -372,6 +373,7 @@ mod scope;
 mod tv;
 mod video_sections;
 mod view;
+mod wheel_places;
 mod widgets;
 
 /// The codec name a TV shows for a PyroWave saved on another device, for the tests.
@@ -401,12 +403,10 @@ pub(super) use choices::{
     set_vrr_choice, sharp_color, video_driver, vrr_choice, vrr_tear_free_applies,
 };
 #[cfg(test)]
+pub(super) use rows::{ACTION_ROWS, ANDROID_KEYS, DESKTOP_MAIN, MAIN_KEYS, main_row, value_text};
 pub(super) use rows::{
-    ACTION_ROWS, ANDROID_KEYS, DESKTOP_MAIN, MAIN_KEYS, Vibration, main_row, value_text,
-};
-pub(super) use rows::{
-    Rows, VIBRATION_CHOICES, network_test_pc, set_start_screen, set_vibration_choice, start_screen,
-    test_pcs, value_text_for, vibration_choice, vibration_name,
+    Rows, guide_hold_name, network_test_pc, set_start_screen, start_screen, test_pcs,
+    value_text_for,
 };
 pub(in crate::ui) use tv::starts_games;
 pub use tv::{decoder_falling_behind_warning, fall_behind_warning, stream_may_fall_behind};
@@ -428,9 +428,9 @@ use choices::{
 use frame::Form;
 use row::{LayerState, PreviewSlot, settings_row};
 use rows::{
-    audio_name, drawable_language_name, guide_hold_name, gyro_button_name, menu_combo_name,
-    mobile_bitrate_name, network_grace_name, offline, reduce_motion_name, start_screen_name,
-    stream_menu_button, test_pc_choice,
+    audio_name, drawable_language_name, gyro_button_name, menu_combo_name, mobile_bitrate_name,
+    network_grace_name, offline, reduce_motion_name, start_screen_name, stream_menu_button,
+    test_pc_choice,
 };
 #[cfg(test)]
 use rows::{stream_menu_button_choice, stream_menu_button_name};
@@ -438,7 +438,52 @@ use view::{search_id, section_index, simple_picture_name};
 pub(in crate::ui) use view::{simple_hdr_name, simple_smoothness_name};
 #[cfg(test)]
 use widgets::banner;
-use widgets::{ListPlace, notice, section_chip};
+use widgets::{ListPlace, notice};
+
+/// Up from the topmost of an open iPhone Duo's rows in view goes to the row above it that has scrolled
+/// beneath the top bar: the bar would be nearer. `from` had the focus as the frame began with that key: a
+/// number field takes the key out of the input though the focus still moves, and a row may have moved the
+/// focus itself.
+fn up_the_rows(ui: &Ui, rows: Rect, from: Option<Id>) {
+    let Some(id) = from.filter(|&id| ui.memory(|m| m.has_focus(id))) else {
+        return;
+    };
+    if egui::Popup::is_any_open(ui.ctx()) {
+        return;
+    }
+    let bar_end = ui.clip_rect().top() + frame::page_top(ui.ctx());
+    let above = ui.ctx().viewport(|v| {
+        let drawn = &v.prev_pass.widgets;
+        let in_rows = |r: Rect| r.center().x >= rows.left();
+        let from = drawn
+            .get(id)
+            .filter(|w| w.layer_id == ui.layer_id() && in_rows(w.rect))?;
+        let above = || {
+            drawn.get_layer(from.layer_id).filter(|w| {
+                w.enabled
+                    && w.sense.is_focusable()
+                    && w.rect.is_positive()
+                    && in_rows(w.rect)
+                    && w.rect.max.y <= from.rect.min.y
+            })
+        };
+        let nearest = above().max_by(|a, b| a.rect.center().y.total_cmp(&b.rect.center().y))?;
+        let aside = |r: Rect| (r.center().x - from.rect.center().x).abs();
+        let next = above()
+            .filter(|w| w.rect.y_range().contains(nearest.rect.center().y))
+            .min_by(|a, b| aside(a.rect).total_cmp(&aside(b.rect)))?;
+        // One in view right above is egui's to find.
+        let right_above = next.rect.x_range().intersection(from.rect.x_range()).span() > 0.0;
+        (next.rect.min.y < bar_end || !right_above).then_some(next.id)
+    });
+    if let Some(above) = above {
+        ui.memory_mut(|m| {
+            m.request_focus(above);
+            m.move_focus(egui::FocusDirection::None);
+        });
+        ui.ctx().request_repaint();
+    }
+}
 
 /// A title's line in the page heads' type, a little smaller where `width` is short of it.
 fn title_line(ui: &Ui, words: &str, width: f32) -> std::sync::Arc<egui::Galley> {
@@ -498,12 +543,15 @@ pub(super) struct SectionsCtx<'a, 'h> {
     pub(super) reset_all: bool,
     pub(super) reset_stream: bool,
     pub(super) controller_test: &'a mut controller_studio::ControllerTest,
+    /// The part of the controller chosen on its picture.
+    pub(super) studio: &'a mut controller_studio::Chosen,
+    pub(super) saved_shortcuts: &'a [nightjar_policy::shortcuts::Shortcut],
     pub(super) open_controllers: Option<bool>,
     pub(super) open_help: bool,
     /// Settings' Restart now, after a change to or from a Mac's Own Space.
     pub(super) restart: bool,
     pub(super) open_page: Option<Screen>,
-    pub(super) jump_section: Option<&'static str>,
+    pub(super) jump_section: Option<(&'static str, Option<&'static str>)>,
     pub(super) open_hdr_calibration: bool,
     pub(super) hdr_calibration_summary: String,
     pub(super) open_color_lut: bool,
@@ -549,6 +597,98 @@ pub(super) fn run_gpu_probe(
     probe.and_then(Result::err)
 }
 
+/// Whether `id` is a button with nothing the remote can go to left of it in its row, among `rows`.
+fn first_of_row(ui: &Ui, id: Id, rows: Rect) -> bool {
+    ui.ctx().viewport(|v| {
+        let drawn = &v.prev_pass.widgets;
+        let Some(from) = drawn.get(id).filter(|w| !w.sense.senses_drag()) else {
+            return false;
+        };
+        !drawn.get_layer(from.layer_id).any(|w| {
+            w.id != id
+                && w.enabled
+                && w.sense.is_focusable()
+                && w.rect.is_positive()
+                && w.rect.min.x < from.rect.min.x
+                && rows.x_range().contains(w.rect.center().x)
+                && w.rect.y_range().intersection(from.rect.y_range()).span() > 0.0
+        })
+    })
+}
+
+/// Down from the last of the rows or of the section list stays there: a TV's focus would cross over to the
+/// other column, which is always in view beside it.
+fn end_of_column(ui: &Ui, rows: Rect) {
+    if egui::Popup::is_any_open(ui.ctx()) {
+        return;
+    }
+    let Some(id) = ui.memory(|m| m.focused()) else {
+        return;
+    };
+    let last = ui.ctx().viewport(|v| {
+        let drawn = &v.prev_pass.widgets;
+        let Some(from) = drawn.get(id).filter(|w| w.layer_id == ui.layer_id()) else {
+            return false;
+        };
+        let in_rows = |r: Rect| r.center().x >= rows.left();
+        !drawn.get_layer(from.layer_id).any(|w| {
+            w.enabled
+                && w.sense.is_focusable()
+                && w.rect.is_positive()
+                && in_rows(w.rect) == in_rows(from.rect)
+                && w.rect.center().y > from.rect.center().y + 1.0
+                && w.rect.max.y > from.rect.max.y
+        })
+    });
+    if last
+        && ui
+            .ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown))
+    {
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    }
+}
+
+/// Up in the section list goes to what stands above in it, also where that has scrolled out of sight: the
+/// top bar would be nearer.
+fn up_the_list(ui: &Ui, rows: Rect) {
+    if egui::Popup::is_any_open(ui.ctx()) {
+        return;
+    }
+    let Some(id) = ui.memory(|m| m.focused()) else {
+        return;
+    };
+    let above = ui.ctx().viewport(|v| {
+        let drawn = &v.prev_pass.widgets;
+        let in_list = |r: Rect| r.center().x < rows.left();
+        let from = drawn.get(id).filter(|w| {
+            w.layer_id == ui.layer_id() && in_list(w.rect) && !w.sense.senses_drag()
+        })?;
+        drawn
+            .get_layer(from.layer_id)
+            .filter(|w| {
+                w.enabled
+                    && w.sense.is_focusable()
+                    && w.rect.is_positive()
+                    && in_list(w.rect)
+                    && w.rect.center().y < from.rect.center().y - 1.0
+            })
+            .max_by(|a, b| a.rect.center().y.total_cmp(&b.rect.center().y))
+            .map(|w| w.id)
+    });
+    if let Some(above) = above
+        && ui
+            .ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp))
+    {
+        ui.memory_mut(|m| {
+            m.request_focus(above);
+            m.move_focus(egui::FocusDirection::None);
+        });
+        ui.ctx().request_repaint();
+    }
+}
+
 impl Launcher {
     /// "More settings" was chosen: the fold opens or closes, and the choice is saved for the next
     /// start. Only this saves it; a link or a search result unfolds for its visit alone.
@@ -559,7 +699,7 @@ impl Launcher {
     }
 
     /// Escape or B dismisses one layer at a time: the menu of who the settings are for, an inline
-    /// confirmation, the search field, its results, "Customized only", then on a narrow window a section's page for the
+    /// confirmation, a preset's comparison, the search field, its results, "Customized only", then on a narrow window a section's page for the
     /// list. True when the page stays.
     pub(super) fn escape_search(&mut self) -> bool {
         // A row's "…" menu, whose button takes the focus back.
@@ -590,6 +730,9 @@ impl Launcher {
             view.focus_reset = true;
             return true;
         }
+        if view.presets.cancel() {
+            return true;
+        }
         if view.search_focused {
             // The rows take the focus the field gives up, so the D-pad carries on from there.
             (view.search_focused, view.focus_rows) = (false, true);
@@ -607,6 +750,10 @@ impl Launcher {
             view.focus_rows = true;
             return true;
         }
+        if self.return_to_quick_settings() {
+            return true;
+        }
+        let view = &mut self.settings_view;
         // A section that a game's page linked to leads back to that page.
         if view.page_linked {
             // Closed on the way out, so the main settings open on their list again.
@@ -615,6 +762,17 @@ impl Launcher {
         }
         if view.stacked && view.page_open {
             self.leave_section();
+            return true;
+        }
+        false
+    }
+
+    fn return_to_quick_settings(&mut self) -> bool {
+        if self.screen == Screen::Settings
+            && let Some(row) = self.settings_view.return_quick_row.take()
+        {
+            self.settings_view.open(QUICK_SETTINGS);
+            self.restore_key = Some(row.to_owned());
             return true;
         }
         false
@@ -653,7 +811,7 @@ impl Launcher {
             .filter(|s| {
                 !(layered && (*s == "App" || *s == QUICK_SETTINGS)) && (debug || *s != en("Debug"))
             })
-            .filter(|s| !(self.tv && tv::hides_section(s)))
+            .filter(|s| !(self.tv && tv::hides_section(self.apple_tv, s)))
             .collect();
         // The main settings keep their own section: a PC's, game's or profile's settings, which share
         // the view and open on Video, would otherwise leave it there with the list unfolded.
@@ -728,11 +886,14 @@ impl Launcher {
         self.page_scrolled = page_scroll(ui, ("settings", open), to_top, |ui| {
             self.settings_body(ui, view, &sections, layered, commands)
         });
+        let frame = ui.ctx().cumulative_frame_nr();
+        self.settings_view.presets.leave_before(frame);
     }
 
     /// What scrolls on a settings page. The side list stays in its place below the chrome while the
-    /// rows go by, for as long as the window has the room for all of it. On an open iPhone Duo it always
-    /// stays and scrolls by itself (`own_scroll`): each half of the screen follows the finger on it.
+    /// rows go by, for as long as the window has the room for all of it. On an open iPhone Duo and an Apple
+    /// TV it always stays and scrolls by itself (`own_scroll`): each half of a Duo follows the finger on it,
+    /// and the remote finds the open section where it was left.
     fn settings_body(
         &mut self,
         ui: &mut Ui,
@@ -749,6 +910,8 @@ impl Launcher {
             self.header(ui, view, commands);
         }
         let fold = safe_area::duo_column_gap(ui.ctx(), ui.ctx().content_rect());
+        let up = ui.input(|i| i.modifiers.is_none() && i.key_pressed(Key::ArrowUp));
+        let up_from = ui.memory(|m| m.focused()).filter(|_| up);
         // An Apple TV lists the sections down the side, as its own Settings does.
         let wide =
             cfg!(target_os = "tvos") || ui.available_width() >= SIDE_LIST_FROM || fold.is_some();
@@ -796,13 +959,14 @@ impl Launcher {
                 Pos2::new(page.left(), top),
                 Pos2::new(list_right, page.bottom()),
             );
+            let own_scroll = fold.is_some() || self.apple_tv;
             let mut add = |side: &mut Ui| {
                 self.settings_search(side);
                 self.customized_switch(side);
                 side.add_space(space::S);
                 self.section_list(side, sections, layered, ListPlace::Side, commands)
             };
-            if fold.is_some() {
+            if own_scroll {
                 // It goes with the page's own name above it. Without one nothing moves it, not even the
                 // page pulled down past its top.
                 let named = page.top() > page_start + 0.5;
@@ -897,7 +1061,7 @@ impl Launcher {
         // Android's Presets, under the section's title and above the rows they change; a PC's,
         // game's or profile's settings, a search and "Customized only" have none.
         if !layered && !self.settings_view.listing() && preset_section(self.settings_view.section) {
-            self.presets_row(&mut column);
+            self.presets_row(&mut column, commands);
             // A card of its own: the rows' group would otherwise join it.
             column.add_space(space::L);
         }
@@ -939,144 +1103,15 @@ impl Launcher {
             self.keep_to_values(ui);
             if wide {
                 self.left_to_sections(ui, rows_rect, &entries);
+                if self.apple_tv {
+                    end_of_column(ui, rows_rect);
+                    up_the_list(ui, rows_rect);
+                }
                 self.right_to_rows(ui, &entries);
             }
-        }
-    }
-
-    /// Presets: Android's chips for one-tap sets of resolution, frame rate and bitrate, the one
-    /// the settings are marked, else the value says Custom as strongly as the label. A chip asks
-    /// before it replaces them (`Dialog::ConfirmPreset`). The chips are one line beside the label
-    /// where the row has room for both and under it where it has not: one line while they fit,
-    /// then two lines of two with shared columns as on a phone, then a chip a line.
-    fn presets_row(&mut self, ui: &mut Ui) {
-        /// The least the label keeps beside the chips.
-        const LABEL_MIN: f32 = 120.0;
-        let vrr_capable = self.vrr_capable();
-        let chosen = presets::chosen(&preset_current(&self.settings, vrr_capable));
-        let value = chosen.map_or_else(|| tr("Custom").to_owned(), preset_value);
-        let mut asked = None;
-        group_row(ui, |ui| {
-            // The chips' widths decide where they go, and beside the label they end at the row's
-            // right edge: a wider row would widen the whole page of rows below it. The widths are
-            // the last frame's, their labels' before the first.
-            const N: usize = Preset::ALL.len();
-            let chips_id = Id::unique("settings-preset-chips");
-            let wide = ui
-                .data(|d| d.get_temp::<[f32; N]>(chips_id))
-                .unwrap_or_else(|| {
-                    let font = semibold(text::CAPTION);
-                    Preset::ALL.map(|p| {
-                        ui.painter()
-                            .layout_no_wrap(
-                                tr(preset_label(p)).to_owned(),
-                                font.clone(),
-                                Color32::WHITE,
-                            )
-                            .size()
-                            .x
-                            + 40.0
-                    })
-                });
-            let gap = ui.spacing().item_spacing.x;
-            let room = ui.available_width();
-            let line = wide.iter().sum::<f32>() + (N.saturating_sub(1) as f32) * gap;
-            let col0 = wide.iter().step_by(2).copied().fold(0.0f32, f32::max);
-            let col1 = wide
-                .iter()
-                .skip(1)
-                .step_by(2)
-                .copied()
-                .fold(0.0f32, f32::max);
-            let columns = (col0, col1);
-            let beside = room - gap - line >= LABEL_MIN;
-            let per_line = if line <= room {
-                N
-            } else if columns.0 + gap + columns.1 <= room {
-                2
-            } else {
-                1
-            };
-            let label = |ui: &mut Ui, width: f32| {
-                ui.vertical(|ui| {
-                    ui.set_width(width);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(
-                        RichText::new(tr("Presets"))
-                            .font(semibold(text::BODY))
-                            .color(ON_SURFACE),
-                    );
-                    // No preset: the settings are the player's own.
-                    let words = RichText::new(value.as_str());
-                    ui.label(if chosen.is_some() {
-                        words.font(regular(text::CAPTION)).color(ON_SURFACE_VARIANT)
-                    } else {
-                        words.font(semibold(text::CAPTION)).color(ON_SURFACE)
-                    });
-                });
-            };
-            let mut measured = wide;
-            let mut chip = |ui: &mut Ui, at: usize| {
-                let preset = Preset::ALL[at];
-                // An Apple TV runs on mains power: nothing for Battery saver to save.
-                if cfg!(target_os = "tvos") && preset == Preset::BatterySaver {
-                    measured[at] = 0.0;
-                    return;
-                }
-                let chip = section_chip(
-                    ui,
-                    preset_label(preset),
-                    chosen == Some(preset),
-                    Size::COMPACT,
-                );
-                name_for_readers(
-                    ui,
-                    &chip,
-                    preset_label(preset),
-                    en("One-tap sets of resolution, frame rate and bitrate."),
-                );
-                self.focus_item(&chip, preset_key(preset), false);
-                measured[at] = chip.rect.width();
-                if chip.clicked() {
-                    asked = Some(preset);
-                }
-            };
-            if beside {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(design_tokens::SIZE_ROW_HEIGHT - 2.0 * 8.0);
-                    label(ui, room - gap - line);
-                    for at in 0..N {
-                        chip(ui, at);
-                    }
-                });
-            } else {
-                label(ui, room);
-                ui.add_space(space::XS);
-                ui.spacing_mut().item_spacing.y = gap;
-                for first in (0..N).step_by(per_line) {
-                    ui.horizontal(|ui| {
-                        for at in first..(first + per_line).min(N) {
-                            chip(ui, at);
-                            // Multi-line grid of two: the second chips start under each other.
-                            if per_line == 2 && at == first && at + 1 < N {
-                                ui.add_space(columns.0 - wide[first]);
-                            }
-                        }
-                    });
-                }
+            if fold.is_some() {
+                up_the_rows(ui, rows_rect, up_from);
             }
-            if measured
-                .iter()
-                .zip(&wide)
-                .any(|(now, before)| (now - before).abs() > 0.5)
-            {
-                ui.data_mut(|d| d.insert_temp(chips_id, measured));
-                ui.ctx().request_repaint();
-            }
-        });
-        if let Some(preset) = asked {
-            self.dialog = Dialog::ConfirmPreset(preset);
-            self.focus_dialog = true;
         }
     }
 
@@ -1119,6 +1154,11 @@ impl Launcher {
         let beside = view.actions.iter().find(|(action, _)| *action == id);
         if let (Some(from), Some(&(_, value))) = (from, beside)
             && from != value
+            // Of buttons side by side the value is all of them, which takes no focus: it would be gone.
+            && ui
+                .ctx()
+                .read_response(value)
+                .is_some_and(|r| r.sense.is_focusable())
         {
             ui.memory_mut(|m| m.request_focus(value));
             ui.ctx().request_repaint();
@@ -1147,7 +1187,12 @@ impl Launcher {
         }
         let focused = ui.memory(|m| m.focused());
         let rect = |id: Id| ui.ctx().read_response(id).map(|r| r.rect);
-        let in_rows = |id: Id| rect(id).is_some_and(|r| rows.contains(r.center()));
+        // `rows` ends one window below the page's top and scrolls away with it; the rows go on below.
+        let in_rows = |id: Id| {
+            rect(id).is_some_and(|r| {
+                rows.x_range().contains(r.center().x) && r.center().y >= rows.top()
+            })
+        };
         if let Some((from, from_rect)) = self.settings_view.left_from.take() {
             let open = entries
                 .iter()
@@ -1170,6 +1215,21 @@ impl Launcher {
         // Only track unconsumed Left keys: sliders and text fields consume Left for themselves.
         let left = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::ArrowLeft, pressed: true, modifiers, .. } if !modifiers.any())));
         if let Some(from) = focused.filter(|&id| left && in_rows(id)) {
+            // On an Apple TV the focus goes there at once: its ring would show for a frame on the section
+            // that happens to stand on the row's line.
+            if self.apple_tv
+                && first_of_row(ui, from, rows)
+                && let Some(&(_, entry)) = entries
+                    .iter()
+                    .find(|&&(name, _)| name == self.settings_view.section)
+            {
+                ui.memory_mut(|m| {
+                    m.request_focus(entry);
+                    m.move_focus(egui::FocusDirection::None);
+                });
+                ui.ctx().request_repaint();
+                return;
+            }
             self.settings_view.left_from = rect(from).map(|r| (from, r));
             // The frame that corrects the move, even when nothing else asks for one.
             ui.ctx().request_repaint();
@@ -1330,6 +1390,9 @@ impl Launcher {
             group: "",
             heading: None,
             only: &[],
+            part: None,
+            line: None,
+            above: None,
             actions: Vec::new(),
             found: [0; SECTION_COUNT],
             shown: true,
@@ -1437,7 +1500,7 @@ impl Launcher {
         let (mut open_controllers, mut open_help) = (None, false);
         let mut restart = false;
         let mut open_page: Option<Screen> = None;
-        let mut jump_section: Option<&'static str> = None;
+        let mut jump_section = None;
         let open_hdr_cal;
         let open_color_lut;
         let section_toast;
@@ -1487,6 +1550,8 @@ impl Launcher {
                 reset_all,
                 reset_stream: false,
                 controller_test: &mut self.controller_test,
+                studio: &mut self.settings_view.studio,
+                saved_shortcuts: &self.shortcuts.data,
                 open_controllers,
                 open_help,
                 restart,
@@ -1576,7 +1641,7 @@ impl Launcher {
                 self.settings_view.to_top = true;
                 ui.memory_mut(|m| m.request_focus(search_id()));
             }
-            Some(NoResults::ConnectionTest) => jump_section = Some(en("Streaming")),
+            Some(NoResults::ConnectionTest) => jump_section = Some((en("Streaming"), None)),
             Some(NoResults::ControllerButtons) => open_controllers = Some(false),
             Some(NoResults::Help) => open_help = true,
             None => {}
@@ -1669,8 +1734,11 @@ impl Launcher {
         if restart {
             commands.push(Command::RestartNightjar);
         }
-        if let Some(section) = jump_section {
+        if let Some((section, source)) = jump_section {
             self.settings_view.open(section);
+            if open == QUICK_SETTINGS && !listing {
+                self.settings_view.return_quick_row = source;
+            }
             self.settings_view.focus_rows = true;
             ui.ctx().request_repaint();
         }

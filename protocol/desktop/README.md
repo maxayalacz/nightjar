@@ -13,6 +13,8 @@ mapped-plane fallback. The client probes HEVC and AV1 with fixtures before offer
 
 ![Home in Nightjar on a computer, with a running game, its Resume button and the games played last](../../docs/assets/readme/desktop-home.webp)
 
+Use the **Open URLs** action in Shortcuts on Mac to open `rubylight://nightjar/pcs`, `rubylight://nightjar/games` or `rubylight://nightjar/continue`. Continue shows the most recent visible game on a paired PC. With no matching game it opens the start page. You still choose when to play.
+
 ### Install
 
 Each release gets a single universal disk image, `nightjar-desktop-<version>-macos-universal.dmg`,
@@ -212,11 +214,11 @@ Settings, paired PCs, controller layouts, app lists, cover art, logs, screenshot
 
 1. Start Nightjar on the same network as the PC. PCs found on the network appear automatically; otherwise choose **Add PC** and enter the address (`host`, `host:port` or an IPv6 address), or paste the pairing link from a Rubylight PC's QR code to add and pair it in one step.
 2. Select the PC, choose **Pair** and enter the PIN that Nightjar shows in the host's web UI. With Moonlight on this computer, [its PCs can come over already paired](../../docs/pairing.md#from-moonlight).
-3. Choose a game. **Ctrl+Alt+Shift+Tab**, or **Start+Back** on a controller, opens the [Control Center](../../docs/controls.md#the-control-center), a dock at the right edge whose modules the triggers or **Ctrl+Tab** step through; **Ctrl+Alt+Shift+Q**, or its **Disconnect** (**Y**), leaves the stream.
+3. Choose a game. **Ctrl+Alt+Shift+Tab**, or **Start+Back** on a controller, opens the [Control Center](../../docs/controls.md#the-control-center), a row along the bottom of the game with **Return to stream** in the middle and **More** opening its sections (which the triggers or **Ctrl+Tab** step through); **Ctrl+Alt+Shift+Q**, or **Leave**, leaves the stream.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="../../docs/assets/readme/desktop-settings.webp" alt="Settings on a computer, open at Essentials, with the sections on the left and a search (demo data)"><br><sub><b>Settings you can find.</b> Sections on the left, a search that works with a controller, and every setting in plain words with a Reset beside each change.</sub></td>
+<td width="50%" valign="top"><img src="../../docs/assets/readme/desktop-settings.webp" alt="Settings on a computer, open at Quick settings, with the sections on the left and a search (demo data)"><br><sub><b>Settings you can find.</b> Sections on the left, a search that works with a controller, and every setting in plain words with a Reset beside each change.</sub></td>
 <td width="50%" valign="top"><img src="../../docs/assets/shots/desktop-help.webp" alt="The Help page with getting started in three steps and the keyboard shortcuts in the launcher and in a stream (demo data)"><br><sub><b>Help built in.</b> F1 opens getting started, every keyboard shortcut, your controller's buttons and fixes for common problems.</sub></td>
 </tr>
 </table>
@@ -272,7 +274,7 @@ Everything below works on Windows and Linux unless a platform is named; the [mac
 - **Continue here** moves a game another device is playing to this one; **Stream here too** streams beside it.
 - **When Nightjar opens** shows Home (the default) or the PCs, continues the last game or starts a chosen game, and **Start Nightjar when I sign in** starts it with the desktop session (also in the Flatpak).
 - **Co-op sessions** join or start a co-op session on hosts that offer it, and **Microphone only** sends just this device's microphone. **Speakers only** plays the PC’s sound without video or input and keeps playing when minimized.
-- The [Control Center](../../docs/controls.md#the-control-center) over a stream: a dock at the right edge with a rail of modules (Quick, Picture, Audio, Clips, PC, Controller, Guests and Power), and Return to stream, Disconnect and Quit game under every page. Its PC page has the session and graphics page (Rubylight 3.0): Resume, Disconnect, End session and Quit game with confirmation, the connection facts, and the Radeon panel.
+- The [Control Center](../../docs/controls.md#the-control-center) over a stream: a row along the bottom of the game with **Return to stream** in the middle, **Picture** opening an inline tuning strip, and **More** opening every section (Quick, Picture, Audio, Clips, PC, Controller, Guests, Power and Split screen). Its PC page has the session and graphics page (Rubylight 3.0): Resume, Disconnect, End session and Quit game with confirmation, the connection facts, and the Radeon panel.
 - **Suspend game** and **Resume game** with a PC that has Quick Suspend on, and Instant Replay's **Save clip** and **Start recording** with a PC that offers Stream DVR (see [Quick Suspend](../../docs/console.md#quick-suspend) and [Instant Replay](../../docs/console.md#instant-replay)).
 - **Quick resume**, per-game quit on leave, and **Input-only on any PC**.
 
@@ -307,7 +309,7 @@ Everything below works on Windows and Linux unless a platform is named; the [mac
 **Diagnostics and interface**
 
 - Performance overlay in Compact, Statistics and Debug modes, with the host's CPU and GPU readings and pipeline frame rates where offered; the [Stream Doctor](../../docs/stream-health.md) (**Why did my stream stutter?**), which names the cause with the number behind it and offers fixes for this stream with undo; statistics export.
-- Settings presets, including Smooth TV and Wi-Fi / Away; a stream profile kept for each screen (**Profile for this screen**).
+- Settings presets, including Desktop text, Smooth TV and Wi-Fi / Away; a stream profile kept for each screen (**Profile for this screen**).
 - 15 languages ([translations](../../docs/TRANSLATIONS.md#desktop)); settings search (Ctrl+F); UI zoom, high contrast, reduced motion, and screen readers through UI Automation on Windows and AT-SPI on Linux. PIN lock. An automatic update check at most once every 12 hours, and one on request (**Check for updates now**), with a one-click update on Windows, in the AppImage and on a Mac (a portable Windows copy, and a Mac copy that cannot replace itself, link to the release page).
 - Early decode for PyroWave, off by default (see [early decode](../../docs/early-decode.md)).
 

@@ -106,14 +106,12 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public boolean enableHdr;
     /** Temporarily set the stream window to maximum screen brightness while streaming HDR. */
     public boolean hdrMaxBrightness;
+    /** Ask Android 14+ for COLOR_MODE_HDR on the stream window while an HDR stream is active. */
+    public boolean hdrWindowColorMode;
     /** Ask for 10-bit SDR when HDR is not streamed (see Sdr10Policy). Global only: not part of a PC's profile. */
     public boolean enableSdr10Bit;
     public boolean enablePip;
     public boolean autoReconnect;
-    /** Run the network (conntest) port test by itself after a failed start/termination or a
-     *  failed manual add (on by default, the long-standing behaviour). Android only: the
-     *  desktop client runs that test only by hand. The manual button is never gated by it. */
-    public boolean conntestAuto = true;
     /** Automatically Quick Suspend the game on the PC when pressing Power to sleep, and resume on unlock. */
     public boolean autoQuickSuspend;
     /** Seconds a stream waits for a silent network; 0 is off (see NetworkGrace). */
@@ -184,6 +182,12 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public boolean bindAllUsb;
     public boolean mouseEmulation;
     public boolean gamepadRadialWheel;
+    /** Which button is held to open the radial wheel ({@code "start"} [default] or {@code "guide"}). */
+    public String gamepadRadialWheelButton = "start";
+
+    public boolean radialWheelUsesGuide() {
+        return "guide".equals(gamepadRadialWheelButton);
+    }
     public boolean mouseEmulationFixedStep;
     public int mouseEmulationSensitivity = DEFAULT_MOUSE_EMULATION_SENSITIVITY;
     public boolean disableRumble;
@@ -334,6 +338,8 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public static final int LOW_LATENCY_RELEASE_HOST_TIMING = 1;
     public static final int LOW_LATENCY_RELEASE_FAST_VSYNC = 2;
     public static final int LOW_LATENCY_RELEASE_IMMEDIATE = 3;
+    /** User-supplied Android MediaFormat decoder flags ({@code custom_decoder_flags}). */
+    public static final String CUSTOM_DECODER_FLAGS_PREF_STRING = "custom_decoder_flags";
 
     /** Auto or On while {@link #disableHevcLowLatency} is false; use {@link #hevcLowLatency()}. */
     public int hevcLowLatencyMode;
@@ -343,6 +349,8 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public int mtkLowLatencyMode;
     /** Low-latency direct output release method ({@link #LOW_LATENCY_RELEASE_STANDARD} by default). */
     public int lowLatencyReleaseMode = LOW_LATENCY_RELEASE_STANDARD;
+    /** Raw user-supplied custom MediaFormat decoder flags; empty by default. */
+    public String customDecoderFlags = "";
     public boolean phonePerformanceHints;
     public String decoderCpuWarmup = "off";
     public boolean fractionalVsync;
@@ -426,7 +434,7 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
         this.ultraLowLatency = !this.vrr && baseUltraLowLatency;
         this.reduceRefreshRate = !this.vrr && baseReduceRefreshRate;
         this.contentRateFrameRate = com.limelight.binding.video.DisplayFrameRatePolicy.tracksContentRate(
-                baseContentRateFrameRate, this.reduceRefreshRate, this.vrr, false);
+                baseContentRateFrameRate, this.reduceRefreshRate, this.vrr);
     }
 
     /**
@@ -663,7 +671,15 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     public static PreferenceConfiguration readPreferences(Context context, String hostUuid, HostCapabilities caps,
                                                           String appUuid, String stableId, int appId,
                                                           StreamLayers.Network network, StreamScreen screen) {
-        return PreferenceReader.readLayered(context, hostUuid, caps, appUuid, stableId, appId, network, screen);
+        return readPreferences(context, hostUuid, caps, appUuid, stableId, appId, network, screen, null);
+    }
+
+    /** Reconnects, second screens and saved bitrate changes keep the original stream's profile. */
+    public static PreferenceConfiguration readPreferences(Context context, String hostUuid, HostCapabilities caps,
+                                                          String appUuid, String stableId, int appId,
+                                                          StreamLayers.Network network, StreamScreen screen,
+                                                          String startProfile) {
+        return PreferenceReader.readLayered(context, hostUuid, caps, appUuid, stableId, appId, network, screen, startProfile);
     }
 
     /** The codec for all PCs, or the device's own choice when that is PyroWave too. */
@@ -800,6 +816,12 @@ public class PreferenceConfiguration extends SettingsCatalogGen {
     /** Low-latency direct output release method: Standard by default. */
     public static int readLowLatencyReleaseMode(SharedPreferences prefs) {
         return parseLowLatencyReleaseMode(prefs.getString(LOW_LATENCY_RELEASE_MODE_PREF_STRING, "standard"));
+    }
+
+    /** Raw user-supplied custom MediaFormat decoder flags; never null. */
+    public static String readCustomDecoderFlags(SharedPreferences prefs) {
+        String value = prefs.getString(CUSTOM_DECODER_FLAGS_PREF_STRING, "");
+        return value == null ? "" : value;
     }
 
     public static DirectToScreen readDirectToScreen(SharedPreferences prefs) {

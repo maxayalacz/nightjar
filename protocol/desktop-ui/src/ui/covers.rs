@@ -114,6 +114,17 @@ pub(super) fn tile_colors(hue: usize) -> (Color32, Color32) {
     HUES[hue % HUES.len()]
 }
 
+/// The two ends of the gradient on the tile of `title`, for a picture of it outside the app.
+pub fn tile_ends(title: &str) -> (Color32, Color32) {
+    use nightjar_policy::tile::{tile_pair, title_hash};
+    tile_colors(tile_pair(title_hash(title)))
+}
+
+/// Whether an app is no game but the PC's desktop or a launcher.
+pub fn is_no_game(title: &str) -> bool {
+    tile_icon(title).is_some()
+}
+
 /// What stands on the tile of an app that is no game, over its name.
 fn tile_icon(title: &str) -> Option<Icon> {
     let title = title.trim().to_lowercase();
@@ -449,8 +460,7 @@ pub(super) fn poster(
     let size = vec2(width, height + caption.height());
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let response = ui.interact(rect, ui.scope_id().with(("slot", key)), Sense::click());
-    let said = badge.said(name);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, said.clone()));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, badge.said(name)));
     if !ui.is_rect_visible(rect.expand(glass::focus_reach(ui.ctx()))) {
         return response;
     }
@@ -469,7 +479,7 @@ pub(super) fn poster(
     } else if badge == Badge::Running && caption.lines < 2 {
         running_dot(&mut shapes, shown);
     }
-    paint_lift(&mut shapes, &ctx, shown, r, feel.lift);
+    pointed_at(&mut shapes, &ctx, shown, r, &feel);
     ui.painter().extend(shapes);
     if let Some(bounds) = focus_bounds(&ctx, shown, &response) {
         let mut ring = Vec::new();
@@ -477,9 +487,13 @@ pub(super) fn poster(
         glass::defer_focused(ui, ring);
     }
     let at = pos2(rect.left(), rect.top() + height + CAPTION_GAP);
+    if !frame::shows_words(&ctx, at.y + CAPTION_LINE) {
+        return response;
+    }
     caption_name(ui, &response, at, name, width);
     if caption.lines > 1
         && let Some(words) = badge.words()
+        && frame::shows_words(&ctx, at.y + 2.0 * CAPTION_LINE)
     {
         let words = match badge {
             Badge::Update(line) if chrome::measure(ui, &words, regular(text::LABEL)) > width => {
@@ -490,6 +504,23 @@ pub(super) fn poster(
         caption_about(ui, at + vec2(0.0, CAPTION_LINE), &words, badge.dot(), width);
     }
     response
+}
+
+/// A cover the pointer is on: a line around it, which bright and dark art show the same and leave as it is.
+/// A tint lies on the art only while it is held. The focus has its own ring there.
+fn pointed_at(out: &mut Vec<Shape>, ctx: &egui::Context, rect: Rect, r: f32, feel: &glass::Feel) {
+    const LINE: f32 = 2.0;
+    if feel.lift <= 0.0 {
+        return;
+    }
+    if !feel.focused {
+        let ink = OUTLINE.gamma_multiply(feel.lift.min(1.0));
+        glass::rim(out, ctx, rect.expand(LINE), r + LINE, LINE, &|_| ink);
+    }
+    if feel.lift > 1.0 {
+        let held = shade::PRESS_FILL_LIFT.get().gamma_multiply(feel.lift - 1.0);
+        glass::solid(out, ctx, rect, r, held);
+    }
 }
 
 /// The second line under a cover: a dot when the game runs or sleeps, and a word or two in the quieter ink.

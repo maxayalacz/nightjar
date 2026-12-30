@@ -70,7 +70,7 @@
     <string name="conn_starting">Wird gestartet</string>
     <string name="conn_error_title">Verbindung fehlgeschlagen</string>
     <string name="conn_terminated_title">Stream beendet</string>
-    <string name="ip_hint">IP-Adresse oder PC-Name</string>
+    <string name="ip_hint">IP-Adresse oder Name (auch Tailscale)</string>
     <string name="searching_pc">Suche nach PCs…</string>
     <string name="yes">Ja</string>
     <string name="lost_connection">Verbindung zum PC verloren</string>
@@ -101,6 +101,10 @@
     <string name="applist_menu_cancel">Abbrechen</string>
     <string name="applist_menu_details">Details anzeigen</string>
     <string name="applist_menu_scut">Verknüpfung erstellen</string>
+    <string name="hide_device">Gerät ausblenden</string>
+    <string name="unhide_device">Gerät wieder einblenden</string>
+    <string name="show_hidden_devices">Ausgeblendete anzeigen (%1$d)</string>
+    <string name="show_fewer_devices">Weniger anzeigen (%1$d)</string>
     <string name="applist_menu_hide_app">Spiel ausblenden</string>
     <string name="applist_quit_app">Wird beendet</string>
     <string name="applist_quit_success">App beendet</string>
@@ -397,6 +401,13 @@
     <string name="keyboard_shortcuts_save">Speichern</string>
     <string name="keyboard_shortcuts_delete">Löschen</string>
     <string name="keyboard_shortcuts_name">Name der Schaltfläche</string>
+    <string name="macro_add">Schritt hinzufügen</string>
+    <string name="macro_remove">Schritt entfernen</string>
+    <string name="macro_step">Schritt %1$d</string>
+    <string name="macro_hold">Halten (ms)</string>
+    <string name="macro_wait">Warten (ms)</string>
+    <string name="macro_limits">1–16 Schritte, 10–5000 ms halten, 0–10000 ms warten, insgesamt höchstens 30 s.</string>
+    <string name="macro_hotkeys">Strg + Alt + Umschalt + 1–9 startet die ersten neun Makros in Listenreihenfolge. Mit 0 statt der Zahl stoppst du das Makro.</string>
     <string name="keyboard_shortcuts_chord">Tasten, zum Beispiel CTRL + C</string>
     <string name="keyboard_shortcuts_invalid">Gib einen Namen und 1–8 unterstützte Tasten ohne Wiederholungen ein.</string>
     <string name="keyboard_shortcuts_import">Tastenkürzel importieren</string>
@@ -1194,4 +1205,17 @@
     <string name="wake_relay_host_running">Läuft im Hintergrund.</string>
     <string name="wake_relay_host_paused">Während des Streamens pausiert.</string>
     <string name="wake_relay_host_turn_off">Ausschalten</string>
+    <string name="title_custom_decoder_flags">Eigene Decoder-Flags</string>
+    <string name="summary_custom_decoder_flags">Sendet zusätzliche Android-MediaFormat-Schlüssel vor der Einrichtung an den Hardware-Videodecoder und überschreibt integrierte Niedriglatenz- und Hersteller-Flags. Falsche Werte können Verzögerung erhöhen, HDR stören oder die Dekodierung verhindern; leer lassen, außer beim Testen bestimmter Schlüssel.</string>
+    <string name="custom_decoder_flags_dialog_help">Sendet zusätzliche Android-MediaFormat-Schlüssel vor der Einrichtung an den Hardware-Videodecoder und überschreibt die Niedriglatenz- und Hersteller-Flags von Nightjar. Falsche Schlüssel oder Werte können Verzögerung erhöhen, HDR stören oder die Dekodierung verhindern; leer lassen, außer beim Testen bestimmter Schlüssel.\n\nEin Eintrag pro Zeile (oder durch Komma/Semikolon getrennt):\n• key=value (Ganzzahl, Dezimalzahl, Long mit L oder Text)\n• -key zum Entfernen eines Flags\n• # Kommentar</string>
+    <string name="custom_decoder_flags_none">Aus</string>
+    <string name="custom_decoder_flags_count">%1$d Flags</string>
+    <string name="custom_decoder_flags_with_invalid">%1$s (%2$d übersprungen)</string>
+    <string name="custom_decoder_flags_clear">Leeren</string>
+    <string name="custom_decoder_flags_invalid">Ungültiger Eintrag: %1$s</string>
+    <string name="custom_decoder_flags_dropped_notice">Der Decoder hat deine eigenen Decoder-Flags abgelehnt, daher wurde Nightjar ohne sie gestartet.</string>
+    <string name="perf_overlay_custom_decoder_flags">Eigene Decoder-Flags: %1$s</string>
+    <string name="perf_overlay_custom_decoder_flags_dropped">Eigene Decoder-Flags: übersprungen (vom Decoder abgelehnt)</string>
+    <string name="title_hdr_window_color_mode">HDR-Fensterfarbmodus</string>
+    <string name="summary_hdr_window_color_mode">Wenn HDR blass oder zu dunkel wirkt, kannst du ab Android 14 ein HDR-Fenster anfordern. Das kann die GPU stärker belasten oder die Helligkeit der Einblendungen ändern.</string>
 </resources>

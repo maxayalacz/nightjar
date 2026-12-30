@@ -926,6 +926,46 @@ fn poll_barrier_waits_for_inflight_update_and_blocks_reentry() {
 }
 
 #[test]
+fn right_alt_chords_match_on_both_edges_during_present_and_in_the_loop() {
+    use nightjar_core::input::packets::modifier;
+    for system_keys in [false, true] {
+        let rules = Rules {
+            keys: Some(KeyRules {
+                system_keys,
+                right_alt_as_meta: true,
+                ..KEYS
+            }),
+            ..PRESENTING
+        };
+        for scan in [
+            SDL_SCANCODE_C,
+            SDL_SCANCODE_V,
+            SDL_SCANCODE_X,
+            SDL_SCANCODE_A,
+            SDL_SCANCODE_Z,
+            SDL_SCANCODE_TAB,
+            SDL_SCANCODE_SPACE,
+        ] {
+            let main = key_input(scan, SDL_KMOD_RALT, system_keys, true, false).unwrap();
+            assert_eq!(main.modifiers, modifier::META);
+            for down in [true, false] {
+                assert_eq!(
+                    direct_key(Some(rules), (0, 0), scan, SDL_KMOD_RALT, down),
+                    Some(main)
+                );
+            }
+        }
+        let mixed = SDL_KMOD_RALT | SDL_KMOD_LALT | SDL_KMOD_LCTRL;
+        assert_eq!(
+            key_input(SDL_SCANCODE_C, mixed, system_keys, true, false)
+                .unwrap()
+                .modifiers,
+            modifier::META | modifier::CTRL | modifier::ALT
+        );
+    }
+}
+
+#[test]
 fn direct_key_swaps_macos_modifiers_while_keeping_raw_stream_hotkeys() {
     use nightjar_core::input::packets::modifier;
     let swapped = Rules {
@@ -1420,6 +1460,128 @@ fn keys_wait_behind_an_alt_release_left_to_the_main_loop() {
     assert_eq!(through(&shared, &mut key(SDL_SCANCODE_A, true)), SENT);
 }
 
+/// A key event of the keyboard.
+fn key(scancode: SDL_Scancode, mods: SDL_Keymod, down: bool) -> SDL_Event {
+    let mut event = event(if down {
+        SDL_EVENT_KEY_DOWN
+    } else {
+        SDL_EVENT_KEY_UP
+    });
+    event.key.scancode = scancode;
+    event.key.r#mod = mods;
+    event.key.down = down;
+    event
+}
+
+/// The main loop's last wait before a picture, with `during` in place of the time it waits.
+fn last_wait(shared: &Shared<TestInput>, rules: Rules, during: impl FnOnce()) {
+    let ran = std::cell::Cell::new(false);
+    super::super::render::delay_lent(
+        // Long enough that no busy machine is done lending only after it.
+        60_000_000_000,
+        || rules,
+        |rules| {
+            let polls = freeze(&shared.frozen, rules);
+            assert!(!polls, "the controllers are the main loop's");
+        },
+        |_| {
+            during();
+            ran.set(true);
+        },
+    );
+    assert!(ran.get(), "waited");
+    assert!(lock(&shared.frozen).rules.is_none(), "taken back");
+}
+
+/// Outside the present too: what comes in the last 1.5 ms before a picture leaves then, in its
+/// order, and the main loop has the input again when the wait ends. Controllers are not lent for it.
+#[test]
+fn keys_clicks_and_the_pointer_leave_during_the_last_wait_before_a_picture() {
+    let shared = test_shared(false);
+    let none = SDL_KMOD_NONE;
+    let mut before = key(SDL_SCANCODE_W, none, true);
+    assert_eq!(through(&shared, &mut before), QUEUED, "nothing is lent yet");
+    shared.dispatched(&before);
+    let mut pad = event(SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+    last_wait(&shared, pointing(), || {
+        for mut event in [
+            key(SDL_SCANCODE_A, none, true),
+            moved(100.0, 50.0),
+            left(true),
+            left(false),
+            key(SDL_SCANCODE_A, none, false),
+        ] {
+            let mark = through(&shared, &mut event);
+            assert!(sent(&event), "{mark:#x}");
+        }
+        assert_eq!(through(&shared, &mut pad), QUEUED_PAD);
+    });
+    shared.dispatched(&pad);
+    let main_loop = TestInput::new();
+    let code = key_input(SDL_SCANCODE_A, none, false, false, false).expect("A has a code");
+    main_loop.with_input(|q| {
+        let _ = q.send_keyboard(0x8000 | code.code, true, code.modifiers, code.flags);
+        let _ = q.send_mouse_position(100, 50, 1920, 1080);
+        let _ = q.send_mouse_button(1, true);
+        let _ = q.send_mouse_button(1, false);
+        let _ = q.send_keyboard(0x8000 | code.code, false, code.modifiers, code.flags);
+    });
+    let late = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    assert_eq!(
+        shared.input.drain_packets(late),
+        main_loop.drain_packets(late),
+        "as the main loop would have sent them"
+    );
+    let mut after = key(SDL_SCANCODE_D, none, true);
+    assert_eq!(
+        through(&shared, &mut after),
+        QUEUED,
+        "the main loop's again"
+    );
+    assert!(shared.input.drain_packets(late).is_empty());
+}
+
+/// Alt+Tab, or a stream shortcut, in the last wait: what follows it stays behind it past the end of
+/// the wait, until the main loop has handled it, and the Alt that went out is there to be let go.
+#[test]
+fn a_focus_change_or_a_shortcut_in_the_last_wait_holds_what_follows_for_the_main_loop() {
+    let chord = SDL_Keymod(SDL_KMOD_CTRL.0 | SDL_KMOD_ALT.0 | SDL_KMOD_SHIFT.0);
+    for (mut own, mark) in [
+        (event(SDL_EVENT_WINDOW_FOCUS_LOST), BARRIER),
+        (key(SDL_SCANCODE_TAB, chord, true), QUEUED),
+    ] {
+        let shared = test_shared(false);
+        let late = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let mut follows = [key(SDL_SCANCODE_A, SDL_KMOD_NONE, true), left(true)];
+        last_wait(&shared, pointing(), || {
+            let mut alt = key(SDL_SCANCODE_LALT, SDL_KMOD_LALT, true);
+            assert_eq!(through(&shared, &mut alt), SENT);
+            assert_eq!(shared.input.drain_packets(late).len(), 1, "Alt");
+            assert_eq!(through(&shared, &mut own), mark);
+            for event in &mut follows {
+                assert!(matches!(through(&shared, event), QUEUED | ORDERED));
+            }
+        });
+        // The next wait without the main loop's events in between, as while the controllers' next
+        // reading splits it.
+        last_wait(&shared, pointing(), || {
+            let mut next = key(SDL_SCANCODE_D, SDL_KMOD_NONE, true);
+            assert_eq!(through(&shared, &mut next), QUEUED);
+            shared.dispatched(&next);
+        });
+        assert!(shared.input.drain_packets(late).is_empty(), "{mark:#x}");
+        assert_eq!(shared.take_sent_down().0, HashSet::from([0xA4]), "Alt");
+        shared.dispatched(&own);
+        for event in &follows {
+            shared.dispatched(event);
+        }
+        last_wait(&shared, pointing(), || {
+            let mut next = key(SDL_SCANCODE_D, SDL_KMOD_NONE, true);
+            assert_eq!(through(&shared, &mut next), SENT);
+        });
+    }
+}
+
 /// What `moves` are on the wire when nothing else is sent.
 fn relative_packets(moves: &[(i16, i16)]) -> Vec<nightjar_core::input::InputPacket> {
     let reference = TestInput::new();
@@ -1597,13 +1759,13 @@ fn remote_pointer_shared_left_keeps_the_first_press_and_last_release() {
                 }
                 assert_eq!(remote_packet_kinds(&shared), [MOUSE_BUTTON_DOWN]);
                 if remote_releases_first {
-                    release_remote(true);
+                    release_remote.release(true);
                     assert!(remote_packet_kinds(&shared).is_empty());
                     physical(false);
                 } else {
                     physical(false);
                     assert!(remote_packet_kinds(&shared).is_empty());
-                    release_remote(true);
+                    release_remote.release(true);
                 }
                 assert_eq!(remote_packet_kinds(&shared), [MOUSE_BUTTON_UP]);
             }
@@ -1931,4 +2093,21 @@ fn camera_drag_orders_both_edges_and_first_move_but_leaves_left_drag_alone() {
     let mut motion = moved(20.0, 10.0);
     through(&shared, &mut motion);
     assert!(!sent(&motion));
+}
+
+#[test]
+fn flushing_gamepad_events_clears_queued_pads_across_both_split_screen_streams() {
+    let stream_a = Arc::new(test_shared(false));
+    let stream_b = Arc::new(test_shared(false));
+    stream_a.queued_pads.store(3, Ordering::Release);
+    stream_b.queued_pads.store(2, Ordering::Release);
+
+    clear_served_queued_pads(&[stream_a.clone(), stream_b.clone()]);
+    assert_eq!(stream_a.queued_pads.load(Ordering::Acquire), 0);
+    assert_eq!(stream_b.queued_pads.load(Ordering::Acquire), 0);
+
+    // Even after Stream B closes and leaves `served`, flushing still clears Stream A.
+    stream_a.queued_pads.store(1, Ordering::Release);
+    clear_served_queued_pads(std::slice::from_ref(&stream_a));
+    assert_eq!(stream_a.queued_pads.load(Ordering::Acquire), 0);
 }

@@ -220,7 +220,9 @@ final class GameRadialWheel implements ControllerHandler.RadialWheelHost {
             if (down && (keyCode == KeyEvent.KEYCODE_BUTTON_B
                     || keyCode == KeyEvent.KEYCODE_BACK
                     || keyCode == KeyEvent.KEYCODE_ESCAPE
-                    || keyCode == KeyEvent.KEYCODE_BUTTON_START)) {
+                    || keyCode == KeyEvent.KEYCODE_BUTTON_START
+                    || (game.prefConfig != null && game.prefConfig.radialWheelUsesGuide()
+                        && keyCode == KeyEvent.KEYCODE_BUTTON_MODE))) {
                 cancelDisconnectCountdown();
             }
             return true;
@@ -288,6 +290,7 @@ final class GameRadialWheel implements ControllerHandler.RadialWheelHost {
                 for (int i = 0; i < own.length; i++) available[i] = isSectorAvailable(own[i].action);
             }
             boolean micMuted = game.conn != null && game.conn.isMicrophoneMuted();
+            view.setHoldButton(game.prefConfig != null && game.prefConfig.radialWheelUsesGuide());
             view.showPlaces(own, available, micMuted, game.menuActions.quitsOnLeave());
             view.setSelectedSector(state.selectedSector());
             view.setVisibility(View.VISIBLE);
@@ -361,7 +364,8 @@ final class GameRadialWheel implements ControllerHandler.RadialWheelHost {
             if (seat.kind == WheelSlots.Kind.TILE) {
                 game.menuActions.runWheelTile(seat.id);
             } else if (seat.keys() != null && game.conn != null && game.conn.canSendInput()) {
-                game.keyboardInput.sendMenuShortcut(seat.keys());
+                if (seat.shortcut != null) game.keyboardInput.sendMenuShortcut(seat.shortcut);
+                else game.keyboardInput.sendMenuShortcut(seat.keys());
             }
         });
     }

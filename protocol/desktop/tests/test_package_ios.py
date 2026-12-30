@@ -44,7 +44,7 @@ def build_mocked_top_shelf(app, info, sdk="appletvos", arch="arm64"):
             mock.patch.object(package_ios, "output", return_value="/SDK"), \
             mock.patch.object(package_ios, "check_binary") as check, \
             mock.patch.object(package_ios, "check_principal_class") as principal:
-        package_ios.build_top_shelf(app, info, sdk, arch)
+        package_ios.build_top_shelf(app, info, sdk, arch, app / "group")
     return run, check, principal
 
 
@@ -70,6 +70,7 @@ class TopShelfTests(unittest.TestCase):
                 mutate(app, app / self.APPEX)
             compiled = json.dumps([{"Name": name} for name in images])
             with mock.patch.object(verify_ios_bundle, "check_binary"), \
+                    mock.patch.object(verify_ios_bundle, "check_top_shelf_links"), \
                     mock.patch.object(verify_ios_bundle, "check_principal_class"), \
                     mock.patch.object(verify_ios_bundle.subprocess, "check_output", return_value=compiled):
                 info = plistlib.loads(plistlib.dumps(self.info))
@@ -85,7 +86,7 @@ class TopShelfTests(unittest.TestCase):
         self.assertIn("-application-extension", command)
         self.assertEqual(command[command.index("-e") - 1:command.index("-e") + 3],
                          ["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain"])
-        self.assertEqual(sign, ["codesign", "--force", "--sign", "-", str(bundle)])
+        self.assertEqual(sign, ["codesign", "--force", "--sign", "-", "--entitlements", str(self.app / "group"), str(bundle)])
         check.assert_called_once_with(bundle / "NightjarTopShelf", "arm64", "tvos", False, "17.0")
         principal.assert_called_once_with(bundle / "NightjarTopShelf", "NightjarTopShelfProvider")
         metadata = plistlib.loads((bundle / "Info.plist").read_bytes())
@@ -96,7 +97,8 @@ class TopShelfTests(unittest.TestCase):
         self.assertEqual(len({(bundle / f"{card}-2x.png").read_bytes()
                               for card in ("continue", "games", "pcs")}), 3)
         self.assertEqual(plistlib.loads((bundle / "de.lproj/Localizable.strings").read_bytes()),
-                         {"Continue": "Weiter", "Games": "Spiele", "PCs": "PCs"})
+                         {"Continue": "Weiter", "Games": "Spiele", "PCs": "PCs",
+                          "Recently played": "Zuletzt gespielt"})
         self.verify()
 
     def test_extension_targets_for_both_simulators(self):
@@ -197,16 +199,34 @@ class TopShelfTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
             verify_ios_bundle.report_provisioning(self.app, platform="tvOS", resigned=False)
 
-    def test_swift_source_holds_only_the_three_shortcuts(self):
+    def test_recent_games_and_three_offline_shortcuts(self):
         source = (DESKTOP / "packaging/tvos/NightjarTopShelf.swift").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"[a-z]+://[^\"\s]*", source),
                          [f"rubylight://nightjar/{card}" for card in ("continue", "games", "pcs")])
         self.assertIn("displayAction", source)
-        # A whole word: "displayAction" ends in the same letters.
-        self.assertIsNone(re.search(r"\bplayAction\b", source))
-        for banned in ("URLSession", "import Network", "UserDefaults", "appGroup",
-                       "containerURL", "FileManager", "Keychain"):
+        self.assertIn("item.playAction = TVTopShelfAction(url: game.link)", source)
+        self.assertIn("completionHandler(games() ?? shortcuts())", source)
+        shortcuts = source.split("private func shortcuts()", 1)[1]
+        self.assertIsNone(re.search(r"\bplayAction\b", shortcuts))
+        for banned in ("URLSession", "import Network", "import Security", "SecItem",
+                       "CFNetwork", "UserDefaults", "FileHandle", "NSHomeDirectory",
+                       "NSSearchPath", "Keychain"):
             self.assertNotIn(banned, source)
+
+    def test_top_shelf_link_verifier_rejects_security_and_network_frameworks(self):
+        clean = (
+            "NightjarTopShelf:\n"
+            "\t/System/Library/Frameworks/Foundation.framework/Foundation (compatibility version 1.0.0)\n"
+            "\t/System/Library/Frameworks/TVServices.framework/TVServices (compatibility version 1.0.0)\n"
+        )
+        with mock.patch.object(verify_ios_bundle.subprocess, "check_output", return_value=clean):
+            verify_ios_bundle.check_top_shelf_links(Path("NightjarTopShelf"))
+        for fw in ("Security", "Network", "CFNetwork"):
+            linked = clean + f"\t/System/Library/Frameworks/{fw}.framework/{fw} (compatibility version 1.0.0)\n"
+            with self.subTest(framework=fw), \
+                    mock.patch.object(verify_ios_bundle.subprocess, "check_output", return_value=linked), \
+                    self.assertRaises(ValueError):
+                verify_ios_bundle.check_top_shelf_links(Path("NightjarTopShelf"))
 
     def test_only_the_top_shelf_build_matches_the_release_glob(self):
         target = Path("target")
@@ -224,6 +244,7 @@ class TopShelfTests(unittest.TestCase):
             with mock.patch.object(sys, "argv", argv), mock.patch.object(verify_ios_bundle, "verify_ipa") as check:
                 verify_ios_bundle.main()
                 self.assertEqual(check.call_args.kwargs["top_shelf"], required)
+                self.assertEqual(check.call_args.kwargs["max_minos"], (17, 0, 0))
 
     def test_resigned_phone_supports_a_new_bundle_identifier(self):
         argv = ["verify", "Nightjar.ipa", "--platform", "device", "--resigned", "--bundle-id", "org.test.phone"]
@@ -289,7 +310,7 @@ class TopShelfTests(unittest.TestCase):
 
 class ProvisioningTests(unittest.TestCase):
     def verify(self, platform, *, resigned=True, top_shelf=True, app_team="TEAM", child_team="TEAM",
-               app_signer="TEAM", child_signer="TEAM"):
+               app_signer="TEAM", child_signer="TEAM", grant_group=True):
         from datetime import datetime
 
         with tempfile.TemporaryDirectory() as work:
@@ -306,13 +327,16 @@ class ProvisioningTests(unittest.TestCase):
                 identifier = "test." + bundle.stem
                 (bundle / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": identifier}))
                 signers[bundle] = signer
-                signed[bundle] = {}
+                signed[bundle] = {verify_ios_bundle.APP_GROUPS: ["group.test.Nightjar"]} if tv and child else {}
                 if team:
-                    signed[bundle] = {"application-identifier": f"PREFIX.{identifier}",
+                    signed[bundle] = {**signed[bundle], "application-identifier": f"PREFIX.{identifier}",
                                       "com.apple.developer.team-identifier": team}
                     profile = {"Platform": ["tvOS" if tv else "iOS"], "TeamIdentifier": [team],
                                "ExpirationDate": datetime(2099, 1, 1), "ApplicationIdentifierPrefix": ["PREFIX"],
                                "Entitlements": signed[bundle]}
+                    if not grant_group and bundle == child:
+                        profile["Entitlements"] = dict(signed[bundle])
+                        profile["Entitlements"].pop(verify_ios_bundle.APP_GROUPS, None)
                     (bundle / "embedded.mobileprovision").write_bytes(plistlib.dumps(profile))
 
             def codesign(command, **kwargs):
@@ -339,6 +363,10 @@ class ProvisioningTests(unittest.TestCase):
             ):
                 with self.subTest(platform=platform, change=change), self.assertRaisesRegex(ValueError, error):
                     self.verify(platform, **change)
+
+    def test_extension_profile_must_grant_the_signed_group(self):
+        with self.assertRaisesRegex(ValueError, "appex profile does not grant"):
+            self.verify("tvos", grant_group=False)
 
     def test_resigned_device_verifier_requires_the_app_profile(self):
         with tempfile.TemporaryDirectory() as work:
@@ -406,7 +434,11 @@ class IosPackagingTests(unittest.TestCase):
         self.assertNotIn("NSCameraUsageDescription", info)
         for key, wrong in (("DTPlatformName", "iphoneos"), ("UIDeviceFamily", [1, 2]),
                            ("CFBundleSupportedPlatforms", ["iPhoneOS"]), ("GCSupportedGameControllers", []),
-                           ("GCSupportsMultipleMicroGamepads", False)):
+                           ("GCSupportsControllerUserInteraction", False),
+                           ("GCSupportsMultipleMicroGamepads", False),
+                           ("NSMicrophoneUsageDescription", "mic"),
+                           ("NSCameraUsageDescription", "cam"),
+                           ("NSPhotoLibraryAddUsageDescription", "photos")):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 verify_ios_bundle.check_info_plist({**info, key: wrong}, platform="tvos")
 
@@ -459,6 +491,12 @@ class IosPackagingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_ios_bundle.check_info_plist(broken, platform="device")
 
+    def test_widget_and_top_shelf_offer_the_same_local_pages(self):
+        for path in ("ios/NightjarWidget.swift", "tvos/NightjarTopShelf.swift"):
+            source = (DESKTOP / "packaging" / path).read_text(encoding="utf-8")
+            self.assertCountEqual(re.findall(r'[a-z]+://[^"\s]*', source),
+                                  [f"rubylight://nightjar/{page}" for page in ("continue", "games", "pcs")])
+
     def test_widget_build_and_localization_for_device_and_simulators(self):
         for sdk, arch in (("iphoneos", "arm64"), ("iphonesimulator", "arm64"), ("iphonesimulator", "x86_64")):
             with self.subTest(sdk=sdk, arch=arch), tempfile.TemporaryDirectory() as work:
@@ -481,7 +519,10 @@ class IosPackagingTests(unittest.TestCase):
                 self.assertTrue(all(Path(item).is_file() for item in command if item.endswith(".swift")))
                 check.assert_called_once_with(bundle / "NightjarWidget", arch, "ios", sim, "16.0")
                 self.assertEqual(sign, ["codesign", "--force", "--sign", "-", str(bundle)])
-                for locale in ("en", "de", "pt-BR", "zh-Hans", "zh-Hant"):
+                locales = {path.stem for path in bundle.glob("*.lproj")}
+                self.assertEqual(locales, {"en", "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR",
+                                           "ru", "tr", "uk", "vi", "zh-Hans", "zh-Hant"})
+                for locale in locales:
                     strings = plistlib.loads((bundle / f"{locale}.lproj/Localizable.strings").read_bytes())
                     for key in ("Continue", "Games", "PCs", "Recently played", "Streaming",
                                 "Open", "Reconnecting…", "Return to stream"):
@@ -498,6 +539,103 @@ class IosPackagingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_ios_bundle.check_info_plist({**info, "NSSupportsLiveActivities": False}, platform="device")
 
+    def test_top_shelf_build_for_device_and_simulator(self):
+        for sdk in ("appletvos", "appletvsimulator"):
+            with self.subTest(sdk=sdk), tempfile.TemporaryDirectory() as work:
+                sim = sdk == "appletvsimulator"
+                info = apple_tv_info(sim)
+                app = Path(work)
+                group = package_ios.write_app_group(app / "group", info)
+                self.assertEqual(plistlib.loads(group.read_bytes()), {
+                    "com.apple.security.application-groups": ["group.io.github.ramazankara.nightjar.tvos"]})
+                with mock.patch.object(package_ios.subprocess, "run") as run, \
+                        mock.patch.object(package_ios, "output", return_value="/SDK"), \
+                        mock.patch.object(package_ios, "check_binary") as check:
+                    with mock.patch.object(package_ios, "check_principal_class"):
+                        package_ios.build_top_shelf(app, info, sdk, "arm64", group)
+                bundle = app / "PlugIns/NightjarTopShelf.appex"
+                top_shelf = plistlib.loads((bundle / "Info.plist").read_bytes())
+                verify_ios_bundle.check_top_shelf_info(info, top_shelf)
+                with self.assertRaises(ValueError):
+                    verify_ios_bundle.check_top_shelf_info(info, {**top_shelf, "NSExtension": None})
+                command, sign = [call.args[0] for call in run.call_args_list]
+                self.assertIn("arm64-apple-tvos17.0" + ("-simulator" if sim else ""), command)
+                self.assertIn("_NSExtensionMain", command)
+                self.assertEqual("__entitlements" in command, sim)
+                source = next(Path(item) for item in command if item.endswith(".swift"))
+                name = top_shelf["NSExtension"]["NSExtensionPrincipalClass"]
+                self.assertIn(f"@objc({name})", source.read_text(encoding="utf-8"))
+                check.assert_called_once_with(bundle / "NightjarTopShelf", "arm64", "tvos", sim, "17.0")
+                self.assertEqual(sign, ["codesign", "--force", "--sign", "-",
+                                        "--entitlements", str(group), str(bundle)])
+
+    def test_a_bundle_without_the_app_group_is_rejected(self):
+        info = {"CFBundleIdentifier": "io.github.ramazankara.nightjar.tvos"}
+        key = "com.apple.security.application-groups"
+        for groups, good in ((["group.io.github.ramazankara.nightjar.tvos"], True), (["group.other"], False), (None, False)):
+            signed = {} if groups is None else {key: groups}
+            with mock.patch.object(verify_ios_bundle, "signed_entitlements", return_value=signed):
+                if good:
+                    verify_ios_bundle.check_app_group(Path("Nightjar.app"), info)
+                else:
+                    with self.assertRaises(ValueError):
+                        verify_ios_bundle.check_app_group(Path("Nightjar.app"), info)
+
+    def test_siri_phrases_are_translated_and_match_the_swift_source(self):
+        source = (package_ios.DESKTOP_MEDIA / "src/ios_bridge/Shortcuts.swift").read_text(encoding="utf-8")
+        phrases = [phrase.replace("{}", "${applicationName}") for phrase in package_ios.SHORTCUT_PHRASES]
+        self.assertCountEqual(
+            [p.replace(r"\(.applicationName)", "${applicationName}")
+             for p in re.findall(r'phrases: \["([^"]*)"\]', source)], phrases)
+        shown = re.findall(r'(?:title: LocalizedStringResource =|shortTitle:) "([^"]*)"', source)
+        self.assertEqual(len(shown), 6)
+        with tempfile.TemporaryDirectory() as folder:
+            app, work = Path(folder) / "Nightjar.app", Path(folder) / "work"
+            app.mkdir()
+            work.mkdir()
+            info = package_ios.build_info_plist("8.1.6", "16.0", simulator=False)
+            with mock.patch.object(package_ios.subprocess, "run"), \
+                    mock.patch.object(package_ios, "output", return_value="/Xcode/usr/bin/swiftc"):
+                package_ios.build_shortcuts(app, info, "iphoneos", "arm64", work)
+            locales = list(app.glob("*.lproj"))
+            self.assertEqual(len(locales), 15)
+            for locale in locales:
+                spoken = plistlib.loads((locale / "AppShortcuts.strings").read_bytes())
+                self.assertCountEqual(spoken, phrases)
+                # Siri drops a phrase without the app's name.
+                self.assertTrue(all(text.count("${applicationName}") == 1 for text in spoken.values()))
+                strings = plistlib.loads((locale / "Localizable.strings").read_bytes())
+                self.assertTrue(all(strings[key] for key in shown))
+
+    def test_a_bundle_without_its_siri_actions_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder)
+            with self.assertRaisesRegex(ValueError, "metadata is missing"):
+                verify_ios_bundle.check_shortcuts(app)
+            path = app / "Metadata.appintents/extract.actionsdata"
+            path.parent.mkdir()
+            (app / "en.lproj/nlu.appintents").mkdir(parents=True)
+            names = ["ContinueLastGame", "ShowGames", "ShowPCs"]
+            for offered in (names, names[:2]):
+                path.write_text(json.dumps({"actions": dict.fromkeys(names, {}),
+                                            "autoShortcuts": [{"actionIdentifier": n} for n in offered]}))
+                if offered == names:
+                    verify_ios_bundle.check_shortcuts(app)
+                else:
+                    with self.assertRaisesRegex(ValueError, "Unexpected"):
+                        verify_ios_bundle.check_shortcuts(app)
+
+            metadata = {"actions": {n: {} for n in names},
+                        "autoShortcuts": [{"actionIdentifier": n} for n in names]}
+            metadata["actions"]["ContinueLastGame"]["parameters"] = [{"name": "game"}]
+            path.write_text(json.dumps(metadata))
+            with self.assertRaisesRegex(ValueError, "no parameters"):
+                verify_ios_bundle.check_shortcuts(app)
+            metadata["actions"]["Other"] = {}
+            path.write_text(json.dumps(metadata))
+            with self.assertRaisesRegex(ValueError, "Unexpected"):
+                verify_ios_bundle.check_shortcuts(app)
+
     def test_activitykit_is_optional_on_ios_16_0(self):
         for command in ("LC_LOAD_WEAK_DYLIB", "LC_LOAD_DYLIB", None):
             link = "" if command is None else (
@@ -506,10 +644,10 @@ class IosPackagingTests(unittest.TestCase):
             )
             with mock.patch.object(verify_ios_bundle.subprocess, "check_output", return_value=link):
                 if command == "LC_LOAD_WEAK_DYLIB":
-                    verify_ios_bundle.check_activity_link(Path("nightjar"))
+                    verify_ios_bundle.check_weak_link(Path("nightjar"), "ActivityKit")
                 else:
                     with self.assertRaises(ValueError):
-                        verify_ios_bundle.check_activity_link(Path("nightjar"))
+                        verify_ios_bundle.check_weak_link(Path("nightjar"), "ActivityKit")
 
     def test_committed_ios_icons_exist_and_have_no_alpha_channel(self):
         icons_dir = DESKTOP / "packaging/icons/ios"

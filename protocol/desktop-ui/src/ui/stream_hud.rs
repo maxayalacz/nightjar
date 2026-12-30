@@ -199,26 +199,33 @@ fn even_figures(
     ink: Color32,
     width_limit: f32,
 ) -> Arc<egui::Galley> {
-    let width = |c: char| ui.ctx().fonts_mut(|fonts| fonts.glyph_width(font, c));
-    let place = ('0'..='9').map(width).fold(0.0, f32::max);
-    let mut job = egui::text::LayoutJob::default();
-    // What is left beside a digit goes half before it and half after.
-    let mut after = 0.0;
-    for c in line.chars() {
-        let side = if c.is_ascii_digit() {
-            (place - width(c)) / 2.0
-        } else {
-            0.0
-        };
-        job.append(
-            c.encode_utf8(&mut [0; 4]),
-            after + side,
-            egui::TextFormat::simple(font.clone(), ink),
-        );
-        after = side;
-    }
-    job.wrap.max_width = width_limit;
-    ui.painter().layout_job(job)
+    ui.ctx().fonts_mut(|fonts| {
+        // Measure each digit once under one font lock, including repeated figures.
+        let widths = b"0123456789".map(|digit| fonts.glyph_width(font, char::from(digit)));
+        let place = widths.into_iter().fold(0.0, f32::max);
+        if widths.iter().all(|&width| width == place) && !line.is_empty() {
+            return fonts.layout(line.to_owned(), font.clone(), ink, width_limit);
+        }
+        let mut job = egui::text::LayoutJob::default();
+        job.text.reserve(line.len());
+        // What is left beside a digit goes half before it and half after.
+        let mut after = 0.0;
+        for c in line.chars() {
+            let side = if c.is_ascii_digit() {
+                (place - widths[c as usize - '0' as usize]) / 2.0
+            } else {
+                0.0
+            };
+            job.append(
+                c.encode_utf8(&mut [0; 4]),
+                after + side,
+                egui::TextFormat::simple(font.clone(), ink),
+            );
+            after = side;
+        }
+        job.wrap.max_width = width_limit;
+        fonts.layout_job(job)
+    })
 }
 
 /// One line of the statistics: the health `mark`, then the words, both centred on the middle of a
@@ -393,6 +400,9 @@ fn stats_widget(ui: &mut Ui, stats: Stats<'_>, look: StatsLook) {
     });
 }
 
+/// Between what the stream is and its rows, past what stands between two of those.
+const TITLE_GAP: f32 = 3.0;
+
 /// A long translation can wrap on either side. Measure each value only once
 /// and never let a previous grid width bleed into a narrower split-screen side.
 fn table<'a>(
@@ -408,6 +418,7 @@ fn table<'a>(
     ui.spacing_mut().interact_size.y = 0.0;
     let title = RichText::new(title).font(strong.clone()).color(ink);
     ui.add(egui::Label::new(title).wrap());
+    ui.add_space(TITLE_GAP * look.scale);
     if rows.len() == 0 {
         let words = RichText::new(tr("Measuring…")).font(caption).color(quiet);
         ui.add(egui::Label::new(words).wrap());

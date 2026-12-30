@@ -119,6 +119,7 @@ public class CrashSafetyResetTest {
                 .putBoolean("checkbox_yuv444", true)
                 .putBoolean("experimental_packed_444", true)
                 .putString(HdrFormatChoice.PREF_KEY, HdrFormatChoice.HDR10.value)
+                .putBoolean("checkbox_hdr_window_color_mode", true)
                 .putBoolean("debug_hdr_hlg_only", true)
                 .putBoolean("checkbox_texture_view", true)
                 .putBoolean("checkbox_vrr", true)
@@ -135,6 +136,7 @@ public class CrashSafetyResetTest {
                 .putBoolean("checkbox_codec_performance", true)
                 .putBoolean("checkbox_phone_performance_hints", true)
                 .putString("list_decoder_cpu_warmup", "strong")
+                .putString(PreferenceConfiguration.CUSTOM_DECODER_FLAGS_PREF_STRING, "low-latency=0")
                 .commit();
         tombstone.edit().putString("CrashHostUuid", "crash-host").commit();
         app.getSharedPreferences("HostStreamProfiles", Context.MODE_PRIVATE).edit()
@@ -155,6 +157,8 @@ public class CrashSafetyResetTest {
         assertFalse(after.enableYuv444);
         assertFalse(after.packed444);
         assertEquals(HdrFormatChoice.AUTO, after.hdrFormat);
+        assertFalse(after.hdrWindowColorMode);
+        assertFalse(prefs.contains("checkbox_hdr_window_color_mode"));
         assertFalse(after.debugHdrHlgOnly);
         assertFalse(prefs.contains("checkbox_texture_view"));
         assertFalse(after.vrr);
@@ -171,6 +175,8 @@ public class CrashSafetyResetTest {
         assertFalse("phone performance hints must be disabled after crash reset", after.phonePerformanceHints);
         assertEquals("off", after.decoderCpuWarmup);
         assertFalse(prefs.contains("list_decoder_cpu_warmup"));
+        assertEquals("", after.customDecoderFlags);
+        assertFalse(prefs.contains(PreferenceConfiguration.CUSTOM_DECODER_FLAGS_PREF_STRING));
         assertNull("crashed host profile must be cleared",
                 app.getSharedPreferences("HostStreamProfiles", Context.MODE_PRIVATE).getString("crash-host", null));
     }

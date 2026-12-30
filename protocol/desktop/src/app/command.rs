@@ -198,6 +198,7 @@ impl App {
                     eprintln!("nightjar: could not save favourites: {e}");
                 }
             }
+            Command::SetDeviceHidden { key, hidden } => self.set_device_hidden(key, hidden),
             Command::SetHidden { games, hidden } => {
                 if config::set_hidden(&mut self.launcher.hidden_games, games, hidden)
                     && let Err(e) = self.store.save_hidden_games(&self.launcher.hidden_games)
@@ -227,6 +228,15 @@ impl App {
                     && pc.record.last_home_work != work
                 {
                     pc.record.last_home_work = work;
+                    self.save_hosts();
+                }
+            }
+            Command::ReadLaunchMonitors(host) => self.hosts.read_launch_monitors(host),
+            Command::PickMonitor { host, monitor } => {
+                if let Some(pc) = self.hosts.get_mut(host)
+                    && pc.record.launch_monitor != monitor
+                {
+                    pc.record.launch_monitor = monitor;
                     self.save_hosts();
                 }
             }
@@ -434,6 +444,7 @@ impl App {
                 self.hosts.cancel_wake();
                 self.waking.end();
                 self.away_wake.clear();
+                self.launcher.refocus();
                 // A start from the command line waits for this wake, and ends with it.
                 if let Some(cli) = self.cli.as_mut() {
                     cli.cancel();
@@ -1063,6 +1074,7 @@ Redacted logs, oldest line first; addresses, PC names, user folders, PINs and cr
                 }
             }
             Command::Remove(host) => {
+                let key = self.hosts.get(host).map(|h| h.record.unique_id.clone());
                 let removed = remove_host(
                     &mut self.hosts,
                     &self.store,
@@ -1073,6 +1085,10 @@ Redacted logs, oldest line first; addresses, PC names, user folders, PINs and cr
                 );
                 if removed.is_err() {
                     self.save_failed();
+                }
+                // Added again it must be in sight, not only behind Show hidden.
+                if let Some(key) = key.filter(|key| self.launcher.hidden_devices.contains(key)) {
+                    self.set_device_hidden(key, false);
                 }
             }
             Command::Refresh(host) => {

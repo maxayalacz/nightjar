@@ -48,6 +48,10 @@ pub struct LaunchRequest {
     /// [`Feature::DisplayScale`].
     pub virtual_display_dpi: u32,
     pub host_display: HostDisplay,
+    /// The monitor of the PC this stream starts on (`rlLaunchMonitor`), by the ID the PC listed
+    /// it under. Sent only to a host with [`Feature::LaunchMonitor`], by a stream with a picture
+    /// that asks for no virtual display; `None` leaves the monitor to the PC.
+    pub launch_monitor: Option<String>,
     pub vrr: bool,
     pub sops: bool,
     pub play_local_audio: bool,
@@ -126,6 +130,11 @@ pub struct LaunchRequest {
     /// [`Feature::GamepadOverride`] and only when the value matches a canonical
     /// [`rubylight_protocol::gamepad_override::GAMEPAD_PROFILES`] token.
     pub gamepad: Option<String>,
+    /// Opts into host-marked long-term reference frames (`rlLtrAck=1`, acknowledged via `0x0350`)
+    /// when the host advertises [`Feature::AckedLtr`]. Only meaningful when the stream negotiates
+    /// reference frame invalidation; disabling it avoids reserving extra LTR DPB slots on the host
+    /// encoder when RFI is off.
+    pub acked_ltr: bool,
 }
 
 impl Default for LaunchRequest {
@@ -146,6 +155,7 @@ impl Default for LaunchRequest {
             virtual_display_scale: 100,
             virtual_display_dpi: 0,
             host_display: HostDisplay::HostDefault,
+            launch_monitor: None,
             vrr: false,
             sops: true,
             play_local_audio: false,
@@ -175,6 +185,7 @@ impl Default for LaunchRequest {
             rtx_video: None,
             hdr_static_only: false,
             gamepad: None,
+            acked_ltr: true,
         }
     }
 }
@@ -320,8 +331,40 @@ impl super::HostClient {
             query.push_str("&rlPauseAndPlay=");
             query.push_str(generation);
         }
+        // The bootstrap TCP peer is a single-use local bridge. Launch on
+        // the authenticated tunnel so RTSP and media see that same peer.
+        let _route = self.host.pin_route();
+        let mut tunnel;
+        let client = if let Some(peer) = self.host.launch_peer(self.http_port) {
+            let info = self.server_info_https()?;
+            let (_, reply) = self
+                .internet_play(&info.capabilities)
+                .map_err(|err| match err {
+                    super::HostApiError::Host(cause) => cause,
+                    _ => Error::Io(std::io::ErrorKind::NotConnected.into()),
+                })?;
+            let (http, https) =
+                crate::internet::tailscale_stream(&info.unique_id, reply, &peer, || {
+                    self.is_cancelled()
+                })
+                .map_err(|e| {
+                    if self.is_cancelled() {
+                        Error::Cancelled
+                    } else {
+                        Error::Io(std::io::Error::other(e))
+                    }
+                })?;
+            tunnel = self.detached();
+            tunnel.cancel = self.cancel.clone();
+            tunnel.host = super::Host::parse(&http.ip().to_string())?;
+            tunnel.http_port = http.port();
+            tunnel.set_https_port(https);
+            &tunnel
+        } else {
+            self
+        };
         let started = std::time::Instant::now();
-        let (body, peer) = self
+        let (body, peer) = client
             .request(
                 Scheme::Https,
                 route,
@@ -443,6 +486,16 @@ impl LaunchRequest {
             && !scaled
             && screen_change::fits(first, other))
         .then_some(other)
+    }
+
+    /// The monitor this launch names to this host.
+    fn picked_monitor(&self, caps: &HostCapabilities) -> Option<&str> {
+        self.launch_monitor.as_deref().filter(|id| {
+            !id.is_empty()
+                && self.role == AppRole::Stream
+                && caps.has(Feature::LaunchMonitor)
+                && !self.wants_virtual_display(caps)
+        })
     }
 
     /// The query for `/launch` or `/resume`, including [`CORE_LAUNCH_PARAMETERS`].
@@ -610,7 +663,7 @@ impl LaunchRequest {
                 screen_change::format_size(other)
             ));
         }
-        if self.role == AppRole::Stream && caps.has(Feature::AckedLtr) {
+        if self.role == AppRole::Stream && self.acked_ltr && caps.has(Feature::AckedLtr) {
             q.push_str(&format!(
                 "&{}=1",
                 rubylight_protocol::session_cipher::LTR_ACK_LAUNCH_PARAMETER
@@ -653,6 +706,13 @@ impl LaunchRequest {
             q.push_str(&format!(
                 "&{}={profile}",
                 rubylight_protocol::gamepad_override::GAMEPAD_PARAMETER
+            ));
+        }
+        if let Some(id) = self.picked_monitor(caps) {
+            q.push_str(&format!(
+                "&{}={}",
+                rubylight_native_api::launch_monitor::LAUNCH_OPTION,
+                encode_query(id)
             ));
         }
         q.push_str(CORE_LAUNCH_PARAMETERS);

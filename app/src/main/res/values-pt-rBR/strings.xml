@@ -70,7 +70,7 @@
     <string name="conn_starting">Iniciando</string>
     <string name="conn_error_title">Não foi possível conectar</string>
     <string name="conn_terminated_title">Transmissão encerrada</string>
-    <string name="ip_hint">Endereço IP ou nome do PC</string>
+    <string name="ip_hint">Endereço IP ou nome (inclusive Tailscale)</string>
     <string name="searching_pc">Procurando PCs…</string>
     <string name="yes">Sim</string>
     <string name="lost_connection">Conexão com o PC perdida</string>
@@ -101,6 +101,10 @@
     <string name="applist_menu_cancel">Cancelar</string>
     <string name="applist_menu_details">Ver detalhes</string>
     <string name="applist_menu_scut">Criar atalho</string>
+    <string name="hide_device">Ocultar dispositivo</string>
+    <string name="unhide_device">Reexibir dispositivo</string>
+    <string name="show_hidden_devices">Mostrar ocultos (%1$d)</string>
+    <string name="show_fewer_devices">Mostrar menos (%1$d)</string>
     <string name="applist_menu_hide_app">Ocultar jogo</string>
     <string name="applist_quit_app">Encerrando</string>
     <string name="applist_quit_success">Encerrado com sucesso</string>
@@ -397,6 +401,13 @@
     <string name="keyboard_shortcuts_save">Salvar</string>
     <string name="keyboard_shortcuts_delete">Excluir</string>
     <string name="keyboard_shortcuts_name">Nome do botão</string>
+    <string name="macro_add">Adicionar etapa</string>
+    <string name="macro_remove">Remover etapa</string>
+    <string name="macro_step">Etapa %1$d</string>
+    <string name="macro_hold">Pressionar (ms)</string>
+    <string name="macro_wait">Aguardar (ms)</string>
+    <string name="macro_limits">Use 1–16 etapas, pressione por 10–5000 ms e aguarde 0–10000 ms, até 30 s no total.</string>
+    <string name="macro_hotkeys">Ctrl + Alt + Shift + 1–9 executa as primeiras nove macros na ordem da lista. Use 0 para parar.</string>
     <string name="keyboard_shortcuts_chord">Teclas, por exemplo CTRL + C</string>
     <string name="keyboard_shortcuts_invalid">Insira um nome e de 1 a 8 teclas compatíveis, sem repetições.</string>
     <string name="keyboard_shortcuts_import">Importar atalhos</string>
@@ -1194,4 +1205,17 @@
     <string name="wake_relay_host_running">Em execução em segundo plano.</string>
     <string name="wake_relay_host_paused">Pausado durante a transmissão.</string>
     <string name="wake_relay_host_turn_off">Desativar</string>
+    <string name="title_custom_decoder_flags">Sinalizadores personalizados do decodificador</string>
+    <string name="summary_custom_decoder_flags">Envia chaves extras do Android MediaFormat ao decodificador de vídeo por hardware antes da configuração, substituindo os sinalizadores integrados de baixa latência e do fabricante. Valores incorretos podem aumentar o atraso, quebrar o HDR ou impedir a decodificação; deixe vazio a menos que esteja testando chaves específicas.</string>
+    <string name="custom_decoder_flags_dialog_help">Envia chaves extras do Android MediaFormat ao decodificador de vídeo por hardware antes da configuração, substituindo os sinalizadores de baixa latência e do fabricante do Nightjar. Chaves ou valores incorretos podem aumentar o atraso, quebrar o HDR ou impedir a decodificação; deixe vazio a menos que esteja testando chaves específicas.\n\nUma entrada por linha (ou separada por vírgula/ponto e vírgula):\n• key=value (inteiro, decimal, long com L ou texto)\n• -key para remover um sinalizador\n• # comentário</string>
+    <string name="custom_decoder_flags_none">Desativado</string>
+    <string name="custom_decoder_flags_count">%1$d sinalizadores</string>
+    <string name="custom_decoder_flags_with_invalid">%1$s (%2$d ignorados)</string>
+    <string name="custom_decoder_flags_clear">Limpar</string>
+    <string name="custom_decoder_flags_invalid">Entrada inválida: %1$s</string>
+    <string name="custom_decoder_flags_dropped_notice">O decodificador rejeitou os sinalizadores personalizados, então o Nightjar iniciou sem eles.</string>
+    <string name="perf_overlay_custom_decoder_flags">Sinalizadores personalizados do decodificador: %1$s</string>
+    <string name="perf_overlay_custom_decoder_flags_dropped">Sinalizadores personalizados do decodificador: ignorados (rejeitados pelo decodificador)</string>
+    <string name="title_hdr_window_color_mode">Modo de cor HDR da janela</string>
+    <string name="summary_hdr_window_color_mode">Solicita ao Android 14+ uma janela HDR ao transmitir em HDR; pode aumentar a carga de composição da GPU ou afetar o brilho das sobreposições. Deixe desativado, a menos que o HDR pareça lavado ou escuro.</string>
 </resources>

@@ -1,14 +1,15 @@
 //! The Controller section, the controller editor: every controller setting in one place. Its main rows
 //! (Controllers, the buttons page and its test, the dead zones and vibration), then the
-//! Controller shortcuts, Controllers, Control Center and USB groups. Android's Controller section shows the same rows
-//! (`StreamSettings.SECTIONS`, "controller") directly in the top-level settings rail.
+//! Controller shortcuts, Controllers, Control Center and USB groups. The rows of the part chosen on the
+//! controller's picture stand right under it (`controller_card`), the others below. Android's
+//! Controller section shows the same rows (`StreamSettings.SECTIONS`, "controller") directly in the
+//! top-level settings rail.
 
 use super::*;
 
 pub(in crate::ui) fn studio_labels() -> crate::ui::controller_studio::Labels<'static> {
     crate::ui::controller_studio::Labels {
         title: tr("Controller Studio"),
-        scope: tr("Applies to every game"),
         stick_response: tr("Stick response"),
         stick_deadzone: tr("Stick dead zone"),
         trigger_deadzone: tr("Trigger dead zone"),
@@ -18,6 +19,8 @@ pub(in crate::ui) fn studio_labels() -> crate::ui::controller_studio::Labels<'st
     }
 }
 
+/// The section while it is open: the controller with the chosen part's rows, then all the others. A
+/// search and "Customized only" list every row once, in the section's order.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_controller_section(
     ui: &mut Ui,
@@ -33,28 +36,77 @@ pub(super) fn draw_controller_section(
     links: &mut Vec<(&'static str, Response)>,
     style: crate::glyphs::Style,
     commands: &mut Vec<Command>,
+    chosen: &mut crate::ui::controller_studio::Chosen,
+    saved_shortcuts: &[nightjar_policy::shortcuts::Shortcut],
     test: &mut crate::ui::controller_studio::ControllerTest,
     open_controllers: &mut Option<bool>,
     open_page: &mut Option<Screen>,
 ) {
-    let tv = rows.tv;
     rows.section(ui, en("Controller"));
+    let mut section =
+        |ui: &mut Ui, s: &mut Settings, rows: &mut Rows<'_>, links: &mut _, commands: &mut _| {
+            controller_rows(
+                ui,
+                hosts,
+                screen,
+                pads,
+                s,
+                rows,
+                layered,
+                layers,
+                links,
+                style,
+                commands,
+                open_controllers,
+                open_page,
+            );
+        };
     if open == en("Controller") && !rows.listing() {
-        if let Some(pad_key) = crate::ui::controller_studio::show(
+        controller_card::draw(
             ui,
             s,
-            style,
+            rows,
             pads,
-            test,
             pad_rumble_support,
-            layered,
             layers,
-            &studio_labels(),
-        ) {
-            commands.push(Command::TestControllerRumble { pad_key });
+            style,
+            chosen,
+            test,
+            links,
+            commands,
+        );
+        let keys = chosen.part.rows();
+        rows.part = Some((keys, true));
+        section(ui, s, rows, links, commands);
+        if !layered {
+            controller_card::wheel(ui, s, saved_shortcuts, chosen, rows, links);
         }
-        ui.add_space(space::M);
+        // The others are a card of their own.
+        rows.section(ui, en("Controller"));
+        ui.add_space(space::XL);
+        rows.part = Some((keys, false));
     }
+    section(ui, s, rows, links, commands);
+    rows.part = None;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn controller_rows(
+    ui: &mut Ui,
+    hosts: &Hosts,
+    screen: Screen,
+    pads: &crate::pads_view::PadsView,
+    s: &mut Settings,
+    rows: &mut Rows<'_>,
+    layered: bool,
+    layers: &crate::controller_layers::MappingLayers,
+    links: &mut Vec<(&'static str, Response)>,
+    style: crate::glyphs::Style,
+    commands: &mut Vec<Command>,
+    open_controllers: &mut Option<bool>,
+    open_page: &mut Option<Screen>,
+) {
+    let tv = rows.tv;
     setting_row(
         ui,
         s,
@@ -161,28 +213,22 @@ pub(super) fn draw_controller_section(
     );
     // Main rows while controllers reach the PC, then the rest of the group behind the fold.
     rows.when(s.controllers);
-    // Off stops every vibration a game asks for; the others shape it. Stored in the two fields as before.
+    // Off stops every vibration a game asks for; the others shape it.
     setting_row(
         ui,
         s,
         rows,
-        &["disable_rumble", "rumble_feel"],
+        &["rumble_feel"],
         "Vibration",
         "Adjusts rumble intensity. Standard uses the game's original vibration; Strong boosts weak rumble for small motors, Subtle softens harsh rumble.",
         |ui, s| {
-            let current = vibration_choice(s);
-            let mut choice = current;
-            let response = widgets::choice(
+            widgets::choice(
                 ui,
                 "vibration",
-                &mut choice,
-                VIBRATION_CHOICES,
-                vibration_name,
-            );
-            if choice != current {
-                set_vibration_choice(s, choice);
-            }
-            response
+                &mut s.rumble_feel,
+                nightjar_policy::rumble::RumbleFeel::ALL,
+                |feel| tr(crate::config::rumble_feel_label(feel)).to_owned(),
+            )
         },
     );
     // Every controller shortcut in one place (nightjar#452), in the order Android's group has them.
@@ -306,7 +352,15 @@ pub(super) fn draw_controller_section(
         "Hold Start to toggle between gamepad and mouse mode. Turn off if triggered accidentally; the Control Center Mouse tile still works.",
         |ui, s| toggle(ui, &mut s.controller_mouse),
     );
-    rows.when(s.controller_mouse);
+    rows.always();
+    let controllers = || trf("Not used without {}", &[&tr("Controllers")]);
+    rows.requires(s.controllers, "controllers", en("Controllers"), controllers);
+    rows.requires(
+        s.controller_mouse,
+        "controller_mouse",
+        en("Controller mouse mode"),
+        || tr("Turn on Controller mouse.").to_owned(),
+    );
     setting_row(
         ui,
         s,
@@ -370,8 +424,32 @@ pub(super) fn draw_controller_section(
         "Hold Start for shortcuts to the stream menu, mouse mode, keyboard, stats, screenshot, clip, microphone and Leave. Tap Start to send it to the game. With the wheel off, holding Start still controls mouse mode.",
         |ui, s| toggle(ui, &mut s.gamepad_radial_wheel),
     );
+    rows.always();
+    rows.requires(s.controllers, "controllers", en("Controllers"), controllers);
+    rows.requires(
+        s.gamepad_radial_wheel,
+        "gamepad_radial_wheel",
+        en("Hold Start radial wheel"),
+        || tr("Turn on the radial wheel.").to_owned(),
+    );
+    setting_row(
+        ui,
+        s,
+        rows,
+        &["gamepad_radial_wheel_button"],
+        "Radial wheel button",
+        "Which button opens the radial wheel when held. Start is the default; Guide frees Start long-press for games and replaces holding Guide for the Control Center.",
+        |ui, s| {
+            widgets::choice(
+                ui,
+                "gamepad-radial-wheel-button",
+                &mut s.gamepad_radial_wheel_button,
+                nightjar_policy::radial_wheel::HoldButton::ALL,
+                |each| tr(crate::config::radial_wheel_button_label(each)).to_owned(),
+            )
+        },
+    );
     if !layered {
-        rows.when(s.gamepad_radial_wheel);
         setting_row(
             ui,
             s,
@@ -388,9 +466,9 @@ pub(super) fn draw_controller_section(
                 places
             },
         );
-        rows.always();
-        rows.when(s.controllers);
     }
+    rows.always();
+    rows.when(s.controllers);
     if !layered {
         rows.action("controller_combos");
         setting_row(
@@ -776,7 +854,12 @@ pub(super) fn draw_controller_section(
         "Forward plugged-in USB devices (such as drawing tablets or security keys) to the PC from the Control Center. Requires PC support.",
         |ui, s| toggle(ui, &mut s.usb_forwarding),
     );
-    rows.when(s.usb_forwarding);
+    rows.requires(
+        s.usb_forwarding,
+        "usb_forwarding",
+        en("USB forwarding"),
+        || tr("Turn on USB forwarding.").to_owned(),
+    );
     setting_row(
         ui,
         s,

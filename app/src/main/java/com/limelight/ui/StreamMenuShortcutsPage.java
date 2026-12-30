@@ -74,7 +74,7 @@ final class StreamMenuShortcutsPage {
         TextView failure = null;
         List<KeyboardShortcuts.Shortcut> saved = shortcuts.saved();
         List<String[]> keys = new ArrayList<>();
-        for (KeyboardShortcuts.Shortcut shortcut : saved) keys.add(names(shortcut.keys()));
+        for (KeyboardShortcuts.Shortcut shortcut : saved) if (shortcut.macro == null) keys.add(names(shortcut.keys()));
         List<StreamMenuModel.BuiltIn> builtIns;
         try {
             builtIns = StreamMenuModel.builtIns(keys, hostPlatform);
@@ -85,7 +85,7 @@ final class StreamMenuShortcutsPage {
         TileGrid tiles = sheet.addCardGrid();
         for (KeyboardShortcuts.Shortcut shortcut : saved) {
             sheet.addCard(tiles, R.drawable.ic_keyboard, shortcut.name, keysUnder(shortcut, hostPlatform), null, null)
-                    .setOnClickListener(view -> shortcuts.send(shortcut.keys()));
+                    .setOnClickListener(view -> shortcuts.send(shortcut));
         }
         for (StreamMenuModel.BuiltIn builtIn : builtIns) {
             int[] chord = KeyboardShortcuts.parseChord(String.join("+", builtIn.keys));
@@ -109,6 +109,10 @@ final class StreamMenuShortcutsPage {
         TextView failure = null;
         android.content.Context context = sheet.context();
         android.widget.LinearLayout group = sheet.addGroup();
+        if (editing != null && editing.macro != null) {
+            MacroEditor.editStream(group, editing, shortcuts, onOpenShortcuts, onBack, draftName, draftKeys);
+            return null;
+        }
         AppThemePalette palette = AppThemePalette.getCurrent(context);
         boolean contrast = AppTheme.isHighContrast(context);
         int primaryInk = contrast ? androidx.core.content.ContextCompat.getColor(context, R.color.nj_hc_color_label) : palette.getPrimaryTextColor();
@@ -165,6 +169,13 @@ final class StreamMenuShortcutsPage {
                 .setOnClickListener(view -> saveDraft());
         sheet.addCard(ends, R.drawable.ic_close, activity.getString(R.string.applist_menu_cancel), null, null, null)
                 .setOnClickListener(view -> onBack.run());
+        sheet.addCard(ends, R.drawable.ic_keyboard, activity.getString(R.string.macro_add), null, null, null)
+                .setOnClickListener(view -> {
+                    ends.setVisibility(android.view.View.GONE);
+                    group.removeAllViews();
+                    clearViews();
+                    MacroEditor.editStream(group, editing, shortcuts, onOpenShortcuts, onBack, draftName, draftKeys);
+                });
         if (editing != null) {
             KeyboardShortcuts.Shortcut target = editing;
             sheet.addEndingCard(ends, R.drawable.ic_delete, activity.getString(R.string.keyboard_shortcuts_delete)).setOnClickListener(view -> {
@@ -213,7 +224,7 @@ final class StreamMenuShortcutsPage {
     }
 
     static String keysUnder(KeyboardShortcuts.Shortcut shortcut, String hostPlatform) {
-        String keys = chordText(shortcut.keys(), hostPlatform);
+        String keys = shortcut.macro == null ? chordText(shortcut.keys(), hostPlatform) : shortcut.summary();
         return keys.equals(shortcut.name) ? null : keys;
     }
 

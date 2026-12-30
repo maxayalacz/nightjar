@@ -10,7 +10,7 @@
 
 mod a11y;
 mod app;
-#[cfg(any(target_os = "ios", target_os = "tvos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", test))]
 mod apple_page_link;
 mod assist;
 mod autostart;
@@ -45,6 +45,8 @@ mod network_test;
 #[cfg(any(target_os = "ios", target_os = "tvos", test))]
 mod one_pass;
 mod open_play;
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", test))]
+mod outline_font;
 mod page_hosts;
 mod pictures;
 mod pin_clock;
@@ -55,7 +57,10 @@ mod private_networks;
 mod queued_event;
 mod self_update;
 mod startup;
+mod top_shelf;
 mod tray;
+#[cfg(any(target_os = "tvos", test))]
+mod tv_pin;
 mod ui_feedback;
 mod update_check;
 mod update_net;
@@ -206,6 +211,8 @@ struct App {
     link_page: Option<play_link::LinkPage>,
     /// What the device's own search was told of the games (iPhone and iPad).
     spotlight: games_outside::Spotlight,
+    /// What the Apple TV's Top Shelf was told.
+    top_shelf: top_shelf::TopShelf,
     /// What `nightjar json` asks this window.
     control: control_channel::Desk,
     #[cfg(feature = "demo-library")]
@@ -331,7 +338,7 @@ struct App {
     /// CLI flags controlling MCP bridge auto-start and opt-in override without mutating settings.
     mcp_bridge_cli: cli::McpBridgeCli,
     /// Last synced MCP settings tuple for zero-allocation hot-path change detection.
-    mcp_settings_sig: (bool, bool, u32, u32, bool, bool),
+    mcp_settings_sig: (bool, bool, u32, u32, bool),
     /// When `launcher.assist` was last read from the bridge.
     assist_viewed: Option<Instant>,
     /// Events queued by iOS's `SDL_AppEvent` callback for the next `SDL_AppIterate` pass.
@@ -553,6 +560,14 @@ mod ios_main {
                 SDL_APP_SUCCESS
             }
             _ => {
+                // No passes drain the queue while suspended. Avoid accumulating
+                // stale trackpad swipes and controller samples until wake.
+                #[cfg(target_os = "tvos")]
+                if state.backgrounded.load(Ordering::SeqCst)
+                    && queued_event::discard_tv_sample(&ev)
+                {
+                    return SDL_APP_CONTINUE;
+                }
                 if let Ok(mut q) = state.events.lock() {
                     // SAFETY: SDL delivers it now; nothing has pumped since.
                     q.push(unsafe { queued_event::QueuedEvent::new(&ev) });
@@ -588,15 +603,26 @@ mod ios_main {
                 streaming.resume_from_foreground(window);
             } else {
                 app.ui_feedback.resume_after_stream();
+                app.resume_launcher_from_foreground();
             }
         }
         if state.need_low_mem.swap(false, Ordering::SeqCst) {
             app.hosts.renderer_changed();
+            #[cfg(target_os = "tvos")]
+            {
+                app.gui.release_unused_textures();
+                app.pending_ios_events.shrink_to_fit();
+            }
         }
         if let Ok(mut q) = state.events.lock()
             && !q.is_empty()
         {
-            app.pending_ios_events.append(&mut q);
+            if app.pending_ios_events.is_empty() {
+                std::mem::swap(&mut app.pending_ios_events, &mut *q);
+            } else {
+                // A stream can end before polling the earlier batch.
+                app.pending_ios_events.append(&mut q);
+            }
         }
         // A stream can end before its event poll, and a reconnect can fail in this pass.
         // Discard their page links before either transition can make the launcher ready.
@@ -604,6 +630,8 @@ mod ios_main {
             app.pending_ios_events
                 .retain(|event| !event.is_apple_page_link());
         }
+        #[cfg(target_os = "ios")]
+        app.take_shortcut();
         app.step();
         #[cfg(target_os = "tvos")]
         if resuming && !state.backgrounded.load(Ordering::SeqCst) {
@@ -1115,6 +1143,7 @@ fn init_app_inner(
     launcher.tv = cfg!(target_os = "tvos");
     launcher.hdr_display = sdl::display_hdr_capable(window, renderer);
     launcher.profiles.screen = screen_of(window);
+    external_display::refresh(&mut launcher.profiles, true);
     launcher.hdr_calibration_store = store.hdr_calibrations();
     launcher.color_lut_store = store.color_luts();
     if let Some(screen) = &launcher.profiles.screen {
@@ -1155,9 +1184,11 @@ fn init_app_inner(
     });
     launcher.game_shortcuts = game_shortcut::offered();
     launcher.play_links = play_link::offered();
+    launcher.launch_monitors = true;
     launcher.client_commands = nightjar_desktop_media::client_commands::offered();
     launcher.favourites = store.favourites();
     launcher.hidden_games = store.hidden_games();
+    launcher.hidden_devices = store.hidden_devices();
     launcher.system_languages = sdl::preferred_languages();
     startup::configure_display_tearing(window, renderer, &mut launcher, display);
 
@@ -1262,8 +1293,7 @@ fn init_app_inner(
     {
         // Open on Home when it is on and some PC has a library to show.
         let hosts_view = hosts.ui_view();
-        let sources: Vec<console::Source> =
-            hosts_view.list.iter().map(console::Source::of).collect();
+        let sources = launcher.library_sources(&hosts_view);
         if console::opens_on_home(settings.console_home, &sources) {
             launcher.go(Screen::Home);
         }
@@ -1366,7 +1396,6 @@ fn init_app_inner(
         settings.mcp_require_session_approval,
         settings.mcp_human_takeover_cooldown_ms,
         settings.mcp_max_actions_per_sec,
-        settings.mcp_spectator_virtual_display,
         settings.mcp_troubleshooting_enabled,
     );
     let mut mcp_bridge = None;
@@ -1444,6 +1473,7 @@ fn init_app_inner(
         links,
         link_page: None,
         spotlight: games_outside::Spotlight::default(),
+        top_shelf: top_shelf::TopShelf::default(),
         control,
         #[cfg(feature = "demo-library")]
         demo: demo_driver::start(waker.clone()),

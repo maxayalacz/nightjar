@@ -8,6 +8,7 @@ use nightjar_desktop_config::config::MouseMode;
 use nightjar_desktop_config::strings::{tr, trf};
 use nightjar_desktop_ui::input_source::InputSource;
 use nightjar_desktop_ui::nav_repeat;
+use nightjar_desktop_ui::ui::control_center::View;
 use nightjar_desktop_ui::ui::{Launcher, Screen};
 use rubylight_protocol::text_input::NoticeKind;
 
@@ -139,6 +140,7 @@ impl<'a> App<'a> {
             self.streaming_input() && !keyboard_up,
             self.stream_mouse_mode,
             self.stream_capture_system_keys,
+            self.avoid_sdl_cursor_hide,
         );
         let current = self.applied_input_mode;
         if desired == current {
@@ -153,16 +155,22 @@ impl<'a> App<'a> {
         }
         if desired.cursor_hidden && !current.cursor_hidden {
             self.sdl.show_cursor(false);
-            self.sdl.hide_pointer();
         }
-        if desired.relative_mouse
-            && !current.relative_mouse
-            && !self.sdl.set_relative_mouse_mode(true)
-        {
-            logf!(
-                "SDL_SetRelativeMouseMode(true) failed: {}",
-                self.sdl.error()
-            );
+        if desired.relative_mouse && !current.relative_mouse {
+            if self.avoid_sdl_cursor_hide {
+                self.sdl.hint("SDL_MOUSE_RELATIVE_CURSOR_VISIBLE", "1");
+            }
+            if !self.sdl.set_relative_mouse_mode(true) {
+                logf!(
+                    "SDL_SetRelativeMouseMode(true) failed: {}",
+                    self.sdl.error()
+                );
+            }
+        }
+        // SDL_SetRelativeMouseMode redraws the cursor and can warp it to the centre.
+        // Send webOS's set_cursor_visibility request after those operations.
+        if desired.needs_pointer_hide(current) {
+            self.sdl.hide_pointer();
         }
         if desired.capture_meta != current.capture_meta {
             self.sdl.hint(
@@ -248,6 +256,7 @@ impl<'a> App<'a> {
                     Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::Enter
                 )
                 && self.egui.memory(|m| m.focused().is_none())
+                && !nightjar_desktop_ui::ui::numpad::is_open(&self.egui)
                 && !egui::Popup::is_any_open(&self.egui);
             if lost {
                 self.overlay.focus_first = true;
@@ -301,6 +310,14 @@ impl<'a> App<'a> {
                 sdl::WINDOWEVENT_HIDDEN | sdl::WINDOWEVENT_MINIMIZED => self.went_to_background(),
                 sdl::WINDOWEVENT_CLOSE => self.quit = true,
                 sdl::WINDOWEVENT_SIZE_CHANGED => self.dirty = true,
+                sdl::WINDOWEVENT_ENTER => {
+                    // SDL-webOS 2.30.12 pointer_handle_enter calls SDL_SetCursor(NULL)
+                    // again after SDL_SetMouseFocus queues this event.
+                    if !self.background && self.applied_input_mode.rehide_on_enter() {
+                        self.sdl.hide_pointer();
+                    }
+                    self.dirty = true;
+                }
                 _ => self.dirty = true,
             },
             sdl::KEYDOWN => {
@@ -466,7 +483,13 @@ impl<'a> App<'a> {
                 } else {
                     // The Controller test page shows what the controller sends.
                     self.pads.observe_button(which, button, down);
-                    if down && !self.in_controller_test() {
+                    let tuning = self.overlay.open
+                        && self.overlay.page == MenuPage::Grid
+                        && self.overlay.center.view() == View::Tune;
+                    if down && tuning && button == sdl::pad::X {
+                        self.note_input(LauncherInput::Pad(self.pad_input_source(which)));
+                        self.overlay.center.request_undo();
+                    } else if down && !self.in_controller_test() {
                         let step = launcher_button(&mut self.launcher, button);
                         self.note_input(LauncherInput::Pad(self.pad_input_source(which)));
                         if let Some(forward) = step {
@@ -696,7 +719,9 @@ impl<'a> App<'a> {
                 }
                 if down {
                     if self.overlay.open && nav == Nav::Back {
-                        self.menu_back();
+                        if !key.repeat {
+                            self.menu_back();
+                        }
                         return;
                     }
                     if key.repeat {
@@ -895,22 +920,37 @@ pub(crate) fn background_after(background: bool, e: &SdlEvent) -> bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct StreamInputMode {
     pub(super) cursor_hidden: bool,
+    pub(super) pointer_hidden: bool,
     pub(super) relative_mouse: bool,
     pub(super) capture_meta: bool,
 }
 
 impl StreamInputMode {
+    /// On webOS 24+ SDL redraws the normal cursor on mouse focus and mode changes.
+    /// Older TVs retain their transparent cursor across those redraws.
+    pub(super) fn rehide_on_enter(self) -> bool {
+        self.pointer_hidden && !self.cursor_hidden
+    }
+
+    pub(super) fn needs_pointer_hide(self, previous: Self) -> bool {
+        self.pointer_hidden
+            && (!previous.pointer_hidden
+                || (!self.cursor_hidden && self.relative_mouse != previous.relative_mouse))
+    }
+
     /// Computes the desired SDL input mode for whether input is actively reaching the stream.
     pub(super) fn for_state(
         active: bool,
         mouse_mode: MouseMode,
         capture_system_keys: bool,
+        avoid_sdl_cursor_hide: bool,
     ) -> Self {
         if !active {
             return Self::default();
         }
         Self {
-            cursor_hidden: true,
+            cursor_hidden: !avoid_sdl_cursor_hide,
+            pointer_hidden: true,
             relative_mouse: mouse_mode != MouseMode::Absolute,
             capture_meta: capture_system_keys,
         }

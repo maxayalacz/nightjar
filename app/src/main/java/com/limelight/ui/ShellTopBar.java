@@ -99,8 +99,8 @@ public final class ShellTopBar extends ViewGroup {
             if (name.getMeasuredWidth() > 0) at = place(name, at + markGap, width, side, rtl);
             at += brandEnd;
         }
-        // A destination's word starts at the margin where nothing stands before it.
-        else at = -((com.limelight.ui.GlassTabs) findViewById(R.id.shell_bar_items)).wordInset();
+        // Keep a frosted pill aligned flush with the page margin; bare tabs align their word.
+        else at = tabs instanceof GlassSurface ? 0 : -((com.limelight.ui.GlassTabs) findViewById(R.id.shell_bar_items)).wordInset();
         place(tabs, at, width, side, rtl);
         int end = inner - 2 * side;
         if (picker.getVisibility() != GONE) {

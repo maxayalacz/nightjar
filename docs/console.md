@@ -47,6 +47,8 @@ Phones, tablets and TVs keep their usual look until you change it.
 
 **Collections.** When a PC names collections (Steam collections, Playnite categories; Rubylight 3.7 or newer), **Group by** offers **Collection**: a row per collection by name, a game in several in each, then **No collection**. All games has a chip for each. Nothing needs setting up on the PC, and with no collections the option does not appear.
 
+**Hiding a device.** On **PCs**, open a card’s options and choose **Manage PC** → **Hide device**. This works before or after pairing. The PC and its games disappear from browsing on this device only. Pairing, settings and favourites stay saved, and a running game remains accessible on Home. Select **Show hidden** on **PCs** to see hidden cards, even if you hid every PC. Choose **Manage PC** → **Unhide device** to bring one back. A discovered PC that is offline may need to reappear on the network first.
+
 **Hiding a game.** Open a game card's options (on Windows and Linux, right-click it or press **F2**) and choose **Hide game**. It leaves Home, All games and the PC's list on this device only; the PC and your other devices keep it. A running game stays accessible on Home. All games has a **Hidden** chip once a game is hidden, where the same menu has **Show game**.
 
 ## A game's page
@@ -172,7 +174,7 @@ The device needs the **Can join co-op games** permission in the host's web UI. A
 
 ## Session and graphics
 
-Open the [Control Center](controls.md#the-control-center) during a stream. The first page shows the actions available now. **Quality** opens bitrate controls on compatible PCs. **More → PC → Session and graphics** shows what this PC offers.
+Open the [Control Center](controls.md#the-control-center) during a stream. The first page shows the actions available now. **Quality** on Android and **Picture** elsewhere open bitrate controls on compatible PCs. **More → PC → Session and graphics** shows what this PC offers.
 
 - **Session.** **Leave** stops this stream. **Leave and restore PC** also gives the PC its screen and sound back. Both keep the game open unless a rule closes it. **Quit game** asks to close the game and requires permission and confirmation.
 - **Connection.** The host, codec, resolution, frame rate and bitrate, and your link: Wi-Fi generation, band and speed, Ethernet or mobile data, with the round-trip time.
@@ -208,7 +210,7 @@ With a PC that offers it (Rubylight with **Launch curtain** on), the game's cove
 
 ## Pause a game
 
-On the PC, turn on **Settings → Games → App behavior → Pause games → Allow from devices**. This is off by default. In Nightjar’s Control Center, choose **Pause** or **More → Power → Pause**. The game stops running temporarily and the stream stays open. Choose **Resume game** to continue. To keep the game paused while you go elsewhere, choose **Leave** after pausing.
+On the PC, turn on **Settings → Games → App behavior → Pause games → Allow from devices**. This is off by default. In Nightjar’s Control Center, choose **More → Power → Pause**, or **Pause** on Android’s first page. The game stops running temporarily and the stream stays open. Choose **Resume game** to continue. To keep the game paused while you go elsewhere, choose **Leave** after pausing.
 
 Only the device that started the game or one with **Host control** can pause it. Other players or viewers, a protected process, anti-cheat or a game still starting or stopping can prevent pausing. Nightjar shows the PC’s reason. Save progress before leaving a game paused.
 

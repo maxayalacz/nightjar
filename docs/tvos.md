@@ -10,6 +10,8 @@ Nightjar runs on Apple TV 4K with tvOS 17 or later. It uses the iPhone app’s V
 - Press **Back** (Menu) to go back. Far down **Games** or **All games**, it first goes to the top of the page. On the first page the remote goes to the Home Screen and Nightjar stays open in the background. Back on a game controller or Escape on a keyboard asks before closing Nightjar. During a stream, press **Play/Pause** to open the Control Center.
 - Connect an Xbox, DualSense, DualShock 4 or MFi controller with an extended gamepad profile to play. Nightjar keeps the remote out of the PC’s controller list. Button hints follow the remote, game controller or keyboard you used last.
 
+Under **Settings › Mouse & keyboard**, turn off **Auto-open keyboard for text fields** to open the keyboard manually. With a paired keyboard, **Right Option as Windows key** sends that key to the PC.
+
 ### Siri Remote as a mouse
 
 A physical Siri Remote (1st or 2nd generation) can move the PC’s mouse during a stream. It is off unless you turn it on.
@@ -19,15 +21,13 @@ A physical Siri Remote (1st or 2nd generation) can move the PC’s mouse during 
 
 Use the remote for quick actions like returning to a game from the desktop or dismissing a pop-up. While **Remote as mouse** is on, focusing a text field on the PC does not automatically open the full-screen Apple TV keyboard. You can still open the keyboard manually or type on a paired keyboard.
 
-When local cursor display is enabled and the PC sends cursor data, Nightjar draws the pointer over the video on Apple TV.
-
 - Slide on the clickpad to move the pointer.
 - Press the clickpad to click the left button. Hold it and slide to drag.
 - **Back** and **Play/Pause** work as before and stay on Apple TV.
 
 Nightjar adds no controller to the PC for this. Controller mouse mode pauses the remote pointer. With a Bluetooth keyboard connected, you can also press **Control+Option+Shift+Tab** to open the Control Center. There is no right click or scrolling. The switch is not offered for the Apple TV Remote in an iPhone’s Control Center or for other TV remotes.
 
-Settings lists each section separately. Apple TV leaves out Work, touch controls, microphone and clipboard sharing, USB forwarding, file pickers, PIN setup and battery and mobile data options. When a link needs a browser, Nightjar shows the address so you can open it on another device.
+Settings lists each section separately. Apple TV leaves out Work, touch controls, microphone and clipboard sharing, USB forwarding, file pickers, battery options and mobile data options. When a link needs a browser, Nightjar shows the address so you can open it on another device.
 
 Nightjar looks for a new stable release when it starts, at most every 12 hours, and says so. Download and sign it on your computer as before. Turn this off under Settings › App › **Check for updates automatically**.
 
@@ -41,7 +41,7 @@ In HDR calibration, adjust with the clickpad, press **Select** to advance or **M
 
 ## Where settings are kept
 
-tvOS can clear `Library/Caches/Nightjar` when storage runs low. Nightjar keeps copies of the pairing identity and paired PC list in the Keychain and backs up small preference files in the app’s defaults. At startup it restores missing files. **Anyone using Nightjar on the same Apple TV can use its paired PCs**, including after switching Apple TV profiles.
+tvOS can clear `Library/Caches/Nightjar` when storage runs low. Nightjar keeps copies of the pairing identity, paired PC list and PIN lock in the Keychain and backs up small preference files in the app’s defaults. At startup it restores missing files, and removing the PIN deletes its Keychain copy too. **Anyone using Nightjar on the same Apple TV can use its paired PCs**, including after switching Apple TV profiles.
 
 ### Private networks
 
@@ -82,15 +82,17 @@ The `aarch64-apple-tvos` target has no prebuilt standard library. The packager u
 
 ## Top Shelf
 
-![Continue, Games and PCs on the Apple TV Home Screen](assets/shots/tvos-top-shelf.jpg)
+Select Nightjar in the top row of the Home Screen to see up to 12 recently played games. Selecting a game opens its page. Press Play in Nightjar to start streaming. Games without a cover use a colored tile. The PC’s desktop and Steam Big Picture are left out.
 
-When Nightjar is in the top row of the Home Screen, its extension offers three shortcuts:
+Everyone who uses the Apple TV can see these titles and images. Sharing is on by default, including on the first upgrade from versions without this setting. To turn it off, go to **Settings › App › Show games outside Nightjar**. Hidden games are excluded. Enabling a PIN lock disables game sharing and saves the lock in the tvOS Keychain.
+
+With no game to show, with sharing off or a PIN lock on, or without access to shared storage, three shortcuts show instead. They name no game or PC:
 
 - **Continue** opens the page of the most recent visible, installed game of a paired PC, or the start page if there is none.
 - **Games** opens the library, or the start page if no game is visible.
 - **PCs** opens the list of PCs.
 
-The cards have fixed pictures and names. They show no game, cover or PC, and the extension reads nothing from Nightjar and uses no network. A card only opens a page, after Nightjar’s usual PIN check, and never starts a game. During a stream or while Nightjar reconnects, a card leaves the page as it is. If the extension has nothing to show, tvOS uses the static picture.
+![Continue, Games and PCs on the Apple TV Home Screen](assets/shots/tvos-top-shelf.jpg)
 
 ### Sign the app and extension
 
@@ -101,7 +103,7 @@ The app and the extension are signed separately and need two tvOS provisioning p
 | `Nightjar.app` | `io.github.ramazankara.nightjar.tvos` |
 | `PlugIns/NightjarTopShelf.appex` | `io.github.ramazankara.nightjar.tvos.topshelf` |
 
-An iOS profile does not work for either. If you sign under another identifier, the extension’s must stay the app’s followed by `.topshelf`. After re-signing, rerun the verifier with `--bundle-id <new-app-id>` if the app identifier changed. It checks embedded profiles for tvOS, expiration, team and application identifier. A successful ad-hoc check still requires device provisioning before installation. No App Group is needed.
+An iOS profile does not work for either. If you sign under another identifier, the extension’s must stay the app’s followed by `.topshelf`. After re-signing, rerun the verifier with `--bundle-id <new-app-id>` if the app identifier changed. It checks embedded profiles for tvOS, expiration, team and application identifier. A successful ad-hoc check still requires device provisioning before installation. Both profiles and signatures must include the same App Group, named `group.` followed by the signed app’s bundle identifier.
 
 If you can provision only the app, build with `--tvos --ipa --no-top-shelf`.
 Verify the resulting `Nightjar-*-tvos-static-arm64.ipa` with `--platform tvos --no-top-shelf`.
@@ -112,6 +114,7 @@ With a signing tool, keep the app extension when it asks. By hand, put each prof
 ## Troubleshooting
 
 - If no PCs appear, use **Add PC** to enter an address. Nightjar also browses `_nvstream._tcp` over Bonjour.
+- If the Home Screen shows Continue, Games and PCs after you played a game, sign the app with a tool that keeps app groups and app extensions.
 - If the signing tool asks for an iPhone profile, check that `DTPlatformName` in the IPA’s `Info.plist` is `appletvos`.
 - If the Siri Remote stops responding while a Bluetooth keyboard is connected, use **Control+Option+Shift+Tab** on the keyboard to open the Control Center. Disconnect the keyboard to return to the remote.
 - If a 4K TV stays at 1080p after waking, reopen Nightjar once the TV is ready.

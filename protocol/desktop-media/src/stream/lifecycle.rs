@@ -29,7 +29,7 @@ impl Streaming {
     /// `locked`: the computer is locked as the stream begins (a reconnect during it), so it is
     /// silent and its microphone stays closed until the unlock.
     pub fn new(
-        connecting: Connecting,
+        mut connecting: Connecting,
         mut session: Session,
         facts: Facts,
         display: Display,
@@ -95,6 +95,8 @@ impl Streaming {
             && settings.microphone
             && !microphone_muted
             && facts.role != AppRole::RemoteMonitor
+            && !(cfg!(any(target_os = "ios", target_os = "tvos"))
+                && crate::ios_bridge::audio_is_interrupted())
         {
             if session.microphone_available() {
                 match microphone::Microphone::open(
@@ -333,6 +335,7 @@ impl Streaming {
         );
         let mut streaming = Self {
             remote_pointer,
+            audio_session: connecting.audio_session.take(),
             usb,
             usb_refused,
             direct_motion,
@@ -545,6 +548,7 @@ impl Streaming {
             settings_after: None,
             settings_asked: false,
             closes_app: false,
+            sound_unsaved: false,
             statistics: VecDeque::new(),
             menu_visible: false,
             menu_turn: MenuTurn::default(),
@@ -554,6 +558,7 @@ impl Streaming {
             quit_on_leave: false,
             shortcut_sheet: None,
             keys_down: HashSet::new(),
+            pending_macro: Default::default(),
             shortcut_held: None,
             mouse_down: HashSet::new(),
             physical_left_in_mouse_down: false,
@@ -716,7 +721,7 @@ impl Streaming {
             crate::ios_bridge::stop_haptics();
             crate::ios_bridge::set_device_motion_enabled(false);
             crate::ios_bridge::set_hdr_brightness(ui_win, false);
-            crate::ios_bridge::deactivate_audio_session();
+            self.audio_session = None;
         }
         #[cfg(windows)]
         {
@@ -852,6 +857,14 @@ impl Streaming {
                 .audio_devices_changed
                 .fetch_add(1, Ordering::AcqRel);
         }
+        if route_gen != self.mobile.last_mic_route_gen
+            && !crate::ios_bridge::audio_is_interrupted()
+        {
+            self.mobile.last_mic_route_gen = route_gen;
+            if let Some(mic) = &mut self.microphone {
+                mic.note_audio_devices_changed();
+            }
+        }
         let pencil_taps = crate::ios_bridge::take_pencil_taps();
         for _ in 0..pencil_taps {
             self.mobile
@@ -921,7 +934,9 @@ impl Streaming {
         crate::ios_bridge::set_device_motion_enabled(false);
         crate::ios_bridge::set_hdr_brightness(ui_window, false);
         self.mobile.brightness_boosted = false;
-        crate::ios_bridge::deactivate_audio_session();
+        if let Some(hold) = &mut self.audio_session {
+            hold.release();
+        }
     }
 
     /// Resumes stream sensors, audio session/playback and mic, and requests a fresh
@@ -930,13 +945,33 @@ impl Streaming {
         self.remote_pointer.suspended = false;
         self.shared.background_muted.store(false, Ordering::Relaxed);
         self.mobile.resumed_at = Some(Instant::now());
+        #[cfg(target_os = "ios")]
+        {
+            self.mobile.awaiting_picture =
+                !self.audio_only() && self.facts.role != AppRole::InputOnly;
+            if self.focused
+                && self.captured
+                && !self.overlay_capture.any_open()
+                && !self.agent_approval_holds_cursor
+            {
+                self.set_capture(window, true);
+            }
+        }
         #[cfg(any(target_os = "ios", target_os = "tvos"))]
         {
             let with_mic = self.settings.microphone
                 && !self.microphone_muted
                 && self.facts.role != AppRole::RemoteMonitor
                 && self.session.microphone_available();
-            crate::ios_bridge::configure_audio_session(with_mic, self.settings.mic_allow_bluetooth);
+            match &mut self.audio_session {
+                Some(hold) => hold.reconfigure(with_mic, self.settings.mic_allow_bluetooth),
+                None => {
+                    self.audio_session = Some(crate::ios_bridge::AudioSessionGuard::acquire(
+                        with_mic,
+                        self.settings.mic_allow_bluetooth,
+                    ));
+                }
+            }
             self.mobile.ios_audio_mic_state = Some((with_mic, self.settings.mic_allow_bluetooth));
         }
         self.shared

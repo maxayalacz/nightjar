@@ -19,6 +19,8 @@ use sdl3_sys::everything::*;
 
 pub use crate::gamepad_types::*;
 
+#[cfg(target_os = "macos")]
+mod apple_puck;
 mod arbitration;
 mod arrival;
 mod audio;
@@ -128,7 +130,6 @@ pub struct Gamepads {
     /// The picture's lines the controller mouse's speed goes by ([`Self::set_mouse_lines`]).
     mouse_lines: i32,
     touchpad_as_mouse: bool,
-    disable_rumble: bool,
     /// Feedback is held back while the stream menu, focus or streaming state does not allow it.
     feedback_suppressed: std::cell::Cell<bool>,
     /// The last adaptive trigger effect per controller number, kept while feedback is off.
@@ -169,6 +170,8 @@ pub struct Gamepads {
     sc26_disabled: bool,
     /// Force a scan on the next poll, where a duplicate Steam virtual pad can be released.
     sc26_rescan: bool,
+    #[cfg(target_os = "macos")]
+    apple_puck: apple_puck::State,
     /// Split screen's other side reads the Steam Controllers (2026): every set of controllers
     /// opens all of them, and two would play them on both PCs.
     sc26_elsewhere: bool,
@@ -456,6 +459,8 @@ impl Gamepads {
     pub fn for_second_side(&self, settings: &crate::config::Settings) -> Self {
         let mut pads = Self {
             mappings: self.mappings.clone(),
+            #[cfg(target_os = "macos")]
+            apple_puck: self.apple_puck.for_second_side(),
             ..Self::default()
         };
         pads.set_sc26_waker(self.sc26.waker());
@@ -476,6 +481,19 @@ impl Gamepads {
             others.removed(id);
             plug_in(self, id);
         }
+        #[cfg(windows)]
+        {
+            for mut sp in others.suspended_pads.drain(..) {
+                sp.reset_stream_state();
+                self.suspended_pads.push(sp);
+            }
+            self.paused.append(&mut others.paused);
+            self.sdl_suspended |= others.sdl_suspended;
+        }
+        #[cfg(target_os = "macos")]
+        for id in std::mem::take(&mut others.apple_puck.held) {
+            self.hold_apple_puck(id);
+        }
         self.leave_sc26(false);
     }
 
@@ -492,6 +510,8 @@ impl Gamepads {
         self.sc26_disabled = !settings.controllers || !direct_allowed || self.sc26_elsewhere;
         if self.sc26_disabled {
             self.sc26.close_all();
+            #[cfg(target_os = "macos")]
+            self.release_direct_puck();
             self.sc26_events.clear();
             self.sc26_pointer_events.clear();
         }
@@ -507,7 +527,6 @@ impl Gamepads {
         self.mouse_fixed_step = settings.mouse_fixed_step;
         self.mouse_emulation_sensitivity = settings.mouse_emulation_sensitivity;
         self.touchpad_as_mouse = settings.gamepad_touchpad_as_mouse;
-        self.disable_rumble = settings.disable_rumble;
         self.rumble_feel = settings.rumble_feel;
         let pad_settings = PadSettings::from(settings);
         (self.back_as_guide, self.dead_zones) =
@@ -520,7 +539,11 @@ impl Gamepads {
         self.forced_ctype = forced_ctype;
         self.sc26.set_forced_ctype(forced_ctype);
         self.assign_slots();
-        self.guide_hold = (settings.guide_hold_ms > 0)
+        self.guide_hold = (settings.guide_hold_ms > 0
+            && !nightjar_policy::radial_wheel::suppresses_guide_menu_hold(
+                settings.gamepad_radial_wheel,
+                settings.gamepad_radial_wheel_button,
+            ))
             .then(|| std::time::Duration::from_millis(u64::from(settings.guide_hold_ms)));
         if self.guide_hold.is_none() {
             // Turned off mid-press: the held Guide is forgotten (the PC never had it), a tap still goes up on the tick.
@@ -649,6 +672,11 @@ impl Gamepads {
             // Claimed directly by the SC26 HID driver so SDL does not open a duplicate handle.
             // Keep Lizard Mode untouched when controllers are disabled.
             if !self.sc26_disabled {
+                #[cfg(target_os = "macos")]
+                if self.pads.iter().any(|pad| pad.apple_puck) {
+                    self.sc26_rescan = true;
+                    return Ok(());
+                }
                 if self.pads.iter().any(|pad| pad.is_steam_virtual()) {
                     // Only the poll and pre-launch paths can evict the virtual pad before
                     // assigning slots. Scanning here would leave a lone controller on player 2.
@@ -672,6 +700,17 @@ impl Gamepads {
                 "nightjar: controller {}: ignoring Steam Virtual Gamepad (28de:11ff) while physical Steam Controller HID is active",
                 id.0
             );
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        let apple_puck = Self::is_apple_puck_id(id);
+        #[cfg(target_os = "macos")]
+        if apple_puck && self.direct_puck_linked() {
+            eprintln!(
+                "nightjar: controller {}: ignoring Apple's copy of the Steam Controller Puck, which Nightjar reads itself",
+                id.0
+            );
+            self.hold_apple_puck(id);
             return Ok(());
         }
         let mut used: Vec<u8> = self.pads.iter().map(|p| p.index).collect();
@@ -743,6 +782,8 @@ impl Gamepads {
             raw_axes: [0; 6],
             usb_id: (vendor, product),
             steam_virtual,
+            #[cfg(target_os = "macos")]
+            apple_puck,
             c_down: false,
             mouse: crate::controller_mouse::Mouse::default(),
             touchpad: crate::controller_mouse::Touchpad::default(),
@@ -790,6 +831,8 @@ impl Gamepads {
         id: SDL_JoystickID,
         queue: Option<&mut InputQueue>,
     ) -> Option<u8> {
+        #[cfg(target_os = "macos")]
+        self.apple_puck.held.retain(|held| *held != id);
         self.paused.retain(|(paused, _)| *paused != id);
         self.opened_at.retain(|(opened, _)| *opened != id);
         self.bt_audio_failed.retain(|failed| *failed != id);
@@ -814,6 +857,10 @@ impl Gamepads {
             && !self.pads.iter().any(|pad| pad.slot() == Some(slot))
         {
             self.trigger_memory.borrow_mut().forget(slot);
+        }
+        #[cfg(target_os = "macos")]
+        if self.apple_puck.removing_duplicates {
+            return slot;
         }
         self.assign_slots();
         slot

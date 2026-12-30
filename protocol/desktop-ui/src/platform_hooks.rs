@@ -12,7 +12,8 @@ use std::sync::{Arc, OnceLock};
 use crate::conn_test::Outcome as ConnTestOutcome;
 use crate::hosts::Waker;
 use crate::pin_lock::PinStoreBackend;
-use crate::theme::{FontLoaderFn, FontValidateFn};
+use crate::strings::Lang;
+use crate::theme::{FontLoaderFn, FontValidateFn, SystemFonts};
 
 /// Proleptic Gregorian civil date to days since 1970-01-01 (Howard Hinnant algorithm).
 pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
@@ -73,6 +74,8 @@ pub struct PrivateNetworks {
     pub login_again: fn(&str) -> Result<String, String>,
 }
 
+pub type RoutePreference = fn(&str, bool) -> Result<(), String>;
+pub static PRIVATE_NETWORK_ROUTES: OnceLock<RoutePreference> = OnceLock::new();
 pub static PRIVATE_NETWORKS: OnceLock<PrivateNetworks> = OnceLock::new();
 
 static LOGIN_GENERATION: AtomicUsize = AtomicUsize::new(0);
@@ -124,6 +127,9 @@ pub struct PlatformHooks {
     pub pin_store: Option<PinStoreHook>,
     /// OS system font discovery and face validator (`(loader, validator)`).
     pub font_loader: Option<(FontLoaderFn, FontValidateFn)>,
+    /// The letters of a language's own texts, when `font_loader` takes long to bring all of them.
+    /// Runs on the UI thread, so it must answer within a few frames.
+    pub first_letters: fn(Lang) -> Option<SystemFonts>,
 }
 
 const DEFAULT_HOOKS: PlatformHooks = PlatformHooks {
@@ -153,7 +159,13 @@ const DEFAULT_HOOKS: PlatformHooks = PlatformHooks {
     copy_text: |_| true,
     #[cfg(not(test))]
     copy_text: |_| false,
-    #[cfg(any(target_os = "ios", test))]
+    #[cfg(test)]
+    game_sheet: |menu, title, rows, cancel| {
+        GAME_SHEET_FOR_TEST
+            .with(Cell::get)
+            .and_then(|show| show(menu, title, rows, cancel))
+    },
+    #[cfg(all(target_os = "ios", not(test)))]
     game_sheet: |_, _, _, _| None,
     audio_playback_devices: Vec::new,
     audio_recording_devices: Vec::new,
@@ -161,6 +173,7 @@ const DEFAULT_HOOKS: PlatformHooks = PlatformHooks {
     conn_test_start: crate::conn_test::default_start,
     pin_store: None,
     font_loader: None,
+    first_letters: |_| None,
 };
 
 impl Default for PlatformHooks {
@@ -179,6 +192,13 @@ static HOOKS: OnceLock<PlatformHooks> = OnceLock::new();
 #[cfg(test)]
 thread_local! {
     static PYROWAVE_PROBE_STARTED_FOR_TEST: Cell<bool> = const { Cell::new(false) };
+    static GAME_SHEET_FOR_TEST: Cell<Option<GameSheet>> = const { Cell::new(None) };
+}
+
+/// Shows the game menus of this test's thread with `show`, in place of the shared popover.
+#[cfg(test)]
+pub(crate) fn show_game_sheets_for_test(show: GameSheet) {
+    GAME_SHEET_FOR_TEST.with(|sheet| sheet.set(Some(show)));
 }
 
 /// Registers the real platform/media callbacks from `nightjar-desktop` or `nightjar-webos`.

@@ -296,4 +296,43 @@ public class StageArtTest {
         page.endRecording();
         return org.robolectric.util.ReflectionHelpers.getField(layer(stage), "kept");
     }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-night-mdpi")
+    public void dominantColorExtractorPicksArtworkHueAndHandlesNull() {
+        int red = StageArt.extractDominantColor(plain(Color.rgb(220, 40, 40)), Color.BLUE, false);
+        assertTrue("red art should yield red-dominant tint", Color.red(red) > Color.blue(red) && Color.red(red) > Color.green(red));
+
+        int blue = StageArt.extractDominantColor(plain(Color.rgb(30, 100, 230)), Color.RED, false);
+        assertTrue("blue art should yield blue-dominant tint", Color.blue(blue) > Color.red(blue));
+
+        int fallback = StageArt.extractDominantColor(null, Color.GREEN, false);
+        assertEquals(Color.GREEN | 0xFF000000, fallback);
+    }
+
+    @Test
+    @Config(qualifiers = "w960dp-h540dp-land-night-mdpi")
+    public void frostedBannerCardLeavesExteriorTransparentAndComputesCardBounds() throws Exception {
+        StageArt.setForcePortalBannerForTest(true);
+        try (var controller = Robolectric.buildActivity(MotionTest.Screen.class).setup().visible()) {
+            GameStage stage = stage(controller.get());
+            android.graphics.RectF bounds = stage.art().cardBounds();
+            assertTrue("card bounds should be inset from top bar", bounds.top > 0);
+            assertTrue("card bounds should be inset horizontally", bounds.left > 0 && bounds.right < stage.getWidth());
+
+            // Draw onto a transparent bitmap: pixels outside the rounded card must stay completely transparent.
+            for (int id : new int[] {R.id.hero_title, R.id.stage_status, R.id.hero_line, R.id.stage_actions}) {
+                stage.findViewById(id).setAlpha(0f);
+            }
+            Bitmap out = Bitmap.createBitmap(stage.getWidth(), stage.getHeight(), Bitmap.Config.ARGB_8888);
+            out.eraseColor(Color.TRANSPARENT);
+            stage.art().draw(new Canvas(out));
+            assertEquals("top-left outside card must remain transparent", 0, Color.alpha(out.getPixel(2, 2)));
+            int cx = Math.round(bounds.centerX());
+            int cy = Math.round(bounds.centerY());
+            assertTrue("interior of frosted card must paint translucent tint", Color.alpha(out.getPixel(cx, cy)) > 0);
+        } finally {
+            StageArt.setForcePortalBannerForTest(null);
+        }
+    }
 }

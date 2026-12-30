@@ -70,7 +70,7 @@
     <string name="conn_starting">Başlatılıyor</string>
     <string name="conn_error_title">Bağlanılamadı</string>
     <string name="conn_terminated_title">Yayın sona erdi</string>
-    <string name="ip_hint">IP adresi veya bilgisayar adı</string>
+    <string name="ip_hint">IP adresi veya ad (Tailscale dâhil)</string>
     <string name="searching_pc">Bilgisayarlar aranıyor…</string>
     <string name="yes">Evet</string>
     <string name="lost_connection">Bilgisayarla bağlantı kesildi</string>
@@ -101,6 +101,10 @@
     <string name="applist_menu_cancel">İptal</string>
     <string name="applist_menu_details">Ayrıntıları göster</string>
     <string name="applist_menu_scut">Kısayol oluştur</string>
+    <string name="hide_device">Cihazı gizle</string>
+    <string name="unhide_device">Cihazı tekrar göster</string>
+    <string name="show_hidden_devices">Gizlenenleri göster (%1$d)</string>
+    <string name="show_fewer_devices">Daha az göster (%1$d)</string>
     <string name="applist_menu_hide_app">Oyunu gizle</string>
     <string name="applist_quit_app">Çıkılıyor</string>
     <string name="applist_quit_success">Başarıyla çıkıldı</string>
@@ -397,6 +401,13 @@
     <string name="keyboard_shortcuts_save">Kaydet</string>
     <string name="keyboard_shortcuts_delete">Sil</string>
     <string name="keyboard_shortcuts_name">Düğme adı</string>
+    <string name="macro_add">Adım ekle</string>
+    <string name="macro_remove">Adımı kaldır</string>
+    <string name="macro_step">Adım %1$d</string>
+    <string name="macro_hold">Basılı tut (ms)</string>
+    <string name="macro_wait">Bekle (ms)</string>
+    <string name="macro_limits">1–16 adım kullanın. Basılı tutma süresi 10–5000 ms, bekleme süresi 0–10000 ms ve toplam süre en fazla 30 sn olmalıdır.</string>
+    <string name="macro_hotkeys">Ctrl + Alt + Shift + 1–9 listedeki ilk dokuz makroyu liste sırasına göre çalıştırır. Durdurmak için rakam yerine 0 kullanın.</string>
     <string name="keyboard_shortcuts_chord">Tuşlar, örneğin CTRL + C</string>
     <string name="keyboard_shortcuts_invalid">Bir ad ve tekrarsız 1–8 desteklenen tuş girin.</string>
     <string name="keyboard_shortcuts_import">Kısayolları içe aktar</string>
@@ -1194,4 +1205,17 @@
     <string name="wake_relay_host_running">Arka planda çalışıyor.</string>
     <string name="wake_relay_host_paused">Yayın sırasında duraklatıldı.</string>
     <string name="wake_relay_host_turn_off">Kapat</string>
+    <string name="title_custom_decoder_flags">Özel kod çözücü bayrakları</string>
+    <string name="summary_custom_decoder_flags">Kurulumdan önce donanım video kod çözücüye ek Android MediaFormat anahtarları göndererek yerleşik düşük gecikme ve üretici bayraklarını geçersiz kılar. Yanlış değerler gecikmeyi artırabilir, HDR’yi bozabilir veya kod çözmeyi engelleyebilir; belirli anahtarları denemiyorsanız boş bırakın.</string>
+    <string name="custom_decoder_flags_dialog_help">Kurulumdan önce donanım video kod çözücüye ek Android MediaFormat anahtarları göndererek Nightjar’ın düşük gecikme ve üretici bayraklarını geçersiz kılar. Yanlış anahtar veya değerler gecikmeyi artırabilir, HDR’yi bozabilir veya kod çözmeyi engelleyebilir; belirli anahtarları denemiyorsanız boş bırakın.\n\nSatır başına bir girdi (veya virgül/noktalı virgülle ayrılmış):\n• key=value (tam sayı, ondalık, L ile long veya metin)\n• bir bayrağı kaldırmak için -key\n• # yorum</string>
+    <string name="custom_decoder_flags_none">Kapalı</string>
+    <string name="custom_decoder_flags_count">%1$d bayrak</string>
+    <string name="custom_decoder_flags_with_invalid">%1$s (%2$d atlandı)</string>
+    <string name="custom_decoder_flags_clear">Temizle</string>
+    <string name="custom_decoder_flags_invalid">Geçersiz girdi: %1$s</string>
+    <string name="custom_decoder_flags_dropped_notice">Kod çözücü özel kod çözücü bayraklarınızı reddetti, bu nedenle Nightjar bunlar olmadan başlatıldı.</string>
+    <string name="perf_overlay_custom_decoder_flags">Özel kod çözücü bayrakları: %1$s</string>
+    <string name="perf_overlay_custom_decoder_flags_dropped">Özel kod çözücü bayrakları: atlandı (kod çözücü tarafından reddedildi)</string>
+    <string name="title_hdr_window_color_mode">HDR pencere renk modu</string>
+    <string name="summary_hdr_window_color_mode">HDR akışı sırasında Android 14+ için HDR penceresi ister; GPU birleştirme yükünü artırabilir veya katman parlaklığını etkileyebilir. HDR soluk veya karanlık görünmüyorsa kapalı bırakın.</string>
 </resources>

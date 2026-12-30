@@ -4,7 +4,7 @@
 #include <stdio.h>
 
 static int hardwareFrames = 384;
-static jint stats[18];
+static jint stats[19];
 static int concealCalls, concealResult = -1;
 
 static int32_t burst(AAudioStream* stream) { (void)stream; return 192; }
@@ -298,19 +298,24 @@ static void playbackFeedback(JNIEnv* env) {
     int16_t ring[8192 * 2], input[2192 * 2] = {0}, pcm[192 * 2];
     audioQueueInit(&output.queue, ring, 8192, 672);
     atomic_init(&output.minFillFrames, UINT32_MAX);
+    atomic_init(&output.maxFillFrames, 0);
     Java_com_limelight_binding_audio_AndroidAudioRenderer_nativeAudioReserveLimit(NULL, NULL, handle, 1920, 1920, 4032);
     assert(audioQueueWrite(&output.queue, input, 672) == 672);
     audioFill(&output, pcm, 192);
 
     // Drop reports see the trough but cannot consume it. A later healthy read leaves 2,000.
     Java_com_limelight_binding_audio_AndroidAudioRenderer_nativeAudioStats(env, NULL, handle, JNI_FALSE);
-    assert(stats[15] == 480);
+    assert(stats[15] == 480 && stats[18] == 672);
+    // A higher target does not refill the ring: the highest fill still says what it held.
+    assert(Java_com_limelight_binding_audio_AndroidAudioRenderer_nativeAudioReserve(NULL, NULL, handle, 2880) == 2880);
+    Java_com_limelight_binding_audio_AndroidAudioRenderer_nativeAudioStats(env, NULL, handle, JNI_FALSE);
+    assert(stats[2] == 2880 && stats[18] == 672);
     assert(audioQueueWrite(&output.queue, input, 1712) == 1712);
     audioFill(&output, pcm, 192);
     Java_com_limelight_binding_audio_AndroidAudioRenderer_nativeAudioStats(env, NULL, handle, JNI_TRUE);
-    assert(stats[15] == 480);
+    assert(stats[15] == 480 && stats[18] == 2192);
     Java_com_limelight_binding_audio_AndroidAudioRenderer_nativeAudioStats(env, NULL, handle, JNI_TRUE);
-    assert(stats[15] == -1);
+    assert(stats[15] == -1 && stats[18] == 0);
 
     audioQueueInit(&output.queue, ring, 8192, 672);
     assert(audioQueueWrite(&output.queue, input, 672) == 672);
@@ -688,6 +693,26 @@ static void directAttenuationRoundsLikeJavaAndPreservesInput(void) {
             assert(ring[i] == floorValue);
         }
         assert(memcmp(input, original, sizeof(input)) == 0);
+    }
+}
+
+// A muted 5 ms 7.1.4 packet spans two chunks and wraps in the queue.
+static void mutedDirectSurroundKeepsQueueTiming(void) {
+    static AudioOutput output;
+    static int16_t ring[512 * 12], input[240 * 12];
+    initDirectStereo(&output, ring, 512, 240, 48000);
+    audioQueueInitChannels(&output.queue, ring, 512, 240, 12);
+    memset(ring, 1, sizeof(ring));
+    memset(input, 2, sizeof(input));
+    atomic_store(&output.queue.readFrames, 400);
+    atomic_store(&output.queue.writtenFrames, 400);
+    jlong result = Java_com_limelight_binding_audio_AndroidAudioRenderer_nativeAudioDirectSubmit(
+            NULL, NULL, (jlong)(intptr_t)&output, (jlong)(intptr_t)input, 240, 0, 240,
+            40, 2000, JNI_FALSE, JNI_FALSE, 0.0f);
+    assert(directStatus(result) == AUDIO_DIRECT_DONE && directQueued(result) == 0);
+    assert(atomic_load(&output.queue.writtenFrames) == 640);
+    for (int i = 0; i < 512 * 12; ++i) {
+        assert(ring[i] == (i < 128 * 12 || i >= 400 * 12 ? 0 : 0x101));
     }
 }
 
@@ -1378,7 +1403,7 @@ static aaudio_result_t fakeOpen(AAudioStreamBuilder* builder, AAudioStream** str
     return -1;
 }
 
-static void opensAsAGameOrAsMediaBothWithLowLatency(void) {
+static void loadFakeAAudioLibrary(void) {
     aaudioLibrary.AAudio_createStreamBuilder = fakeBuilder;
     aaudioLibrary.AAudioStreamBuilder_delete = fakeDelete;
     aaudioLibrary.AAudioStreamBuilder_setDirection = ignoreInt;
@@ -1392,6 +1417,11 @@ static void opensAsAGameOrAsMediaBothWithLowLatency(void) {
     aaudioLibrary.AAudioStreamBuilder_openStream = fakeOpen;
     aaudioLibrary.setUsage = fakeUsage;
     aaudioLibrary.loaded = true;
+}
+
+static void opensAsAGameOrAsMediaBothWithLowLatency(void) {
+    // Use the same once guard as nativeOpenAudio so a real Android library cannot replace the fake.
+    pthread_once(&aaudioLibraryOnce, loadFakeAAudioLibrary);
     for (int media = 0; media < 2; media++) {
         askedUsage = askedMode = askedOpens = 0;
         assert(Java_com_limelight_binding_audio_AndroidAudioRenderer_nativeOpenAudio(NULL, NULL, 48000, 2, 3, 0, 0,
@@ -1405,6 +1435,7 @@ static void opensAsAGameOrAsMediaBothWithLowLatency(void) {
 
 int main(void) {
     directAttenuationRoundsLikeJavaAndPreservesInput();
+    mutedDirectSurroundKeepsQueueTiming();
     AudioOutput output = {0};
     int16_t ring[4096 * 2], input[48000 * 2], pcm[192 * 2];
     for (int i = 0; i < 48000 * 2; i++) input[i] = (int16_t)(1 + i % 30000);

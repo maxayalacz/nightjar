@@ -90,6 +90,43 @@ const RAIL_ALL: [&str; 11] = [
     "Expert",
 ];
 
+#[test]
+fn quick_screen_details_return_to_the_button_on_back() {
+    for (width, toolbar) in [(700.0, false), (700.0, true), (1280.0, false)] {
+        let mut f = fresh_settings(width);
+        open_page(&mut f, "Quick settings");
+        click_text(&mut f, "Details");
+        assert_eq!(f.l.settings_view.section, "Video");
+        if toolbar {
+            let back = f.ctx.read_response(Id::unique("back")).expect("Back");
+            f.click_at(back.rect.center(), egui::PointerButton::Primary);
+        } else {
+            f.press(Key::Escape);
+        }
+        assert_eq!(f.l.settings_view.section, "Quick settings");
+        assert!(focus_shows(&f, "Details"), "at {width}");
+    }
+}
+
+#[test]
+fn direct_video_back_returns_to_the_section_list() {
+    let mut f = fresh_settings(700.0);
+    click_text(&mut f, "More settings");
+    open_page(&mut f, "Video");
+    f.press(Key::Escape);
+    assert!(!f.l.settings_view.page_open && focus_shows(&f, "Video"));
+}
+
+#[test]
+fn rail_selection_cancels_the_quick_settings_return() {
+    let mut f = fresh_settings(1280.0);
+    click_text(&mut f, "Details");
+    assert_eq!(f.l.settings_view.section, "Video");
+    click_text(&mut f, "Audio");
+    assert_eq!(f.l.settings_view.section, "Audio");
+    assert!(!f.l.escape_search());
+}
+
 /// A first visit opens Quick settings and lists the five main sections.
 /// More settings unfolds Profiles and the sections of detail under them, and folds them again.
 #[test]
@@ -664,6 +701,70 @@ fn click_last(f: &mut Frames, text: &str) -> Vec<Command> {
     f.click_at(at, egui::PointerButton::Primary)
 }
 
+/// The stops of the line in the row labelled `label`: their words, whether each is the marked one, and
+/// where they are.
+fn stops(f: &mut Frames, label: &str) -> Vec<(String, bool, Rect)> {
+    f.ctx.enable_accesskit();
+    f.frame(Vec::new());
+    let name = format!("{label}: ");
+    let nodes = &f.access.as_ref().expect("AccessKit is on").nodes;
+    nodes
+        .iter()
+        .filter(|(_, node)| node.role() == egui::Role::RadioButton)
+        .filter_map(|(_, node)| {
+            let words = node.label()?.strip_prefix(&name)?;
+            let at = node.bounds().expect("laid out");
+            let at = Rect::from_min_max(
+                pos2(at.x0 as f32, at.y0 as f32),
+                pos2(at.x1 as f32, at.y1 as f32),
+            );
+            let on = node.toggled() == Some(egui::accesskit::Toggled::True);
+            Some((words.to_owned(), on, at))
+        })
+        .collect()
+}
+
+/// The marked stop of the line in the row labelled `label`; None while the settings match none.
+fn marked_stop(f: &mut Frames, label: &str) -> Option<String> {
+    let stops = stops(f, label);
+    assert!(!stops.is_empty(), "{label} has no line: {:?}", f.drawn);
+    let mut marked = stops.into_iter().filter(|(_, on, _)| *on);
+    let first = marked.next().map(|(words, ..)| words);
+    assert!(marked.next().is_none(), "{label}: one stop at most");
+    first
+}
+
+/// Clicks the stop `words` of the line in the row labelled `label`.
+fn click_stop(f: &mut Frames, label: &str, words: &str) -> Vec<Command> {
+    let stops = stops(f, label);
+    let at = stops
+        .iter()
+        .find(|(name, ..)| name == words)
+        .unwrap_or_else(|| panic!("{words:?} is not on {label}: {stops:?}"))
+        .2
+        .center();
+    f.click_at(at, egui::PointerButton::Primary)
+}
+
+/// Clicks the Reset of the row labelled `label` whose line stands under its name; false where it has none.
+fn reset_line(f: &mut Frames, label: &str) -> bool {
+    let stops = stops(f, label);
+    let line = stops
+        .iter()
+        .map(|(.., at)| *at)
+        .reduce(|a, b| a | b)
+        .unwrap_or_else(|| panic!("{label} has no line: {:?}", f.drawn));
+    let at = f
+        .placed
+        .iter()
+        .find(|(t, at, _)| t == "Reset" && line.y_range().contains(at.center().y))
+        .map(|(_, at, _)| at.center());
+    if let Some(at) = at {
+        f.click_at(at, egui::PointerButton::Primary);
+    }
+    at.is_some()
+}
+
 /// Selecting the current scope gives focus back to its trigger. On webOS
 /// the Magic Remote pointer hides the ring, the remote arrows and D-pad restore it.
 #[test]
@@ -1061,8 +1162,8 @@ fn controller_overlay_and_color_tuning_open_with_their_sections_more_row() {
     for (section, main, tuning) in [
         (
             "Controller",
-            "disable_rumble",
-            &["deadzone", "trigger_deadzone"][..],
+            "rumble_feel",
+            &["trigger_deadzone", "stream_menu_buttons"][..],
         ),
         (
             "Streaming",
@@ -1870,6 +1971,321 @@ fn left_from_the_rows_goes_to_the_open_sections_entry() {
     }
 }
 
+/// Left until the section list has the focus, past what stands left of it in its row.
+fn left_to_the_list(f: &mut Frames) {
+    for _ in 0..4 {
+        f.press(Key::ArrowLeft);
+        f.settle();
+        let key = f.l.focused_key.as_deref();
+        if key.is_some_and(|key| key.starts_with("section-")) {
+            break;
+        }
+    }
+}
+
+/// The same from every row of a section longer than the window, once the page has scrolled: with an
+/// Apple TV's remote and with a controller in a low window.
+#[test]
+fn left_from_a_scrolled_row_goes_to_the_open_sections_entry() {
+    for apple_tv in [true, false] {
+        for section in ["Quick settings", "Video", "Controller"] {
+            let mut f = settings_with(Settings::default());
+            if apple_tv {
+                (f.l.tv, f.l.apple_tv) = (true, true);
+                f.l.input_source = crate::input_source::InputSource::Remote;
+            }
+            f.size = vec2(960.0, 540.0);
+            f.l.go(Screen::Settings);
+            f.l.settings_view.section = section;
+            f.settle();
+            let focused = |f: &Frames| {
+                let id = f.ctx.memory(|m| m.focused()).expect("a focus");
+                (id, f.ctx.read_response(id).expect("it is drawn").rect)
+            };
+            let entry = format!("section-{section}");
+            let mut walked = Vec::new();
+            loop {
+                let (id, from) = focused(&f);
+                // Down past the last row stays, or goes on to the list at the side.
+                if walked.contains(&id) || from.right() < 400.0 {
+                    break;
+                }
+                walked.push(id);
+                left_to_the_list(&mut f);
+                assert_eq!(
+                    f.l.focused_key.as_deref(),
+                    Some(entry.as_str()),
+                    "apple_tv {apple_tv}, {section}, row {}: Left from {from:?} lands on {:?}",
+                    walked.len(),
+                    focused(&f).1
+                );
+                f.ctx.memory_mut(|m| m.request_focus(id));
+                f.settle();
+                f.press(Key::ArrowDown);
+                f.settle();
+            }
+            assert!(walked.len() >= 5, "{section}: only {} rows", walked.len());
+        }
+    }
+}
+
+/// Beside a list with a scroll of its own the page still follows the focus: Down brings every row whole
+/// into view, on an Apple TV and with a controller on an open iPhone Duo.
+#[test]
+fn the_rows_follow_the_focus_beside_a_list_that_scrolls_by_itself() {
+    for duo in [false, true] {
+        let mut f = settings_with(Settings::default());
+        if duo {
+            safe_area::set_mobile_context(
+                &f.ctx,
+                safe_area::MobileContext {
+                    duo: Some(safe_area::Duo::default()),
+                    ..safe_area::MobileContext::default()
+                },
+            );
+        } else {
+            (f.l.tv, f.l.apple_tv) = (true, true);
+            f.l.input_source = crate::input_source::InputSource::Remote;
+        }
+        f.size = vec2(951.0, 669.0);
+        f.l.go(Screen::Settings);
+        f.l.settings_view.section = "Video";
+        f.settle();
+        let mut rows = 0;
+        for _ in 0..20 {
+            let id = f.ctx.memory(|m| m.focused()).expect("a focus");
+            let at = f.ctx.read_response(id).expect("it is drawn").rect;
+            if at.right() < 400.0 {
+                break;
+            }
+            rows += 1;
+            // The page opens at its top, whatever has the focus.
+            assert!(
+                rows == 1 || at.top() >= 0.0 && at.bottom() <= 669.0,
+                "duo {duo}, row {rows}: {at:?} is out of view"
+            );
+            f.press(Key::ArrowDown);
+            f.settle();
+        }
+        assert!(rows >= 5, "duo {duo}: only {rows} rows");
+    }
+}
+
+/// Down on an Apple TV ends at the last row, and at the last entry of the section list: it never crosses
+/// over to the other column.
+#[test]
+fn down_on_an_apple_tv_never_leaves_its_column() {
+    for section in ["Quick settings", "Video", "Audio", "Controller", "App"] {
+        for in_list in [false, true] {
+            let mut f = settings_with(Settings::default());
+            (f.l.tv, f.l.apple_tv) = (true, true);
+            f.l.input_source = crate::input_source::InputSource::Remote;
+            f.size = vec2(960.0, 540.0);
+            f.l.go(Screen::Settings);
+            f.l.settings_view.section = section;
+            f.settle();
+            if in_list {
+                left_to_the_list(&mut f);
+            }
+            let focused = |f: &Frames| {
+                let id = f.ctx.memory(|m| m.focused()).expect("a focus");
+                (id, f.ctx.read_response(id).expect("it is drawn").rect)
+            };
+            for step in 0..30 {
+                f.press(Key::ArrowDown);
+                f.settle();
+                let at = focused(&f).1;
+                assert_eq!(
+                    at.center().x < 300.0,
+                    in_list,
+                    "{section}, list {in_list}, step {step}: Down lands on {at:?}"
+                );
+            }
+            let end = focused(&f);
+            assert!(end.1.bottom() <= 540.0, "{section}: {end:?} is out of view");
+            f.press(Key::ArrowUp);
+            f.settle();
+            assert_ne!(focused(&f).0, end.0, "{section}: Up leads back");
+        }
+    }
+}
+
+/// Up from the end of an Apple TV's section list passes everything in it, the search last, then the top bar,
+/// and stays there: never on something scrolled out of sight.
+#[test]
+fn up_an_apple_tvs_section_list_ends_on_the_top_bar() {
+    let mut f = settings_with(Settings::default());
+    (f.l.tv, f.l.apple_tv) = (true, true);
+    f.l.input_source = crate::input_source::InputSource::Remote;
+    f.size = vec2(960.0, 540.0);
+    f.l.go(Screen::Settings);
+    f.settle();
+    f.press(Key::ArrowLeft);
+    f.settle();
+    for _ in 0..12 {
+        f.press(Key::ArrowDown);
+        f.settle();
+    }
+    let focused = |f: &Frames| {
+        let id = f.ctx.memory(|m| m.focused()).expect("a focus");
+        let r = f.ctx.read_response(id).expect("it is drawn");
+        (id, r.rect, r.layer_id.order)
+    };
+    let mut passed = vec![focused(&f)];
+    for step in 0..20 {
+        f.press(Key::ArrowUp);
+        f.settle();
+        let at = focused(&f);
+        assert!(
+            at.1.top() >= 0.0 && at.1.bottom() <= 540.0,
+            "{step}: {at:?}"
+        );
+        if at.0 == passed.last().expect("the first").0 {
+            break;
+        }
+        passed.push(at);
+    }
+    let (bar, list) = passed.split_last().expect("some");
+    assert_eq!(bar.2, egui::Order::Middle, "it ends on the bar: {bar:?}");
+    assert!(list.iter().all(|at| at.2 == egui::Order::Background));
+    assert!(
+        list.iter().any(|at| at.0 == Id::unique("settings-search")),
+        "the search is on the way: {list:?}"
+    );
+}
+
+/// The ring round an entry of an Apple TV's section list stands clear of the entries above and below it.
+#[test]
+fn an_apple_tvs_section_list_has_room_for_the_ring() {
+    let mut f = settings_with(Settings::default());
+    (f.l.tv, f.l.apple_tv) = (true, true);
+    f.l.input_source = crate::input_source::InputSource::Remote;
+    f.size = vec2(960.0, 540.0);
+    f.l.go(Screen::Settings);
+    f.settle();
+    let entries: Vec<Rect> = f.ctx.viewport(|v| {
+        let all = v.prev_pass.widgets.layers().flat_map(|(_, layer)| layer);
+        all.filter(|w| w.sense.senses_click() && !w.sense.senses_drag())
+            .map(|w| w.rect)
+            .filter(|r| r.center().x < 300.0 && r.height() >= 48.0 && r.top() > 100.0)
+            .collect()
+    });
+    assert!(entries.len() >= 5, "{entries:?}");
+    let reach = glass::focus_reach(&f.ctx);
+    for pair in entries.windows(2) {
+        let gap = pair[1].top() - pair[0].bottom();
+        assert!(gap > reach, "{gap} beside a ring of {reach}: {pair:?}");
+    }
+}
+
+/// Left on an Apple TV puts the ring on the open section's entry in the same frame, and the entry stands
+/// still there in view, however far down the rows were: nothing slides past on the way.
+#[test]
+fn left_on_an_apple_tv_moves_the_ring_once_and_scrolls_nothing() {
+    let open = |section| {
+        let mut f = settings_with(Settings::default());
+        (f.l.tv, f.l.apple_tv) = (true, true);
+        f.l.input_source = crate::input_source::InputSource::Remote;
+        f.size = vec2(960.0, 540.0);
+        f.l.go(Screen::Settings);
+        f.l.settings_view.section = section;
+        f.settle();
+        // As the remote opens it: from its entry, which the list has brought into view.
+        left_to_the_list(&mut f);
+        f.press(Key::Enter);
+        f.settle();
+        f
+    };
+    let focused = |f: &Frames| {
+        let id = f.ctx.memory(|m| m.focused()).expect("a focus");
+        (id, f.ctx.read_response(id).expect("it is drawn").rect)
+    };
+    for section in ["Quick settings", "Video", "Controller", "App"] {
+        // How often Down goes from row to row before it stays or leaves them.
+        let mut f = open(section);
+        let mut down = 0;
+        for step in 1..40 {
+            let from = focused(&f).0;
+            f.press(Key::ArrowDown);
+            f.settle();
+            let (id, rect) = focused(&f);
+            if id == from || rect.right() < 400.0 {
+                break;
+            }
+            down = step;
+        }
+        assert!(down >= 3, "{section}: only {down} rows below the first");
+        let mut f = open(section);
+        for _ in 0..down {
+            f.press(Key::ArrowDown);
+            f.settle();
+        }
+        f.frame(crate::gui::tap(Key::ArrowLeft).to_vec());
+        let (entry, at) = focused(&f);
+        assert!(at.top() >= 0.0 && at.bottom() <= 540.0, "{section}: {at:?}");
+        for frame in 0..30 {
+            f.frame(Vec::new());
+            let (id, now) = focused(&f);
+            assert_eq!(id, entry, "{section}: the ring moves on, {frame}");
+            assert!(
+                (now.min - at.min).length() < 1.0,
+                "{section}: {at:?} slides to {now:?}, {frame}"
+            );
+        }
+        assert_eq!(f.l.focused_key, Some(format!("section-{section}")));
+    }
+}
+
+/// Select on a section in an Apple TV's side list opens it with the focus on its first row, also when it
+/// is the open one already; a computer's list keeps the focus.
+#[test]
+fn select_in_an_apple_tvs_section_list_goes_to_the_rows() {
+    for apple_tv in [true, false] {
+        for section in ["Video", "Audio", "Controller", "App"] {
+            let mut f = settings_with(Settings::default());
+            f.l.apple_tv = apple_tv;
+            if apple_tv {
+                f.l.tv = true;
+                f.l.input_source = crate::input_source::InputSource::Remote;
+            }
+            f.size = vec2(960.0, 540.0);
+            f.l.go(Screen::Settings);
+            f.settle();
+            let entry = format!("section-{section}");
+            left_to_the_list(&mut f);
+            // To the head of the list, then down it: past its end Down goes on to the rows.
+            for (key, to) in [
+                (Key::ArrowUp, "section-Quick settings"),
+                (Key::ArrowDown, entry.as_str()),
+            ] {
+                for _ in 0..12 {
+                    if f.l.focused_key.as_deref() != Some(to) {
+                        f.press(key);
+                        f.settle();
+                    }
+                }
+            }
+            for again in [false, true] {
+                assert_eq!(f.l.focused_key.as_deref(), Some(entry.as_str()));
+                f.press(Key::Enter);
+                f.settle();
+                assert_eq!(f.l.settings_view.section, section);
+                let id = f.ctx.memory(|m| m.focused()).expect("a focus");
+                let at = f.ctx.read_response(id).expect("it is drawn").rect;
+                if !apple_tv {
+                    assert_eq!(f.l.focused_key.as_deref(), Some(entry.as_str()));
+                    continue;
+                }
+                assert!(
+                    at.left() > 240.0 && at.top() >= 0.0 && at.bottom() <= 540.0,
+                    "{section}, again {again}: Select lands on {at:?}"
+                );
+                left_to_the_list(&mut f);
+            }
+        }
+    }
+}
+
 /// On a narrow window the list of sections comes first and leads to a page per section: the D-pad
 /// walks it, A opens a page with the focus on its first row, and B comes back to the entry, then
 /// leaves Settings.
@@ -2045,6 +2461,153 @@ fn a_closed_duo_has_a_sections_way_back_under_the_rail() {
         f.settle();
         assert!(!f.l.settings_view.page_open && f.l.screen == Screen::Settings);
         assert!(shows(&f, "Audio") && setting_keys(&f).is_empty());
+    }
+}
+
+/// Every way an iPhone Duo is held, beside another app too, with the rail at either side and with the usual
+/// and larger text: Down and Up through a section keep the focus in view and off the rail. Where the rows
+/// stand beside the list, Up passes every row that Down did.
+#[test]
+fn a_duo_keeps_the_focus_in_view_however_it_is_held() {
+    use crate::ui::safe_area::{
+        Duo, MobileContext, SafeAreaInsets, nav_rail_rect, set_mobile_context,
+    };
+    /// The camera's strip on the outer screen.
+    const STRIP: f32 = 84.0;
+    let across = Rect::from_min_max(Pos2::new(0.0, 465.5), Pos2::new(669.0, 485.5));
+    let upright = Rect::from_min_max(Pos2::new(465.5, 0.0), Pos2::new(485.5, 669.0));
+    let held = [
+        ("closed, upright", vec2(466.0, 678.0), None, STRIP),
+        ("closed, sideways", vec2(678.0, 466.0), None, STRIP),
+        ("open, upright", vec2(669.0, 951.0), None, 0.0),
+        ("open, sideways", vec2(951.0, 669.0), None, 0.0),
+        ("half open, a laptop", vec2(669.0, 951.0), Some(across), 0.0),
+        ("half open, a book", vec2(951.0, 669.0), Some(upright), 0.0),
+        ("beside another app", vec2(475.0, 669.0), None, 0.0),
+    ];
+    for (name, size, fold, strip) in held {
+        for (zoom, rail_right) in [(1.0, false), (1.12, true)] {
+            for section in ["Video", "App", "Controller"] {
+                let beside_the_list = size.x > 900.0;
+                // The long ones only where there is a way up of its own to check.
+                if section != "Video" && !beside_the_list {
+                    continue;
+                }
+                // A side that is not the default brings the row's Reset.
+                let mut f = settings_with(Settings {
+                    duo_rail_right: rail_right,
+                    ..Settings::default()
+                });
+                f.l.ios = true;
+                open_folds(&mut f);
+                f.size = size / zoom;
+                let mobile = MobileContext {
+                    safe: SafeAreaInsets {
+                        bottom: 21.0 / zoom,
+                        right: strip / zoom,
+                        ..SafeAreaInsets::ZERO
+                    },
+                    duo: Some(Duo {
+                        zoom,
+                        fold: fold.map(|fold| fold / zoom),
+                        ..Duo::default()
+                    }),
+                    touch_device: true,
+                    ..MobileContext::default()
+                }
+                .with_rail_room(f.size, rail_right);
+                set_mobile_context(&f.ctx, mobile);
+                f.settle();
+                f.l.open_settings_section(section);
+                f.settle();
+                let case = format!("{name}, {zoom}, rail right {rail_right}, {section}");
+                let screen = f.ctx.content_rect();
+                let duo = mobile.duo.expect("a Duo");
+                let rail = nav_rail_rect(screen, mobile.safe, duo, f.l.places().len());
+                // The ids the focus passes until it stays or leaves the page.
+                let mut walk = |key: Key| {
+                    let mut passed: Vec<Id> = Vec::new();
+                    for _ in 0..60 {
+                        f.press(key);
+                        // The row grows by its hint, and the page follows.
+                        f.settle();
+                        let id = f.ctx.memory(|m| m.focused()).unwrap_or_else(|| {
+                            panic!(
+                                "{case}: {key:?} loses the focus after {} rows",
+                                passed.len()
+                            )
+                        });
+                        let at = f.ctx.read_response(id).expect("it is drawn");
+                        if passed.last() == Some(&id)
+                            || at.layer_id.order != egui::Order::Background
+                        {
+                            return passed;
+                        }
+                        assert!(
+                            at.rect.top() >= 0.0 && at.rect.bottom() <= screen.bottom(),
+                            "{case}: {key:?} goes out of view, to {:?}",
+                            at.rect
+                        );
+                        assert!(
+                            !at.rect.intersects(rail),
+                            "{case}: {key:?} goes beneath the rail, to {:?}",
+                            at.rect
+                        );
+                        passed.push(id);
+                    }
+                    panic!("{case}: {key:?} never ends");
+                };
+                let down = walk(Key::ArrowDown);
+                let up = walk(Key::ArrowUp);
+                assert!(down.len() >= 5, "{case}: only {} rows", down.len());
+                if beside_the_list {
+                    let at = |id: &Id| f.ctx.read_response(*id).expect("it is drawn").rect;
+                    // The controller's picture leads from its parts to their rows and back by itself.
+                    let own_way = if section == "Controller" { 3 } else { 0 };
+                    // The last one is where Up starts, and a row can hold more than one control.
+                    for id in down.iter().skip(own_way).rev().skip(1) {
+                        let row = at(id).y_range();
+                        assert!(
+                            up.iter().any(|id| row.contains(at(id).center().y)),
+                            "{case}: Up passes over {:?}",
+                            at(id)
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Left from a row of an open iPhone Duo further down than the first screenful goes to the open section too.
+#[test]
+fn left_from_a_low_row_of_an_open_duo_goes_to_the_open_section() {
+    use crate::ui::safe_area::{Duo, MobileContext, set_mobile_context};
+    for rail_right in [false, true] {
+        let mut f = settings_with(Settings::default());
+        open_folds(&mut f);
+        f.size = vec2(951.0, 669.0);
+        let mobile = MobileContext {
+            duo: Some(Duo::default()),
+            touch_device: true,
+            ..MobileContext::default()
+        };
+        set_mobile_context(&f.ctx, mobile.with_rail_room(f.size, rail_right));
+        f.settle();
+        f.l.open_settings_section("Video");
+        f.settle();
+        for _ in 0..9 {
+            f.press(Key::ArrowDown);
+            f.settle();
+        }
+        assert!(f.l.page_scrolled > 669.0, "{}", f.l.page_scrolled);
+        f.press(Key::ArrowLeft);
+        f.settle();
+        assert_eq!(
+            f.l.focused_key.as_deref(),
+            Some("section-Video"),
+            "rail right {rail_right}"
+        );
     }
 }
 
@@ -2321,6 +2884,13 @@ fn a_tv_leaves_out_the_settings_only_the_desktop_uses() {
             "{desktop_only} should stay hidden on TV: {mk_keys:?}"
         );
     }
+    // Turning on Debug settings on a TV reveals Debug with Error correction only.
+    f.l.settings.show_debug_settings = true;
+    f.settle();
+    assert!(rail_entries(&f).contains(&"Debug"));
+    in_section(&mut f, "Debug");
+    open_folds(&mut f);
+    assert_eq!(setting_keys(&f), ["error_correction"]);
 }
 
 /// The search looks through every section, but on a TV never finds a row the app there does nothing
@@ -2357,6 +2927,7 @@ fn the_search_on_a_tv_finds_no_setting_the_tv_ignores() {
                 "mouse_emulation_sensitivity",
             ),
             ("overlay opacity", "overlay_panel_opacity"),
+            ("error correction", "error_correction"),
         ] {
             f.l.settings_view.query = words.into();
             f.settle();
@@ -2690,6 +3261,12 @@ fn graphics_card_here() -> bool {
 mod controller_layers_tests;
 #[path = "settings_tests/controller_test_tests.rs"]
 mod controller_test_tests;
+#[path = "settings_tests/interactive_limits_tests.rs"]
+mod interactive_limits_tests;
+#[path = "settings_tests/interactive_shots.rs"]
+mod interactive_shots;
+#[path = "settings_tests/interactive_tests.rs"]
+mod interactive_tests;
 #[path = "settings_tests/network_and_layout_tests.rs"]
 mod network_and_layout_tests;
 #[path = "settings_tests/overrides_and_vrr_tests.rs"]

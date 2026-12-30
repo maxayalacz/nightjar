@@ -70,8 +70,10 @@ public class MediaCodecVulkanHandoverTest {
         static String fatalReason = null;
         static boolean frontBufferUnavailable = false;
         static boolean frontBufferCompressionUnconfirmed = false;
+        static boolean hdrMismatch;
         static final AtomicInteger stopCalls = new AtomicInteger();
         static int createdPacing = -1, createdJitter = -1;
+        static boolean countsAfterStop;
 
         @Implementation public boolean stop() {
             stopCalls.incrementAndGet();
@@ -89,6 +91,16 @@ public class MediaCodecVulkanHandoverTest {
             return createResult;
         }
 
+        /** One of each, counted while the renderer stopped. */
+        @Implementation protected boolean takeDrawCounts(long[] out) {
+            if (!countsAfterStop || stopCalls.get() == 0) return false;
+            java.util.Arrays.fill(out, 1);
+            return true;
+        }
+        @Implementation protected int takePresentedFrames() {
+            return countsAfterStop && stopCalls.get() > 0 ? 1 : 0;
+        }
+
         @Implementation public boolean drawsFrameWarp() { return true; }
         @Implementation public boolean reportsPresentTimes() { return true; }
         @Implementation public void setVsyncOffset(long offsetNs) {}
@@ -98,7 +110,10 @@ public class MediaCodecVulkanHandoverTest {
         @Implementation public String getFatalReason() { return fatalReason; }
         @Implementation public boolean isFrontBufferUnavailable() { return frontBufferUnavailable; }
         @Implementation public boolean isFrontBufferCompressionUnconfirmed() { return frontBufferCompressionUnconfirmed; }
-        @Implementation public String getDiagnosticsText() { return null; }
+        @Implementation public String getDiagnosticsText() {
+            return hdrMismatch ? "Vulkan dataspace: window BT.709 sRGB full mismatch, confirmed" : null;
+        }
+        @Implementation protected boolean hasHdrDataspaceMismatch() { return hdrMismatch; }
         @Implementation public long getOutputDomainEpoch() { return 0; }
         @Implementation public long getColorLutStatusPacked() { return 0; }
         @Implementation public boolean isHdrToneMapped() { return false; }
@@ -116,8 +131,10 @@ public class MediaCodecVulkanHandoverTest {
         TrackingCodec.startCalls.set(0);
         StuckVulkanBridge.stopCalls.set(0);
         StuckVulkanBridge.stopResult = false;
+        StuckVulkanBridge.countsAfterStop = false;
         StuckVulkanBridge.createResult = null;
         StuckVulkanBridge.fatalReason = null;
+        StuckVulkanBridge.hdrMismatch = false;
         StuckVulkanBridge.frontBufferUnavailable = false;
         StuckVulkanBridge.frontBufferCompressionUnconfirmed = false;
         ShadowToast.reset();
@@ -171,6 +188,25 @@ public class MediaCodecVulkanHandoverTest {
         }
     }
 
+    @Test public void aConfirmedDataspaceMismatchHandsBackOnlyAnActiveHdrStream() {
+        renderer.vulkanHelper.vulkanHandoverPending = false;
+        renderer.prefs.motionCover = true;
+        renderer.currentHdrMode = true;
+        renderer.vulkanHelper.pollVulkan();
+        assertFalse(renderer.vulkanHandedBack);
+        StuckVulkanBridge.hdrMismatch = true;
+        renderer.currentHdrMode = false;
+        renderer.vulkanHelper.pollVulkan();
+        assertFalse(renderer.vulkanHandedBack);
+        renderer.currentHdrMode = true;
+        renderer.vulkanHelper.pollVulkan();
+        assertTrue(renderer.vulkanHandedBack);
+        assertTrue(renderer.vulkanHelper.vulkanHandoverPending);
+        assertTrue(renderer.vulkanHelper.vulkanDiagnostics.contains("mismatch"));
+        assertEquals(MediaCodecDecoderRenderer.CR_RECOVERY_TYPE_RESTART, renderer.codecRecoveryType.get());
+        assertTrue(renderer.prefs.motionCover);
+    }
+
     @Test public void toneMappedHdrCanRetryOnceTheCodecIsIdle() {
         ReflectionHelpers.setField(renderer.vulkanHelper, "vulkanHandoverPending", false);
         renderer.currentHdrMode = true;
@@ -183,6 +219,15 @@ public class MediaCodecVulkanHandoverTest {
         assertTrue(renderer.vulkanHelper.vulkanHandoverPending);
         assertEquals(MediaCodecDecoderRenderer.CR_RECOVERY_TYPE_RESTART, renderer.codecRecoveryType.get());
         assertFalse(renderer.recovery.requestHdrHandback(renderer.vulkanRenderer));
+    }
+
+    @Test
+    public void theHandoverKeepsWhatTheRendererCountedWhileItStopped() {
+        StuckVulkanBridge.stopResult = true;
+        StuckVulkanBridge.countsAfterStop = true;
+        assertTrue(renderer.vulkanHelper.handOverFromVulkan());
+        assertEquals("failed_draw 1, pacer_skip 1, queue_overflow 1", renderer.frameLatencyStats.describeDrops(0));
+        assertEquals(1, renderer.pendingRenderedFrames.get());
     }
 
     @Test

@@ -3,8 +3,12 @@ package com.limelight.ui;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.PorterDuff;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -15,6 +19,7 @@ import android.preference.PreferenceManager;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -34,6 +39,7 @@ import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
 
 import com.limelight.R;
 import com.limelight.binding.input.KeyboardShortcuts;
@@ -44,7 +50,7 @@ import com.limelight.utils.UiHelper;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -55,20 +61,15 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Fast centered frosted squircle Quick Menu (4x2 customizable tile grid + Quick Menu Editor +
- * Shortcut Picker/Creator). Tapping the Settings gear pill or swiping horizontally dismisses it
- * and opens the overhauled frosted {@link ControlCenterDock} / {@link StreamMenu}.
+ * Fast centered frosted squircle Quick Menu (customizable 4/5/6-column sparse tile grid with
+ * long-press drag-and-drop + Quick Menu Editor + Shortcut Picker/Creator). Tapping the Settings
+ * gear pill or swiping horizontally dismisses it and opens the overhauled frosted
+ * {@link ControlCenterDock} / {@link StreamMenu}.
  */
 public final class PortalQuickMenu {
     private static final int NEON_ORANGE = 0xFFFF9100;
     private static final int NEON_RED = 0xFFFF3B5C;
     private static final int START = 1, SELECT = 2, LB = 4, RB = 8, CHORD = START | SELECT | LB | RB;
-    private static final String PREF_QM_ORDER = "portal_quick_menu_order_v1";
-    private static final String PREF_QM_HIDDEN = "portal_quick_menu_hidden_v1";
-    private static final String[] DEFAULT_QM_TILES = {
-            "disconnect", "quit", "mouse", "osc",
-            "keyboard", "perf", "clip_up", "clip_fetch"
-    };
     private static final PathInterpolator SPRING_EASE = new PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f);
 
     /** Live callbacks bridging the Quick Menu directly to the active stream. */
@@ -82,6 +83,10 @@ public final class PortalQuickMenu {
         void sendClipboardLive();
         void fetchClipboardLive();
         void sendKeyboardShortcutLive(int[] keys);
+
+        default void sendKeyboardShortcutLive(KeyboardShortcuts.Shortcut shortcut) {
+            if (shortcut != null) sendKeyboardShortcutLive(shortcut.keys());
+        }
     }
 
     private final Activity activity;
@@ -93,8 +98,12 @@ public final class PortalQuickMenu {
     private final AppThemePalette palette;
     private final StreamPanelBlur blurController;
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final QuickMenuGridState gridState;
 
     private SwipeableCardLayout quickMenuCard;
+    private QuickMenuGridLayout gridLayout;
+    private int currentTileSize;
+    private int currentTileGap;
     private Runnable refreshMouseTile;
     private Runnable refreshOscTile;
     private Runnable refreshPerfTile;
@@ -119,6 +128,7 @@ public final class PortalQuickMenu {
         this.onOpenFullMenu = onOpenFullMenu;
         this.palette = AppThemePalette.getCurrent(activity);
         this.blurController = new StreamPanelBlur(activity);
+        this.gridState = QuickMenuGridState.load(PreferenceManager.getDefaultSharedPreferences(activity));
         this.dialog = new QuickMenuDialog(activity);
         buildUi();
     }
@@ -270,6 +280,7 @@ public final class PortalQuickMenu {
         private final Runnable onHorizontalSwipe;
         private float downX, downY;
         private boolean swiped;
+        private boolean dragActive;
 
         SwipeableCardLayout(@NonNull Context context, @NonNull StreamPanelBlur blur,
                             float cornerRadius, @Nullable Runnable onHorizontalSwipe) {
@@ -278,9 +289,14 @@ public final class PortalQuickMenu {
             this.onHorizontalSwipe = onHorizontalSwipe;
         }
 
+        void setDragActive(boolean active) {
+            this.dragActive = active;
+            if (active) swiped = false;
+        }
+
         @Override
         public boolean onInterceptTouchEvent(MotionEvent ev) {
-            if (onHorizontalSwipe == null) return super.onInterceptTouchEvent(ev);
+            if (onHorizontalSwipe == null || dragActive) return super.onInterceptTouchEvent(ev);
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     downX = ev.getX();
@@ -305,7 +321,7 @@ public final class PortalQuickMenu {
 
         @Override
         public boolean onTouchEvent(MotionEvent ev) {
-            if (onHorizontalSwipe != null && ev.getActionMasked() == MotionEvent.ACTION_MOVE && !swiped) {
+            if (onHorizontalSwipe != null && !dragActive && ev.getActionMasked() == MotionEvent.ACTION_MOVE && !swiped) {
                 float dx = Math.abs(ev.getX() - downX);
                 float dy = Math.abs(ev.getY() - downY);
                 if (dx > slop * 2 && dx > dy * 1.5f) {
@@ -315,6 +331,128 @@ public final class PortalQuickMenu {
                 }
             }
             return super.onTouchEvent(ev);
+        }
+    }
+
+    /** Fixed-column sparse cell grid rendering optional slot guides and hovered drop target while dragging. */
+    private static final class QuickMenuGridLayout extends ViewGroup {
+        private final Map<View, QuickMenuGridState.Slot> childSlots = new HashMap<>();
+        private final Paint guideFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint guideStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint hoverFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint hoverStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF cellRect = new RectF();
+        private final float cornerRadius;
+        private int cols = QuickMenuGridState.DEFAULT_COLS;
+        private int activeRows = 2;
+        private int tileSize;
+        private int tileGap;
+        private boolean dragging;
+        private int hoverRow = -1;
+        private int hoverCol = -1;
+
+        QuickMenuGridLayout(@NonNull Context context, @NonNull AppThemePalette palette, float cornerRadius) {
+            super(context);
+            this.cornerRadius = cornerRadius;
+            setWillNotDraw(false);
+            setClipChildren(false);
+            setClipToPadding(false);
+            guideFill.setColor(AppThemePalette.withAlpha(palette.surface, 0.24f));
+            guideStroke.setStyle(Paint.Style.STROKE);
+            guideStroke.setStrokeWidth(Math.max(1f, context.getResources().getDisplayMetrics().density));
+            guideStroke.setColor(AppThemePalette.withAlpha(palette.getCardRimColor(), 0.42f));
+            hoverFill.setColor(AppThemePalette.withAlpha(palette.accent, 0.24f));
+            hoverStroke.setStyle(Paint.Style.STROKE);
+            hoverStroke.setStrokeWidth(Math.max(1.5f, context.getResources().getDisplayMetrics().density * 1.75f));
+            hoverStroke.setColor(palette.highlight);
+        }
+
+        void configure(int cols, int activeRows, int tileSize, int tileGap) {
+            this.cols = QuickMenuGridState.clampCols(cols);
+            this.activeRows = Math.max(1, activeRows);
+            this.tileSize = Math.max(1, tileSize);
+            this.tileGap = Math.max(0, tileGap);
+            requestLayout();
+            invalidate();
+        }
+
+        void putTile(View tile, QuickMenuGridState.Slot slot) {
+            childSlots.put(tile, slot);
+            addView(tile, new LayoutParams(tileSize, tileSize));
+        }
+
+        void clearTiles() {
+            childSlots.clear();
+            removeAllViews();
+        }
+
+        void setDragging(boolean dragging, int hoverRow, int hoverCol) {
+            boolean changed = this.dragging != dragging || this.hoverRow != hoverRow || this.hoverCol != hoverCol;
+            boolean rowChanged = this.dragging != dragging;
+            this.dragging = dragging;
+            this.hoverRow = dragging ? hoverRow : -1;
+            this.hoverCol = dragging ? hoverCol : -1;
+            if (rowChanged) requestLayout();
+            if (changed) invalidate();
+        }
+
+        int displayRows() {
+            return dragging ? (activeRows + 1) : activeRows;
+        }
+
+        int[] cellForCenter(float centerX, float centerY) {
+            int step = Math.max(1, tileSize + tileGap);
+            int maxRow = activeRows; // allows dropping into the extra row below
+            int col = Math.max(0, Math.min(cols - 1, Math.round((centerX - tileSize * 0.5f) / step)));
+            int row = Math.max(0, Math.min(maxRow, Math.round((centerY - tileSize * 0.5f) / step)));
+            return new int[]{row, col};
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int rows = displayRows();
+            int w = cols * tileSize + Math.max(0, cols - 1) * tileGap;
+            int h = rows * tileSize + Math.max(0, rows - 1) * tileGap;
+            int exactTile = MeasureSpec.makeMeasureSpec(tileSize, MeasureSpec.EXACTLY);
+            for (int i = 0; i < getChildCount(); i++) {
+                getChildAt(i).measure(exactTile, exactTile);
+            }
+            setMeasuredDimension(w, h);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int step = tileSize + tileGap;
+            for (int i = 0; i < getChildCount(); i++) {
+                View child = getChildAt(i);
+                QuickMenuGridState.Slot slot = childSlots.get(child);
+                if (slot == null) continue;
+                int left = slot.col * step;
+                int top = slot.row * step;
+                child.layout(left, top, left + tileSize, top + tileSize);
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (!dragging) return;
+            int rows = displayRows();
+            int step = tileSize + tileGap;
+            for (int r = 0; r < rows; r++) {
+                for (int c = 0; c < cols; c++) {
+                    float left = c * step;
+                    float top = r * step;
+                    cellRect.set(left + 1f, top + 1f, left + tileSize - 1f, top + tileSize - 1f);
+                    if (r == hoverRow && c == hoverCol) {
+                        canvas.drawRoundRect(cellRect, cornerRadius, cornerRadius, hoverFill);
+                        canvas.drawRoundRect(cellRect, cornerRadius, cornerRadius, hoverStroke);
+                    } else {
+                        canvas.drawRoundRect(cellRect, cornerRadius, cornerRadius, guideFill);
+                        canvas.drawRoundRect(cellRect, cornerRadius, cornerRadius, guideStroke);
+                    }
+                }
+            }
         }
     }
 
@@ -485,16 +623,11 @@ public final class PortalQuickMenu {
         builtInTiles.put("clip_up", btnUploadClip);
         builtInTiles.put("clip_fetch", btnFetchClip);
 
-        final LinearLayout tilesContainer = new LinearLayout(activity);
-        tilesContainer.setOrientation(LinearLayout.VERTICAL);
-        tilesContainer.setGravity(Gravity.CENTER_HORIZONTAL);
-        tilesContainer.setClipChildren(false);
-        tilesContainer.setClipToPadding(false);
+        gridLayout = new QuickMenuGridLayout(activity, palette, dp(17f));
 
-        final Runnable rebuildGrid = () -> rebuildQuickMenuTiles(
-                tilesContainer, builtInTiles, tileSize, tileGap, canInput);
+        final Runnable rebuildGrid = () -> rebuildQuickMenuTiles(builtInTiles, cardPad, canInput);
         rebuildGrid.run();
-        rootColumn.addView(tilesContainer, new LinearLayout.LayoutParams(
+        rootColumn.addView(gridLayout, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         // 9. Bottom bar: centered Settings gear pill (opens overhauled Control Center) + Edit button
@@ -643,12 +776,6 @@ public final class PortalQuickMenu {
         }
     }
 
-    private void addTileToRow(LinearLayout row, View tile, int tileSizePx, int marginStartPx) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(tileSizePx, tileSizePx);
-        lp.setMarginStart(marginStartPx);
-        row.addView(tile, lp);
-    }
-
     static int resolveTouchModeIcon(int mode) {
         switch (mode) {
             case TouchMode.MULTI_TOUCH:
@@ -764,66 +891,10 @@ public final class PortalQuickMenu {
         return Math.round(UiHelper.dpToPx(activity, val));
     }
 
-    // --- Quick Menu Tile Order, Visibility, Shortcuts & Editor ---
+    // --- Quick Menu Sparse Grid, Drag-and-Drop, Shortcuts & Editor ---
 
-    private List<String> loadQuickMenuOrder() {
-        String raw = PreferenceManager.getDefaultSharedPreferences(activity).getString(PREF_QM_ORDER, null);
-        List<String> order = new ArrayList<>();
-        if (raw != null && !raw.trim().isEmpty()) {
-            for (String token : raw.split(",")) {
-                String t = token.trim();
-                if (!t.isEmpty() && !order.contains(t)) {
-                    order.add(t);
-                }
-            }
-        }
-        for (String def : DEFAULT_QM_TILES) {
-            if (!order.contains(def)) {
-                order.add(def);
-            }
-        }
-        return order;
-    }
-
-    private void saveQuickMenuOrder(List<String> order) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < order.size(); i++) {
-            if (i > 0) sb.append(',');
-            sb.append(order.get(i));
-        }
-        PreferenceManager.getDefaultSharedPreferences(activity).edit()
-                .putString(PREF_QM_ORDER, sb.toString()).apply();
-    }
-
-    private Set<String> loadQuickMenuHidden() {
-        String raw = PreferenceManager.getDefaultSharedPreferences(activity).getString(PREF_QM_HIDDEN, "");
-        Set<String> hidden = new HashSet<>();
-        if (raw != null && !raw.trim().isEmpty()) {
-            for (String token : raw.split(",")) {
-                String t = token.trim();
-                if (!t.isEmpty()) hidden.add(t);
-            }
-        }
-        return hidden;
-    }
-
-    private void saveQuickMenuHidden(Set<String> hidden) {
-        StringBuilder sb = new StringBuilder();
-        boolean first = true;
-        for (String token : hidden) {
-            if (!first) sb.append(',');
-            first = false;
-            sb.append(token);
-        }
-        PreferenceManager.getDefaultSharedPreferences(activity).edit()
-                .putString(PREF_QM_HIDDEN, sb.toString()).apply();
-    }
-
-    private static boolean isBuiltInTile(String id) {
-        for (String def : DEFAULT_QM_TILES) {
-            if (def.equals(id)) return true;
-        }
-        return false;
+    private SharedPreferences prefs() {
+        return PreferenceManager.getDefaultSharedPreferences(activity);
     }
 
     private String labelForTileId(String id) {
@@ -840,7 +911,7 @@ public final class PortalQuickMenu {
         }
         if (id.startsWith("sc_bi:")) {
             String biId = id.substring(6);
-            int resId = StreamMenu.builtInLabel(biId);
+            int resId = StreamMenuCatalog.builtInLabel(biId);
             if (resId != 0) return activity.getString(resId);
             return biId;
         }
@@ -862,6 +933,16 @@ public final class PortalQuickMenu {
     }
 
     @Nullable
+    private KeyboardShortcuts.Shortcut shortcutForTileId(String id) {
+        if (!id.startsWith("sc_usr:")) return null;
+        String usrId = id.substring(7);
+        for (KeyboardShortcuts.Shortcut sc : KeyboardShortcuts.load(activity)) {
+            if (sc.id.equals(usrId)) return sc;
+        }
+        return null;
+    }
+
+    @Nullable
     private int[] keysForShortcutTileId(String id) {
         if (id.startsWith("sc_bi:")) {
             String biId = id.substring(6);
@@ -871,10 +952,8 @@ public final class PortalQuickMenu {
                 }
             }
         } else if (id.startsWith("sc_usr:")) {
-            String usrId = id.substring(7);
-            for (KeyboardShortcuts.Shortcut sc : KeyboardShortcuts.load(activity)) {
-                if (sc.id.equals(usrId)) return sc.keys();
-            }
+            KeyboardShortcuts.Shortcut sc = shortcutForTileId(id);
+            if (sc != null) return sc.keys();
         }
         return null;
     }
@@ -887,67 +966,198 @@ public final class PortalQuickMenu {
                 if (bi.id.equals(biId)) return bi.label;
             }
         } else if (id.startsWith("sc_usr:")) {
-            int[] keys = keysForShortcutTileId(id);
-            if (keys != null) return KeyboardShortcuts.format(keys);
+            KeyboardShortcuts.Shortcut sc = shortcutForTileId(id);
+            if (sc != null) {
+                return sc.macro != null ? sc.summary() : KeyboardShortcuts.format(sc.keys());
+            }
         }
         return null;
     }
 
-    private void rebuildQuickMenuTiles(
-            LinearLayout container,
-            Map<String, View> builtInTiles,
-            int tileSize,
-            int tileGap,
-            boolean canInput) {
+    private void rebuildQuickMenuTiles(Map<String, View> builtInTiles, int cardPad, boolean canInput) {
         for (View v : builtInTiles.values()) {
             if (v.getParent() instanceof ViewGroup) {
                 ((ViewGroup) v.getParent()).removeView(v);
             }
+            v.setTranslationX(0f);
+            v.setTranslationY(0f);
+            v.setScaleX(1f);
+            v.setScaleY(1f);
+            v.setElevation(0f);
         }
-        container.removeAllViews();
+        gridLayout.clearTiles();
 
-        List<String> order = loadQuickMenuOrder();
-        Set<String> hidden = loadQuickMenuHidden();
-        List<View> visibleTiles = new ArrayList<>();
+        DisplayMetrics dm = activity.getResources().getDisplayMetrics();
+        int[] metrics = QuickMenuGridState.computeTileMetrics(
+                gridState.cols(), dm.widthPixels,
+                dp(58f), dp(12f), dp(40f), dp(8f), cardPad);
+        currentTileSize = metrics[0];
+        currentTileGap = metrics[1];
 
-        for (String id : order) {
-            if (hidden.contains(id)) continue;
-            View builtIn = builtInTiles.get(id);
-            if (builtIn != null) {
-                visibleTiles.add(builtIn);
-            } else if (id.startsWith("sc_bi:") || id.startsWith("sc_usr:")) {
-                int[] keys = keysForShortcutTileId(id);
-                if (keys != null && keys.length > 0) {
-                    visibleTiles.add(createShortcutTile(id, keys, tileSize, canInput));
+        List<QuickMenuGridState.Slot> slots = gridState.sortedSlots();
+        int activeCount = 0;
+        for (QuickMenuGridState.Slot slot : slots) {
+            View tile = builtInTiles.get(slot.id);
+            if (tile != null) {
+                if (tile instanceof ImageButton) {
+                    int iconPad = Math.max(dp(9f), Math.round(currentTileSize * 0.26f));
+                    tile.setPadding(iconPad, iconPad, iconPad, iconPad);
+                    tile.setMinimumWidth(currentTileSize);
+                    tile.setMinimumHeight(currentTileSize);
+                }
+                attachTileDrag(tile, slot.id, builtInTiles, cardPad, canInput);
+                gridLayout.putTile(tile, slot);
+                activeCount++;
+            } else if (slot.id.startsWith("sc_bi:") || slot.id.startsWith("sc_usr:")) {
+                KeyboardShortcuts.Shortcut usr = shortcutForTileId(slot.id);
+                int[] keys = usr != null ? usr.keys() : keysForShortcutTileId(slot.id);
+                if (usr != null || (keys != null && keys.length > 0)) {
+                    View scTile = createShortcutTile(slot.id, usr, keys, currentTileSize, canInput);
+                    attachTileDrag(scTile, slot.id, builtInTiles, cardPad, canInput);
+                    gridLayout.putTile(scTile, slot);
+                    activeCount++;
                 }
             }
         }
-        if (visibleTiles.isEmpty()) {
+        if (activeCount == 0) {
             View disc = builtInTiles.get("disconnect");
-            if (disc != null) visibleTiles.add(disc);
-        }
-
-        final int perRow = 4;
-        LinearLayout currentRow = null;
-        for (int i = 0; i < visibleTiles.size(); i++) {
-            int col = i % perRow;
-            if (col == 0) {
-                currentRow = new LinearLayout(activity);
-                currentRow.setOrientation(LinearLayout.HORIZONTAL);
-                currentRow.setGravity(Gravity.CENTER);
-                currentRow.setClipChildren(false);
-                currentRow.setClipToPadding(false);
-                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                if (i > 0) rowLp.topMargin = tileGap;
-                container.addView(currentRow, rowLp);
+            if (disc != null) {
+                QuickMenuGridState.Slot fallback = new QuickMenuGridState.Slot("disconnect", 0, 0);
+                attachTileDrag(disc, "disconnect", builtInTiles, cardPad, canInput);
+                gridLayout.putTile(disc, fallback);
             }
-            addTileToRow(currentRow, visibleTiles.get(i), tileSize, col == 0 ? 0 : tileGap);
         }
-        if (quickMenuCard != null) quickMenuCard.invalidate();
+        gridLayout.configure(gridState.cols(), gridState.activeRowCount(), currentTileSize, currentTileGap);
+        if (quickMenuCard != null) {
+            quickMenuCard.requestLayout();
+            quickMenuCard.invalidate();
+            blurController.onGeometryChanged();
+        }
     }
 
-    private View createShortcutTile(String tileId, int[] keys, int tileSize, boolean canInput) {
+    /** Direct long-press drag-and-drop across all cells plus 1 extra bottom row, suppressing card swipe while dragging. */
+    private void attachTileDrag(
+            View tile,
+            String tileId,
+            Map<String, View> builtInTiles,
+            int cardPad,
+            boolean canInput) {
+        final int touchSlop = ViewConfiguration.get(activity).getScaledTouchSlop();
+        final int longPressMs = ViewConfiguration.getLongPressTimeout();
+        tile.setOnTouchListener(new View.OnTouchListener() {
+            private final int[] gridLoc = new int[2];
+            private float downRawX, downRawY;
+            private boolean dragMode;
+            private int targetRow = -1, targetCol = -1;
+            private Runnable longPressRunnable;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downRawX = ev.getRawX();
+                        downRawY = ev.getRawY();
+                        dragMode = false;
+                        targetRow = -1;
+                        targetCol = -1;
+                        cancelLongPress();
+                        longPressRunnable = () -> {
+                            QuickMenuGridState.Slot current = gridState.slotFor(tileId);
+                            if (dismissing || !dialog.isShowing() || current == null || gridLayout == null || quickMenuCard == null) return;
+                            dragMode = true;
+                            targetRow = current.row;
+                            targetCol = current.col;
+                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                            v.setPressed(false);
+                            quickMenuCard.setDragActive(true);
+                            if (v.getParent() != null) {
+                                v.getParent().requestDisallowInterceptTouchEvent(true);
+                            }
+                            v.bringToFront();
+                            v.setElevation(dp(10f));
+                            v.animate().scaleX(1.12f).scaleY(1.12f).alpha(0.92f).setDuration(110L).start();
+                            gridLayout.setDragging(true, targetRow, targetCol);
+                            blurController.onGeometryChanged();
+                        };
+                        uiHandler.postDelayed(longPressRunnable, longPressMs);
+                        return false;
+
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = ev.getRawX() - downRawX;
+                        float dy = ev.getRawY() - downRawY;
+                        if (!dragMode) {
+                            if (Math.hypot(dx, dy) > touchSlop) {
+                                cancelLongPress();
+                            }
+                            return false;
+                        }
+                        gridLayout.getLocationOnScreen(gridLoc);
+                        float fingerGridX = ev.getRawX() - gridLoc[0];
+                        float fingerGridY = ev.getRawY() - gridLoc[1];
+                        v.setTranslationX(fingerGridX - (v.getLeft() + v.getWidth() * 0.5f));
+                        v.setTranslationY(fingerGridY - (v.getTop() + v.getHeight() * 0.5f));
+                        int[] cell = gridLayout.cellForCenter(fingerGridX, fingerGridY);
+                        if (cell[0] != targetRow || cell[1] != targetCol) {
+                            targetRow = cell[0];
+                            targetCol = cell[1];
+                            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                            gridLayout.setDragging(true, targetRow, targetCol);
+                        }
+                        return true;
+                    }
+
+                    case MotionEvent.ACTION_UP:
+                        cancelLongPress();
+                        if (!dragMode) return false;
+                        dragMode = false;
+                        v.animate().cancel();
+                        v.setElevation(0f);
+                        v.setAlpha(v.isEnabled() ? 1f : 0.32f);
+                        quickMenuCard.setDragActive(false);
+                        gridLayout.setDragging(false, -1, -1);
+                        if (targetRow >= 0 && targetCol >= 0) {
+                            gridState.moveOrSwap(tileId, targetRow, targetCol);
+                            gridState.save(prefs());
+                        }
+                        rebuildQuickMenuTiles(builtInTiles, cardPad, canInput);
+                        return true;
+
+                    case MotionEvent.ACTION_CANCEL:
+                        cancelLongPress();
+                        if (!dragMode) return false;
+                        dragMode = false;
+                        v.animate().cancel();
+                        v.setTranslationX(0f);
+                        v.setTranslationY(0f);
+                        v.setScaleX(1f);
+                        v.setScaleY(1f);
+                        v.setElevation(0f);
+                        v.setAlpha(v.isEnabled() ? 1f : 0.32f);
+                        quickMenuCard.setDragActive(false);
+                        gridLayout.setDragging(false, -1, -1);
+                        blurController.onGeometryChanged();
+                        return true;
+
+                    default:
+                        return false;
+                }
+            }
+
+            private void cancelLongPress() {
+                if (longPressRunnable != null) {
+                    uiHandler.removeCallbacks(longPressRunnable);
+                    longPressRunnable = null;
+                }
+            }
+        });
+    }
+
+    private View createShortcutTile(
+            String tileId,
+            @Nullable KeyboardShortcuts.Shortcut shortcut,
+            @Nullable int[] keys,
+            int tileSize,
+            boolean canInput) {
         String name = labelForTileId(tileId);
         String chord = subtitleForShortcutTileId(tileId);
 
@@ -963,7 +1173,7 @@ public final class PortalQuickMenu {
         TextView titleView = new TextView(activity);
         titleView.setText(name);
         titleView.setTextColor(palette.getPrimaryTextColor());
-        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, tileSize < dp(50f) ? 9.5f : 10.5f);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
         titleView.setGravity(Gravity.CENTER);
         titleView.setMaxLines(2);
@@ -975,7 +1185,7 @@ public final class PortalQuickMenu {
             TextView sub = new TextView(activity);
             sub.setText(chord);
             sub.setTextColor(palette.highlight);
-            sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 8.5f);
+            sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, tileSize < dp(50f) ? 7.5f : 8.5f);
             sub.setGravity(Gravity.CENTER);
             sub.setMaxLines(1);
             sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -999,30 +1209,96 @@ public final class PortalQuickMenu {
         tile.setOnClickListener(v -> {
             animateTileTap(v);
             dismiss();
-            host.sendKeyboardShortcutLive(keys);
+            if (shortcut != null) {
+                host.sendKeyboardShortcutLive(shortcut);
+            } else if (keys != null && keys.length > 0) {
+                host.sendKeyboardShortcutLive(keys);
+            }
         });
         return tile;
     }
 
     private void showQuickMenuEditor(Runnable onChanged) {
-        final List<String> workingOrder = new ArrayList<>(loadQuickMenuOrder());
-        final Set<String> workingHidden = new HashSet<>(loadQuickMenuHidden());
+        LinearLayout editorRoot = new LinearLayout(activity);
+        editorRoot.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(14f);
+        editorRoot.setPadding(pad, dp(8f), pad, dp(4f));
+
+        // Columns selector: 4 / 5 / 6
+        LinearLayout colRow = new LinearLayout(activity);
+        colRow.setOrientation(LinearLayout.HORIZONTAL);
+        colRow.setGravity(Gravity.CENTER_VERTICAL);
+        colRow.setPadding(dp(4f), dp(4f), dp(4f), dp(10f));
+
+        TextView colLabel = new TextView(activity);
+        colLabel.setText("Columns");
+        colLabel.setTextColor(palette.getPrimaryTextColor());
+        colLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        colLabel.setTypeface(Typeface.DEFAULT_BOLD);
+        colRow.addView(colLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView[] colPills = new TextView[3];
+        final int[] choices = {4, 5, 6};
+        final Runnable refreshColPills = () -> {
+            int cur = gridState.cols();
+            for (int i = 0; i < choices.length; i++) {
+                boolean active = (cur == choices[i]);
+                GradientDrawable bg = new GradientDrawable();
+                bg.setCornerRadius(dp(999f));
+                bg.setColor(active
+                        ? AppThemePalette.withAlpha(palette.accent, 0.34f)
+                        : AppThemePalette.withAlpha(palette.surface, 0.50f));
+                bg.setStroke(Math.max(1, dp(active ? 1.6f : 1f)),
+                        active ? palette.highlight : palette.getCardRimColor());
+                colPills[i].setBackground(bg);
+                colPills[i].setTextColor(active ? palette.highlight : palette.getPrimaryTextColor());
+            }
+        };
+
+        final Runnable[] renderRef = new Runnable[1];
+        for (int i = 0; i < choices.length; i++) {
+            final int colCount = choices[i];
+            TextView pill = new TextView(activity);
+            pill.setText(String.valueOf(colCount));
+            pill.setGravity(Gravity.CENTER);
+            pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            pill.setTypeface(Typeface.DEFAULT_BOLD);
+            pill.setPadding(dp(14f), dp(6f), dp(14f), dp(6f));
+            pill.setFocusable(true);
+            pill.setClickable(true);
+            pill.setOnClickListener(v -> {
+                gridState.setColumns(colCount);
+                gridState.save(prefs());
+                refreshColPills.run();
+                if (renderRef[0] != null) renderRef[0].run();
+                onChanged.run();
+            });
+            colPills[i] = pill;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) lp.setMarginStart(dp(6f));
+            colRow.addView(pill, lp);
+        }
+        refreshColPills.run();
+        editorRoot.addView(colRow);
 
         ScrollView scroll = new ScrollView(activity);
         final LinearLayout list = new LinearLayout(activity);
         list.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(14f);
-        list.setPadding(pad, dp(8f), pad, dp(8f));
         scroll.addView(list);
+        editorRoot.addView(scroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        final Runnable[] renderRef = new Runnable[1];
         renderRef[0] = () -> {
             list.removeAllViews();
-            for (int i = 0; i < workingOrder.size(); i++) {
-                final int index = i;
-                final String id = workingOrder.get(i);
-                final boolean builtIn = isBuiltInTile(id);
-                final boolean isHidden = workingHidden.contains(id);
+            List<String> items = gridState.allEditorItems();
+            int visibleCount = gridState.sortedSlots().size();
+            for (int i = 0; i < items.size(); i++) {
+                final String id = items.get(i);
+                final boolean builtIn = QuickMenuGridState.isBuiltInTile(id);
+                final boolean isHidden = gridState.isHidden(id);
+                final int visIdx = gridState.visibleIndexOf(id);
+                final QuickMenuGridState.Slot slot = gridState.slotFor(id);
 
                 LinearLayout row = new LinearLayout(activity);
                 row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1042,23 +1318,24 @@ public final class PortalQuickMenu {
                 title.setTypeface(Typeface.DEFAULT_BOLD);
                 textCol.addView(title);
 
-                String sub = builtIn ? (isHidden ? "Hidden" : "Built-in") : subtitleForShortcutTileId(id);
-                if (sub != null) {
-                    TextView subTv = new TextView(activity);
-                    subTv.setText(sub);
-                    subTv.setTextColor(palette.getSecondaryTextColor());
-                    subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-                    textCol.addView(subTv);
-                }
+                String posText = slot != null ? ("Row " + (slot.row + 1) + ", Col " + (slot.col + 1)) : "Hidden";
+                String extra = builtIn ? null : subtitleForShortcutTileId(id);
+                String sub = extra != null ? (posText + " · " + extra) : posText;
+                TextView subTv = new TextView(activity);
+                subTv.setText(sub);
+                subTv.setTextColor(palette.getSecondaryTextColor());
+                subTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+                textCol.addView(subTv);
                 row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
                 TextView btnUp = createEditorSmallBtn("▲");
-                btnUp.setEnabled(index > 0);
-                btnUp.setAlpha(index > 0 ? 1f : 0.3f);
+                boolean canUp = !isHidden && visIdx > 0;
+                btnUp.setEnabled(canUp);
+                btnUp.setAlpha(canUp ? 1f : 0.3f);
                 btnUp.setOnClickListener(v -> {
-                    if (index > 0) {
-                        Collections.swap(workingOrder, index, index - 1);
-                        saveQuickMenuOrder(workingOrder);
+                    if (canUp) {
+                        gridState.swapVisibleOrder(visIdx, visIdx - 1);
+                        gridState.save(prefs());
                         renderRef[0].run();
                         onChanged.run();
                     }
@@ -1066,12 +1343,13 @@ public final class PortalQuickMenu {
                 row.addView(btnUp);
 
                 TextView btnDown = createEditorSmallBtn("▼");
-                btnDown.setEnabled(index < workingOrder.size() - 1);
-                btnDown.setAlpha(index < workingOrder.size() - 1 ? 1f : 0.3f);
+                boolean canDown = !isHidden && visIdx >= 0 && visIdx < visibleCount - 1;
+                btnDown.setEnabled(canDown);
+                btnDown.setAlpha(canDown ? 1f : 0.3f);
                 btnDown.setOnClickListener(v -> {
-                    if (index < workingOrder.size() - 1) {
-                        Collections.swap(workingOrder, index, index + 1);
-                        saveQuickMenuOrder(workingOrder);
+                    if (canDown) {
+                        gridState.swapVisibleOrder(visIdx, visIdx + 1);
+                        gridState.save(prefs());
                         renderRef[0].run();
                         onChanged.run();
                     }
@@ -1082,12 +1360,12 @@ public final class PortalQuickMenu {
                     TextView btnVis = createEditorSmallBtn(isHidden ? "Show" : "Hide");
                     btnVis.setTextColor(isHidden ? palette.highlight : palette.getSecondaryTextColor());
                     btnVis.setOnClickListener(v -> {
-                        if (workingHidden.contains(id)) {
-                            workingHidden.remove(id);
+                        if (gridState.isHidden(id)) {
+                            gridState.showBuiltIn(id);
                         } else {
-                            workingHidden.add(id);
+                            gridState.removeOrHide(id);
                         }
-                        saveQuickMenuHidden(workingHidden);
+                        gridState.save(prefs());
                         renderRef[0].run();
                         onChanged.run();
                     });
@@ -1096,8 +1374,8 @@ public final class PortalQuickMenu {
                     TextView btnDel = createEditorSmallBtn("✕");
                     btnDel.setTextColor(NEON_RED);
                     btnDel.setOnClickListener(v -> {
-                        workingOrder.remove(index);
-                        saveQuickMenuOrder(workingOrder);
+                        gridState.removeOrHide(id);
+                        gridState.save(prefs());
                         renderRef[0].run();
                         onChanged.run();
                     });
@@ -1112,25 +1390,23 @@ public final class PortalQuickMenu {
         };
         renderRef[0].run();
 
-        new NavigationDialogBuilder(activity)
+        AlertDialog editorDialog = new NavigationDialogBuilder(activity)
                 .setTitle("Edit Quick Menu")
-                .setView(scroll)
+                .setView(editorRoot)
                 .setPositiveButton("Done", null)
-                .setNeutralButton("+ Add Shortcut", (d, w) -> showAddShortcutPicker(workingOrder, () -> {
-                    saveQuickMenuOrder(workingOrder);
+                .setNeutralButton("+ Add Shortcut", (d, w) -> showAddShortcutPicker(() -> {
+                    gridState.save(prefs());
                     onChanged.run();
                     showQuickMenuEditor(onChanged);
                 }))
                 .setNegativeButton("Reset", (d, w) -> {
-                    workingOrder.clear();
-                    Collections.addAll(workingOrder, DEFAULT_QM_TILES);
-                    workingHidden.clear();
-                    saveQuickMenuOrder(workingOrder);
-                    saveQuickMenuHidden(workingHidden);
+                    gridState.reset();
+                    gridState.save(prefs());
                     onChanged.run();
                 })
-                .create()
-                .show();
+                .create();
+        ActionSheet.keepSystemBarsHidden(editorDialog, activity);
+        editorDialog.show();
     }
 
     private TextView createEditorSmallBtn(String text) {
@@ -1146,21 +1422,22 @@ public final class PortalQuickMenu {
         return btn;
     }
 
-    private void showAddShortcutPicker(List<String> workingOrder, Runnable onAdded) {
+    private void showAddShortcutPicker(Runnable onAdded) {
         final List<String> labels = new ArrayList<>();
         final List<String> tokens = new ArrayList<>();
 
         for (KeyboardShortcuts.Shortcut sc : KeyboardShortcuts.load(activity)) {
             String tok = "sc_usr:" + sc.id;
-            if (!workingOrder.contains(tok)) {
-                labels.add(sc.name + "  (" + KeyboardShortcuts.format(sc.keys()) + ")");
+            if (!gridState.contains(tok)) {
+                String summary = sc.macro != null ? sc.summary() : KeyboardShortcuts.format(sc.keys());
+                labels.add(sc.name + "  (" + summary + ")");
                 tokens.add(tok);
             }
         }
         for (StreamMenuModel.BuiltIn bi : safeBuiltIns()) {
             String tok = "sc_bi:" + bi.id;
-            if (!workingOrder.contains(tok)) {
-                int resId = StreamMenu.builtInLabel(bi.id);
+            if (!gridState.contains(tok)) {
+                int resId = StreamMenuCatalog.builtInLabel(bi.id);
                 String name = resId != 0 ? activity.getString(resId) : bi.id;
                 labels.add(name + "  (" + bi.label + ")");
                 tokens.add(tok);
@@ -1169,23 +1446,24 @@ public final class PortalQuickMenu {
         labels.add("+ Create Custom Shortcut…");
         tokens.add("__CREATE_CUSTOM__");
 
-        new NavigationDialogBuilder(activity)
+        AlertDialog pickerDialog = new NavigationDialogBuilder(activity)
                 .setTitle("Add Shortcut to Quick Menu")
                 .setItems(labels.toArray(new CharSequence[0]), (d, which) -> {
                     String chosen = tokens.get(which);
                     if ("__CREATE_CUSTOM__".equals(chosen)) {
                         showCreateCustomShortcutDialog(newId -> {
-                            String tok = "sc_usr:" + newId;
-                            if (!workingOrder.contains(tok)) workingOrder.add(tok);
+                            gridState.addTile("sc_usr:" + newId);
                             onAdded.run();
                         });
                     } else {
-                        workingOrder.add(chosen);
+                        gridState.addTile(chosen);
                         onAdded.run();
                     }
                 })
                 .setNegativeButton(android.R.string.cancel, null)
-                .show();
+                .create();
+        ActionSheet.keepSystemBarsHidden(pickerDialog, activity);
+        pickerDialog.show();
     }
 
     private void showCreateCustomShortcutDialog(Consumer<String> onCreated) {
@@ -1196,20 +1474,18 @@ public final class PortalQuickMenu {
 
         android.widget.EditText nameInput = new android.widget.EditText(activity);
         nameInput.setHint("Label (e.g. Screenshot)");
-        nameInput.setTextColor(palette.getPrimaryTextColor());
-        nameInput.setHintTextColor(palette.getSecondaryTextColor());
+        UiHelper.applyEditTextTheme(nameInput, palette);
         form.addView(nameInput);
 
         android.widget.EditText chordInput = new android.widget.EditText(activity);
         chordInput.setHint("Keys (e.g. Ctrl+Shift+S, Alt+F4, Win+D)");
-        chordInput.setTextColor(palette.getPrimaryTextColor());
-        chordInput.setHintTextColor(palette.getSecondaryTextColor());
+        UiHelper.applyEditTextTheme(chordInput, palette);
         LinearLayout.LayoutParams chordLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         chordLp.topMargin = dp(8f);
         form.addView(chordInput, chordLp);
 
-        new NavigationDialogBuilder(activity)
+        AlertDialog createDialog = new NavigationDialogBuilder(activity)
                 .setTitle("New Keyboard Shortcut")
                 .setView(form)
                 .setPositiveButton("Add", (d, w) -> {
@@ -1233,7 +1509,9 @@ public final class PortalQuickMenu {
                     }
                 })
                 .setNegativeButton(android.R.string.cancel, null)
-                .show();
+                .create();
+        ActionSheet.keepSystemBarsHidden(createDialog, activity);
+        createDialog.show();
     }
 
     /**
@@ -1276,7 +1554,7 @@ public final class PortalQuickMenu {
             }
         }
 
-        new NavigationDialogBuilder(activity)
+        AlertDialog resDialog = new NavigationDialogBuilder(activity)
                 .setTitle("Stream Resolution")
                 .setSingleChoiceItems(labels, checked, (d, which) -> {
                     d.dismiss();
@@ -1287,7 +1565,9 @@ public final class PortalQuickMenu {
                     }
                 })
                 .setNegativeButton(android.R.string.cancel, null)
-                .show();
+                .create();
+        ActionSheet.keepSystemBarsHidden(resDialog, activity);
+        resDialog.show();
     }
 
     private static void showCustomResolutionDialog(
@@ -1306,8 +1586,7 @@ public final class PortalQuickMenu {
         wInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         wInput.setHint("Width");
         wInput.setText(String.valueOf(currentW));
-        wInput.setTextColor(palette.getPrimaryTextColor());
-        wInput.setHintTextColor(palette.getSecondaryTextColor());
+        UiHelper.applyEditTextTheme(wInput, palette);
         form.addView(wInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView times = new TextView(activity);
@@ -1320,11 +1599,10 @@ public final class PortalQuickMenu {
         hInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         hInput.setHint("Height");
         hInput.setText(String.valueOf(currentH));
-        hInput.setTextColor(palette.getPrimaryTextColor());
-        hInput.setHintTextColor(palette.getSecondaryTextColor());
+        UiHelper.applyEditTextTheme(hInput, palette);
         form.addView(hInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        new NavigationDialogBuilder(activity)
+        AlertDialog customDialog = new NavigationDialogBuilder(activity)
                 .setTitle("Custom Resolution")
                 .setView(form)
                 .setPositiveButton("Apply", (d, w) -> {
@@ -1339,6 +1617,8 @@ public final class PortalQuickMenu {
                     }
                 })
                 .setNegativeButton(android.R.string.cancel, null)
-                .show();
+                .create();
+        ActionSheet.keepSystemBarsHidden(customDialog, activity);
+        customDialog.show();
     }
 }

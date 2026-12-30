@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import android.app.Activity;
 import android.content.Context;
@@ -62,6 +63,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     String vividSeiDropDecoder, packedTenBitIssue, glRenderer;
     volatile byte[] currentHdrMetadata, uncheckedHdrStaticInfo;
     volatile Boolean currentHdrMode;
+    final HdrDisplayDiagnostics hdrDisplayDiagnostics = new HdrDisplayDiagnostics();
+    final AtomicReference<HdrDisplayDiagnostics.StaticMetadataState> hdrStaticMetadataState =
+            new AtomicReference<>(HdrDisplayDiagnostics.StaticMetadataState.ABSENT);
     Context context;
     Activity activity;
     volatile MediaCodec videoDecoder;
@@ -111,6 +115,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     volatile String decoderFailure, activeDecoderName, restartReason = "CodecException";
     volatile MediaFormat outputFormat;
     MediaFormat configuredFormat;
+    boolean operatingRateFollowsStream;
+    boolean customFrameRate;
     VideoStats activeWindowVideoStats, globalVideoStats;
     volatile KeyframeSafetyNet keyframeSafetyNet;
     volatile InputSpacer inputSpacer;
@@ -368,6 +374,27 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     public boolean isCallbackRecoveryLocked() { return compositorWatch.isCallbackRecoveryLocked(); }
     /** Concise actionable decoder/color/callback anomalies for Stream Doctor technical output, or empty. */
     public String diagnosticSummary() { return MediaCodecOverlayReport.diagnosticSummary(this); }
+    /**
+     * The diagnostics report's picture check, from what every stream keeps, overlay on or off; empty before a picture.
+     * Sizes are width and height, 0 when unknown: {@code launched} is the stream's request, {@code asked} the last since.
+     */
+    public String pictureCheck(int[] launched, int[] asked, int[] drawn, float requestedFps, int sessionKbps, int encoderKbps) {
+        if (!hasReceivedVideo()) return "";
+        // The requester starts with the decoder's size, which is the coded one of a packed stream.
+        int[] requested = packing != null || asked[0] <= 0 ? launched : asked;
+        int[] received = reconfigure.receivedSize();
+        int[] sizes = {requested[0], requested[1], received[0], received[1], drawn[0], drawn[1]};
+        VideoStatsFps window = telemetry.overlayFps;
+        float receivedFps = window != null && hasRecentVideoFrames(SystemClock.uptimeMillis()) ? window.receivedFps : -1;
+        String check = NightjarPolicyJni.videoPictureCheck(videoFormat, packing != null,
+                prefs.enableYuv444 && codecSelector.native444Picked, codecSelector.without444, sizes,
+                requestedFps, receivedFps, sessionKbps, encoderKbps, telemetry.receivedVideoMbps);
+        String decoder = activeDecoderName;
+        // With the overlay on, its rows in the report name both.
+        if (prefs.enablePerfOverlay || decoder == null || check.isEmpty()) return check;
+        boolean fullColor = packing != null || (videoFormat & MoonBridge.VIDEO_FORMAT_MASK_YUV444) != 0;
+        return check + "  Decoder: " + decoder + " · " + (fullColor ? "4:4:4" : "4:2:0") + '\n';
+    }
     public boolean startRememberedCompositorProbe() {
         return compositorWatch.startRememberedProbe(System.nanoTime());
     }
@@ -485,6 +512,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     public int getHostCodecModeSupport() { return codecSelector.hostCodecModeSupport; }
     public Boolean getHostHdrReport() { return currentHdrMode; }
     public HdrPolicy.Metadata getHdrMetadataState() { return HdrPolicy.metadata(currentHdrMetadata); }
+    public HdrDisplayDiagnostics.StaticMetadataState getHdrStaticMetadataState() { return hdrStaticMetadataState.get(); }
+    public void sampleHdrDisplay(Display display, android.view.Window window) { hdrDisplayDiagnostics.sample(display, window); }
     public boolean isVulkanHdrToneMapped() { return vulkanHelper.isVulkanHdrToneMapped(); }
     public boolean isVulkanHdrOutput() { return vulkanHelper.isVulkanHdrOutput(); }
     public boolean takeVulkanHdr10PlusRefused() { return vulkanHelper.takeVulkanHdr10PlusRefused(); }
@@ -546,18 +575,38 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         boolean retryWithoutUpscaling = false;
         List<String> firstTryKeys = null;
         boolean vendorLowLatency = session.prepareVendorLowLatency(selectedDecoderInfo, mimeType);
+        CustomDecoderFlags customFlags = session.prepareCustomDecoderFlags();
+        boolean customFlagsActive = customFlags.hasEntries();
+        boolean customFlagsDropped = false;
         for (int tryNumber = 0;; tryNumber++) {
             LimeLog.info("Decoder configuration try: " + tryNumber);
             MediaFormat mediaFormat = createBaseMediaFormat(mimeType);
             boolean hdr10PlusProfileApplied = MediaCodecSession.isHdr10PlusProfile(mediaFormat);
             boolean newFormat = MediaCodecSession.lowLatencyOptions(mediaFormat, selectedDecoderInfo, tryNumber, prefs,
                     session.wantsAndroidLowLatency, vendorLowLatency);
-            firstTryKeys = session.recordTryKeys(mediaFormat, selectedDecoderInfo, mimeType, tryNumber, vendorLowLatency, firstTryKeys);
+            boolean autoRate = MediaCodecReconfigure.streamRateIsOperatingRate(mediaFormat);
+            CustomDecoderFlags.ApplyResult customResult = customFlagsActive ? customFlags.apply(mediaFormat) : null;
+            boolean customRate = customResult != null && customResult.operatingRateApplied;
+            session.recordCustomFlagsAttempt(customFlags, customResult, customFlagsDropped);
+            firstTryKeys = session.recordTryKeys(mediaFormat, selectedDecoderInfo, mimeType, tryNumber, vendorLowLatency,
+                    firstTryKeys, customFlagsActive ? customFlags : CustomDecoderFlags.empty());
             if (tryConfigureDecoder(selectedDecoderInfo, mediaFormat,
-                    !newFormat && upscaler == null && throwOnCodecError && !dolbyVision && !coveringApplied &&
+                    !newFormat && !customFlagsActive && upscaler == null && throwOnCodecError && !dolbyVision && !coveringApplied &&
                             !(hdr10PlusProfileApplied && !hdr10PlusProfileRefused))) {
+                operatingRateFollowsStream = autoRate && !customRate;
+                customFrameRate = customResult != null && customResult.frameRateApplied;
                 session.onConfigureTrySucceeded(selectedDecoderInfo, mimeType, mediaFormat, tryNumber, retryWithoutUpscaling, dolbyVision);
                 break;
+            }
+            if (!newFormat && customFlagsActive) {
+                LimeLog.warning("Decoder " + selectedDecoderInfo.getName() +
+                        " rejected every try with custom decoder flags (" + customFlags.describeEntries() +
+                        "); retrying without custom decoder flags");
+                customFlagsActive = false;
+                customFlagsDropped = true;
+                firstTryKeys = null;
+                tryNumber = -1;
+                continue;
             }
             if (!newFormat) {
                 if (coveringApplied) {

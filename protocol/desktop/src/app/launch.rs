@@ -858,6 +858,7 @@ impl App {
         // The screen the stream starts on picks the profile kept for it, read now in case a
         // move went unseen while another stream had the window.
         self.launcher.profiles.screen = screen_of(self.window);
+        external_display::refresh(&mut self.launcher.profiles, true);
         let Some(host) = self.hosts.get(host_id) else {
             self.start_failed(
                 (host_id, app_id, resume, kind),
@@ -923,6 +924,16 @@ impl App {
                 }
             }
         };
+        #[cfg(target_os = "ios")]
+        if let Some(why) = self
+            .open_play
+            .run
+            .as_ref()
+            .and_then(|run| run.shortcut_refusal(host, &app, resume, self.full_chroma_off))
+        {
+            self.open_play_stop(why);
+            return;
+        }
         if app.is_control_action() {
             self.pending_client_commands = None;
             self.hosts.control_action(host_id, app_id);
@@ -1563,6 +1574,25 @@ impl App {
                 .kind(&self.launcher.profiles.home_wifi),
             &settings,
         );
+        // Joining what runs leaves it where the player who runs it has it.
+        let launch_monitor = nightjar_policy::launch_monitor::sent(
+            host.record
+                .launch_monitor
+                .as_deref()
+                .filter(|_| kind != LaunchKind::JoinRunning),
+            host.native.launch_monitors.list.as_deref(),
+            nightjar_policy::launch_monitor::Ask {
+                app_id: app.id as u32,
+                host_display: settings.host_display.into(),
+                virtual_display: settings.virtual_display,
+            },
+        )
+        .map(str::to_owned);
+        if launch_monitor.is_none() && host.record.launch_monitor.is_some() {
+            eprintln!(
+                "nightjar: the stream starts on the PC's own monitor: the picked one is not offered for it"
+            );
+        }
         let plan = LaunchPlan {
             host_id,
             profile_id,
@@ -1573,6 +1603,7 @@ impl App {
             app,
             listed,
             resume,
+            launch_monitor,
             reconnecting: false,
             pyrowave_fallback_shown: false,
             negotiated_packet_size: 0,

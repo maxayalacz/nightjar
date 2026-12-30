@@ -1,10 +1,10 @@
 //! Settings where the list of sections has no room beside the rows: the list first, then a page per
-//! section with a way back to it. Escape and B go the same way (`escape_search`). An open iPhone Duo has
-//! both beside each other, each with a scroll of its own.
+//! section with a way back to it. Escape and B go the same way (`escape_search`). An open iPhone Duo and an
+//! Apple TV have both beside each other, each with a scroll of its own.
 
 use super::*;
 
-/// The side list of an open iPhone Duo in a scroll area of its own, `list` from its first row on. It
+/// The side list of an open iPhone Duo or an Apple TV in a scroll area of its own, `list` from its first row on. It
 /// lies on the page, which scrolls beside it, and passes beneath the bar as the page does.
 pub(super) fn own_scroll<R>(
     page: &mut Ui,
@@ -23,7 +23,10 @@ pub(super) fn own_scroll<R>(
         Pos2::new(list.right() + RING, window.bottom()),
     );
     // A finger on this half never moves the rows, not even where the list has nothing to scroll.
-    page.interact(area, Id::unique("settings-side-half"), Sense::drag());
+    // A TV has no finger, and its remote would find this as something to go to.
+    if !safe_area::is_tv(page.ctx()) {
+        page.interact(area, Id::unique("settings-side-half"), Sense::drag());
+    }
     let id = ("settings-side", screen);
     let scrolled = page.scope_builder(UiBuilder::new().max_rect(area), |ui| {
         egui::ScrollArea::vertical()
@@ -127,6 +130,8 @@ impl Launcher {
         let phone = Form::of(ui.ctx()) == Form::Phone;
         let words = if self.settings_view.page_linked {
             self.back_words(view)
+        } else if !layered && self.settings_view.return_quick_row.is_some() {
+            tr(QUICK_SETTINGS).to_owned()
         } else if layered {
             self.edit_name.clone()
         } else {
@@ -153,6 +158,10 @@ impl Launcher {
         let back = button_in(ui, at, Id::unique("back"), face, true);
         self.focus_item(&back, "back", false);
         if back.clicked() {
+            feedback_hook::report_touch(
+                ui.ctx(),
+                nightjar_policy::ui_feedback_contract::Event::Back,
+            );
             self.back_from_section();
         }
         let room = Rect::from_min_max(Pos2::new(at.right() + space::S, row.top()), row.max);
@@ -169,7 +178,7 @@ impl Launcher {
     fn back_from_section(&mut self) {
         if self.settings_view.page_linked {
             self.back_pressed = true;
-        } else {
+        } else if !self.return_to_quick_settings() {
             self.leave_section();
         }
     }

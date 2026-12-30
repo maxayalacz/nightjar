@@ -8,6 +8,140 @@ When `release.yml` publishes a tag `vX.Y.Z`, `scripts/extract_release_notes.py` 
 - Structure each `## New in X.Y.Z` section into three tiers: a 1–2 sentence upgrade summary, `## What's new` / `## Fixes` (with contributor credits `Thanks to **Name** (@login, #N).` above the fold), and `<details><summary>Under the hood</summary>`.
 - Use full GitHub URLs (`https://github.com/RamazanKara/Rubylight/issues/N`) whenever referencing an issue or PR in the Rubylight host repository.
 
+## New in 8.2.1
+
+**Nightjar 8.2.1 is a smaller release after 8.2.0's big one: sound that starts right on networks with short pauses, surround that comes back after the TV changes its mode, PCs you can hide, Wi-Fi-aware streaming on LG TVs, and many fixes for Android, Apple TV, iPhone, Mac and Linux.**
+
+### Thank you!
+
+Hide PCs you never stream from. Thanks to **donny110** (@donny110, https://github.com/RamazanKara/Rubylight/pull/451).
+
+On LG TVs, compatible PCs pace video for Wi-Fi or the wired connection, and large key frames can use stronger loss recovery on webOS 5 and later. Thanks to **Kamil Postrożny** (@KamilPostrozny, https://github.com/RamazanKara/Rubylight/pull/457).
+
+A DualSense on USB plays the controller speaker's sound from Vibepollo hosts on Android. Thanks to **mightymietz** (@mightymietz, https://github.com/RamazanKara/Rubylight/pull/423).
+
+Chinese text shows on iPhone, iPad and Apple TV. Thanks to **Cliwen21** (@cliwen21, https://github.com/RamazanKara/Rubylight/pull/449).
+On Apple TV, the remote's focus stays in place in Settings. Thanks to **Cliwen21** (@cliwen21, https://github.com/RamazanKara/Rubylight/pull/452).
+On an open iPhone Duo, Settings follow a controller's or keyboard's focus. Thanks to **Cliwen21** (@cliwen21, https://github.com/RamazanKara/Rubylight/pull/456).
+
+Thanks to [@c7r4x](https://github.com/RamazanKara/Rubylight/issues/394) for one surround recording after another until the cause showed, [@yangzz05](https://github.com/RamazanKara/nightjar/issues/513) for measuring how long the sound buffer needs on each device and for [reporting the missing Chinese font](https://github.com/RamazanKara/nightjar/issues/514), and [@Nussbutter](https://github.com/RamazanKara/nightjar/issues/499) and [@nickcst](https://github.com/RamazanKara/nightjar/issues/491) for reporting the second pointer on LG TVs.
+
+### What’s new
+
+- **Sound that starts right.** On networks with regular short pauses, the sound could crackle for the first minutes of every stream while the automatic sound buffer grew. On computers, Apple devices and Android, Nightjar now remembers the size that worked for each PC, sound output and kind of network and starts the next stream with it.
+- **Hide PCs you never stream from,** paired or just discovered. **Show hidden** brings them back without pairing again. Thanks to **donny110** (@donny110, https://github.com/RamazanKara/Rubylight/pull/451).
+- **LG TVs: video paced for your connection.** Compatible PCs can pace video for Wi-Fi or the wired connection, including USB Ethernet adapters. Large key frames can use stronger loss recovery on webOS 5 and later. To choose adaptive error correction, enable **Show debug settings** and open **Debug → Error correction (FEC)**. Thanks to **Kamil Postrożny** (@KamilPostrozny, https://github.com/RamazanKara/Rubylight/pull/457).
+- **Controller speaker from more PCs.** On Android, a DualSense on USB plays the controller speaker's sound from Vibepollo hosts when **USB DualSense driver** and **USB DualSense audio and haptics** are on. Thanks to **mightymietz** (@mightymietz, https://github.com/RamazanKara/Rubylight/pull/423).
+- **HDR that looks dim on Android 14 and later.** Try **HDR window color mode** in **Settings → Expert → More settings**, under **Compatibility**. Problem reports now include HDR and calibration details.
+
+### Fixes
+
+- **Copied spreadsheet cells arrive as a picture.** They arrive as text again with **Send clipboard** and **Get clipboard**.
+- **A frame rate changed during a stream looks uneven later.** When the video decoder had to restart, each picture could be held too long or too short until the stream ended.
+- **The Diagnostics entry on the Hold Start wheel does nothing.** It opens its page.
+
+#### Android
+
+- **A surround receiver shows stereo,** or switches from surround to stereo seconds after a stream started. Android left the sound on its stereo output when HDMI came back from a change of the TV's display mode. Nightjar now asks for the surround output again.
+- **Wrong or uneven HDR brightness.** Nightjar checks the HDR colors in Vulkan and switches to standard playback if the wrong color space persists; features such as **Smooth over lost frames** pause for that stream. Fixed inconsistent brightness when the PC leaves out an HDR light level, **Maximize screen brightness in HDR** raising the brightness before an HDR picture arrives, and a missing warning when HDR calibration can only show an SDR preview.
+- **Undo doesn't bring back Keep my bitrate.** It does after you switch **Auto** on and back off, even when the bitrate stays the same.
+- **A custom frame-rate flag is gone after changing the stream's FPS.** It stays when the decoder restarts.
+- **“virtual_display_mode” in the list of what your PC has set for a game.** It says **Virtual display** again.
+
+#### iPhone, iPad, Apple TV and Mac
+
+- **Chinese text shows as empty boxes** on iPhone, iPad and Apple TV. A collection's name also shows its letters in every interface language. Thanks to **Cliwen21** (@cliwen21, https://github.com/RamazanKara/Rubylight/pull/449).
+- **Apple TV: the focus jumps in Settings.** Left goes from any row to the list of sections, and the focus stays where you left it. Thanks to **Cliwen21** (@cliwen21, https://github.com/RamazanKara/Rubylight/pull/452).
+- **Open iPhone Duo: the focus leaves the screen in Settings.** The page follows a controller's or keyboard's focus. Thanks to **Cliwen21** (@cliwen21, https://github.com/RamazanKara/Rubylight/pull/456).
+- **Apple TV: the TV stays in the stream's HDR or frame-rate mode** when a stream or the HDR calibration ends after you switched to another app.
+- **Apple TV: the TV goes dark at every step** through the frame rates in the Control Center. The TV follows once the new rate is applied.
+- **Mac: a PC on Nightjar's built-in Tailscale looks offline** or fails to connect now and then although it is reachable.
+
+#### Linux and LG TVs
+
+- **Linux: a thin line of wrong color at the bottom of some videos** with the native Vulkan decoder. Vulkan playback also uses less GPU memory in longer streams.
+- **webOS 24 and later: the LG pointer stays in the middle of the picture** beside the PC's pointer. Nightjar asks the TV to hide it after switching mouse modes and when the pointer returns to the stream.
+
+<details><summary>Under the hood</summary>
+
+The rule for what a copy goes as is shared by the desktop and Android apps. Android's inactive Vulkan probes and a second count of the same latency are gone. The route timeline in Android's problem reports names an HDMI device that was replaced.
+
+</details>
+
+## New in 8.2.0
+
+**Nightjar 8.2.0 is a landmark release across every screen — introducing the redesigned Control Center across all platforms, live interactive Controller and Stream settings, 16-step timed macros, launch-time monitor picking, automatic HDMI display profiles, Siri & Shortcuts on iPhone and iPad, direct Tailscale pairing, major Apple and LG webOS performance upgrades, and much smaller Android downloads.** Update both Nightjar and Rubylight together to keep direct internet punching and Remote wake relay working over OpenDHT; local network, IPv6, forwarded ports, Tailscale and ZeroTier keep working across versions.
+
+### Thank you!
+
+Welcome to **JustAnotherPU** for their first contributions and to **Kamil Postrożny** for his first code contributions!
+
+On iPhone and iPad, Siri, Spotlight and the Shortcuts app can continue your last game, show your games or show your PCs — just say "Continue my last game in Nightjar". Thanks to **JustAnotherPU** (@JustAnotherPU, https://github.com/RamazanKara/Rubylight/pull/447).
+On iPhone and iPad, lower **HDR white level** if HDR looks too dark while keeping the default at 203 nits. Thanks to **JustAnotherPU** (@JustAnotherPU, https://github.com/RamazanKara/Rubylight/pull/444).
+
+On LG webOS 5+ TVs, 5.1 surround negotiates coupled Opus passthrough instead of software re-encoding. Thanks to **Kamil Postrożny** (@KamilPostrozny, [#500](https://github.com/RamazanKara/nightjar/pull/500)).
+On LG webOS 5+ TVs, video and audio submit straight to NDL from the receive threads. Thanks to **Kamil Postrożny** (@KamilPostrozny, [#501](https://github.com/RamazanKara/nightjar/pull/501)).
+On webOS, HEVC requests a single reference frame for lower high-refresh delay. Thanks to **Kamil Postrożny** (@KamilPostrozny, [#502](https://github.com/RamazanKara/nightjar/pull/502)).
+On webOS, repeated key-frame retries wait 1.5 s to let the TV drain its buffer. Thanks to **Kamil Postrożny** (@KamilPostrozny, [#504](https://github.com/RamazanKara/nightjar/pull/504)).
+On supported webOS TVs, Nightjar lets the TV skip stale frames when video backs up. Thanks to **Kamil Postrożny** (@KamilPostrozny, https://github.com/RamazanKara/Rubylight/pull/448).
+
+Apple TV Top Shelf now shows up to 12 recently played games on the Home Screen. Thanks to **Michael** (@freender, https://github.com/RamazanKara/Rubylight/pull/435) and **NickMagic25** (@NickMagic25, https://github.com/RamazanKara/Rubylight/pull/435).
+On iPhone, taps in the launcher can be felt with subtle haptics. Thanks to **freender** (@freender, https://github.com/RamazanKara/Rubylight/pull/426).
+New shortcut focus rings and arrow glyphs now show whole. Thanks to **freender** (@freender, https://github.com/RamazanKara/Rubylight/pull/430).
+
+On macOS, a Steam Controller on its wireless Puck counts once instead of twice. Thanks to **NickMagic25** (@NickMagic25, https://github.com/RamazanKara/Rubylight/pull/436).
+Fixed the Mac app icon appearing as coloured static at small sizes in System Settings. Thanks to **NickMagic25** (@NickMagic25, https://github.com/RamazanKara/Rubylight/pull/442).
+Fixed the iPhone Duo split-screen sidebar covering the page beside another app. Thanks to **NickMagic25** (@NickMagic25, https://github.com/RamazanKara/Rubylight/pull/443).
+
+Stream & device diagnostics adds a **Picture check** explaining scaling and 4:4:4. Thanks to **eve-ai-dev** (@Heeervas, https://github.com/RamazanKara/Rubylight/pull/427).
+**Desktop text** adds a dedicated reading and work preset alongside **Native**. Thanks to **eve-ai-dev** (@Heeervas, https://github.com/RamazanKara/Rubylight/pull/428).
+
+On macOS, mouse buttons mapped to Mission Control, Application windows or Show Desktop stay with the Mac during a stream. Thanks to **Jason** (@jtsorlinis, https://github.com/RamazanKara/Rubylight/pull/437).
+
+Thanks to [@Nicodark284](https://github.com/RamazanKara/nightjar/issues/472) for tracing webOS 4.4 decoder freezes, [@Li-es](https://github.com/RamazanKara/nightjar/issues/498) for requesting automatic HDMI display profile switching, [@isair](https://github.com/RamazanKara/nightjar/issues/503) for reporting Raspberry Pi 5 desktop HEVC decoding, [@razz2234](https://github.com/RamazanKara/nightjar/issues/497) for reporting touch Look-stick and mouse-look responsiveness, [@Nussbutter](https://github.com/RamazanKara/nightjar/issues/499) for reporting webOS 24 cursor freezes, [@GBry](https://github.com/RamazanKara/nightjar/issues/461) for requesting Android hardware keyboard system-key capture, [@Zhonecage](https://github.com/RamazanKara/nightjar/issues/481) for reporting notched MacBook Pro Native resolution, [@jun182](https://github.com/RamazanKara/nightjar/issues/493) for requesting [radial wheel button selection](https://github.com/RamazanKara/nightjar/issues/493) and [unified Frame generation](https://github.com/RamazanKara/nightjar/issues/494), [@cliwen21](https://github.com/RamazanKara/Rubylight/issues/431) for reporting macOS two-finger scroll drift, and [@daniel7277](https://github.com/RamazanKara/nightjar/issues/505) for suggesting Quick settings Back navigation.
+
+### What’s new
+
+- **Redesigned Control Center across every platform.** One solid row along the bottom of the game with **Return to stream** right in the center and zero dimming over the picture so you see every change live. On upright phones it sits cleanly below the game; on sideways phones it splits into two thumb rails. Choose **Picture** for an inline live strip covering **Bitrate** (with **Auto**), **Video scaling** (desktop/Apple/TV) and unified **Frame generation** (`Off`, `This device`, `The PC`), with one-press **Undo** (**X** / **Ctrl+Z**) — even while a previous change is still applying. **Radial wheel button** now lets you choose `Start` or `Guide` hold.
+- **Interactive Controller and Stream settings, plus Desktop text and Picture check.** Tap a stick, trigger, button, paddle, motor, gyro or shortcut tile on Desktop, Apple, TV or Android to see live input and tune its settings right underneath. Drag dead zones directly on the live diagram, test your exact chosen vibration strength immediately, try mouse and touch behavior on a miniature PC screen (desktop), preview preset diffs before applying with Undo, and pick **Stream smoothness** and **Frame pacing** along clear scales. **Desktop text** adds a dedicated native-resolution reading and work preset, and diagnostics adds a **Picture check** explaining scaling and 4:4:4 (Thanks to **eve-ai-dev**, https://github.com/RamazanKara/Rubylight/pull/427, https://github.com/RamazanKara/Rubylight/pull/428).
+- **Multi-step timed macros (up to 16 steps).** Build keyboard macros with per-step hold durations and waits on Desktop, webOS and Android. Trigger them from the Control Center, a controller combo, the Hold Start wheel or **Ctrl+Alt+Shift+1–9** (**Ctrl+Alt+Shift+0** stops playback).
+- **Pick the PC’s monitor before you play and automatic HDMI display profiles.** On a Rubylight PC with two or more monitors, a button beside **Play** and **Play on monitor…** in a game’s menu list each monitor’s name, resolution and refresh rate so the stream opens straight onto your chosen screen, remembered per PC with **PC default** handing control back. Choose an external-display profile in **Profiles** to apply it automatically to new streams whenever an external display is plugged in and return to your previous profile when unplugged (without disturbing a running stream).
+- **Direct Tailscale pairing, multiple ZeroTier networks and OpenDHT away play.** Pair in **Add PC** using a Tailscale name or IP address (even away from home), add Tailscale in one tap, paste ZeroTier IDs with spaces or hyphens, join several ZeroTier networks with per-network subnet-route choices, and use OpenDHT for direct internet punching and Remote wake relay.
+- **Much smaller Android downloads, faster touch aiming, custom decoder flags and system keys.** Android downloads shrink by roughly **45 MB** for the APK and **11 MB** on Google Play. On custom touch overlays, fast swipes on **Look (Stick)** turn the camera far further with smoother motion and acceleration, and Look touch-zone sensitivity goes up to **800%**. Android also adds custom `MediaFormat` decoder flags with automatic fallback, plus an optional keyboard accessibility service in the GitHub APK build for Windows, Alt+Tab and Home keys while streaming.
+
+### Interface, settings and usability
+
+- **Tidied Home, game pages, PC cards and TV edges.** Cleaner layouts across Desktop, TV and Android, with touch guest controls kept clear of the picture, extra room for long names and large font sizes on Android, wrapped links and focus rings kept inside narrow phone widths, and hidden headings kept non-clickable.
+- **Inactive settings stay searchable, reachable and resettable.** On both Desktop and Android, settings disabled by another switch still show up in search, remain reachable by D-pad/remote, jump directly to the parent setting that unlocks them, and let you reset saved overrides cleanly.
+- **Clearer USB consent, Private networks and Work shortcuts.** Model-wide USB approval explains its scope clearly and keeps picker actions on the selected device; Private networks explains provider-specific routing and membership limits; and desktop forwards **Browser Home** while preserving takeover confirmations and decoder overrides.
+
+### Apple (macOS, iPhone, iPad, Apple TV)
+
+- **iPhone and iPad Siri, Spotlight, Shortcuts and HDR white level.** Ask Siri or run Shortcuts to continue your last game, open Games or open PCs, and tune **HDR white level** when HDR looks too dark on iPhone or iPad. Thanks to **JustAnotherPU** (@JustAnotherPU, https://github.com/RamazanKara/Rubylight/pull/447, https://github.com/RamazanKara/Rubylight/pull/444).
+- **iPhone and iPad per-game touch presets and safe-area polish.** iOS remembers touch overlay presets per game, fits dialogs to live safe areas, releases neutral pad contacts on resize, recovers display/input/Live Activity state cleanly, and adds subtle launcher tap haptics on iPhone (Thanks to **freender**, https://github.com/RamazanKara/Rubylight/pull/426) and an unobstructed iPhone Duo split-screen sidebar (Thanks to **NickMagic25**, https://github.com/RamazanKara/Rubylight/pull/443).
+- **Apple TV Top Shelf, PIN lock and display matching.** Up to 12 recently played games appear on the Apple TV Home Screen by default (turn off **Show games outside Nightjar** or enable PIN lock for Continue, Games and PCs; Thanks to **Michael**, https://github.com/RamazanKara/Rubylight/pull/435). Apple TV enables PIN lock with Keychain persistence, improves living-room focus recovery, matches negotiated SDR/HDR10 dimensions and fractional frame rates via `AVDisplayCriteria`, frees offscreen artwork during 4K streams, reuses Siri Remote input storage, and adds automatic keyboard opening and Right Option as Windows key.
+- **macOS polish and shared shortcuts.** macOS shares Apple page shortcuts cleanly (discarding stray interprocess page shortcuts during active streams), keeps System Settings icons sharp (Thanks to **NickMagic25**, https://github.com/RamazanKara/Rubylight/pull/442), counts Steam Controller on its wireless Puck once (Thanks to **NickMagic25**, https://github.com/RamazanKara/Rubylight/pull/436), leaves Mission Control/Exposé mouse buttons with macOS (Thanks to **Jason**, https://github.com/RamazanKara/Rubylight/pull/437), uses exact 16:10 below-notch **Native** height in **Own Space** on notched MacBook Pros, and locks two-finger scrolling to the dominant axis.
+- **Zero-copy Metal 4:4:4 and Apple pipeline speedups.** Native 4:4:4 VideoToolbox decoding copies planes directly on the GPU via `CVMetalTextureCache` (eliminating CPU readbacks for SDR and HDR 10-bit 4:4:4), Frame Generation coalesces Metal compute passes, MetalFX samples full-resolution luma directly, audio decode joins CoreAudio’s real-time `os_workgroup`, PyroWave 4:2:0 skips inactive chroma on Apple Silicon, and macOS disables VideoToolbox power-efficiency throttling for lower decode delay on battery *(may use slightly more battery on laptops)*.
+
+### Performance, picture and playback
+
+- **Lower input delay during present waits on Windows, Linux and macOS.** Nightjar on Desktop and macOS now reads keyboard, mouse, click and pointer input during the final wait right before each picture is presented to the screen, cutting end-to-end input delay without changing frame pacing.
+- **LG webOS 5+ pipeline & latency upgrades.** 5.1 surround negotiates coupled Opus passthrough, video and audio submit straight to NDL from receive threads, HEVC requests one reference frame, key-frame retries wait 1.5 s between attempts, and supported TVs skip stale frames when video backs up. Thanks to **Kamil Postrożny** (@KamilPostrozny, [#500](https://github.com/RamazanKara/nightjar/pull/500), [#501](https://github.com/RamazanKara/nightjar/pull/501), [#502](https://github.com/RamazanKara/nightjar/pull/502), [#504](https://github.com/RamazanKara/nightjar/pull/504), https://github.com/RamazanKara/Rubylight/pull/448).
+- **Smoother Android playback, Balanced pacing and richer Vulkan diagnostics.** Android playback now uses `SurfaceView` throughout with lower frame-pacing, muted-playout and trackpad overhead, determines custom frame rates before codec configure, hands synchronous decoder retries to the submit worker after one attempt, and avoids reading cached app lists on the UI thread in Game Detail. **Balanced** avoids unnecessary frame drops as stream and screen clocks drift at matching frame rates, temporary 60 Hz refresh drops clear cleanly once stable, and problem reports break Vulkan drops down by cause alongside `VK_GOOGLE_display_timing` status and acquire timeouts.
+- **Faster video, audio, input and UI paths across platforms.** Reordered/recovered video packets slot in linear time; shared audio receive borrows packets directly and recycles FEC blocks by pointer; direct-UDP input sealing uses hardware AES-128-GCM; HUD text, server snapshots, response buffers and cached cover pixels are reused; Wi-Fi audio reserve hysteresis holds steady across recurring pauses; and Raspberry Pi 5 users with a compatible patched FFmpeg can set `NIGHTJAR_HEVC_DRM_PRIME=1` for hardware HEVC decoding on Wayland or X11 without taking over the display.
+
+### Fixes
+
+- **LG webOS 4.3/4.4 freeze workaround and webOS 24 (9.x)+ cursor fix.** Nightjar works around a video decoder fault on some LG TVs with webOS 4.3 and 4.4 that can freeze playback a few seconds into a stream, and LG webOS 24 (9.x)+ no longer attaches SDL’s hidden cursor surface during streams (so Magic Remote and Home navigation should no longer freeze). Delayed webOS Stream Doctor replies can also no longer revert bitrate or Undo.
+- **Keyboards, controllers, USB and touch.** Right Alt as Windows key works in Work (including Command+C / Command+V); on Android, **Keyboard Back sends Windows key** also works with a spare built-in Back key when **Back button** is set to Back; USB configuration claims stay recoverable with packed ISO offsets and deduplicated DualSense touch IDs; fixed a Windows Split Screen crash when USB forwarding suspends and resumes SDL gamepads; and Qualcomm Frame Generation retries decoder fence waits on signal interruption.
+- **WebRTC, roaming, navigation, pairing and audio.** WebRTC rebuilds offers cleanly when media and data channels share a MID, bounds offer waits and discards stale UDP tails on roam; Back from Video returns directly to **Screen** in Quick settings; offline pairing errors let you check connection and retry in place; Android pending pairing requests refresh in place; TV game titles stay clear above remote hints at 4K; New shortcut focus rings and arrows render whole (Thanks to **freender**, https://github.com/RamazanKara/Rubylight/pull/430); and fixed iOS/iPadOS/tvOS audio-session deactivation races on rapid stream cancel/restart and route switches.
+
+<details><summary>Under the hood</summary>
+
+Retired unused client settings (desktop cursor shapes, orphaned spectator virtual display, Android automatic connection test toggle) while preserving defaults, and folded redundant Android audio passthrough and desktop rumble switches with automatic migration. Android Direct-to-screen BLAST frame timing cleans up written timestamps cleanly across frames, stream logs record hardware-decode CPU readbacks on Linux and Windows, macOS display hotplug invalidates cached panel/notch metrics and refreshes ProMotion/EDR telemetry, and macOS bundle verification pins bundle identifiers with Hardened Runtime entitlements.
+
+</details>
+
 ## New in 8.1.7
 
 **Nightjar 8.1.7 is a major performance, smoothness and low-latency release across every platform.** Headline upgrades include **Direct to screen** pacing on Android, last-moment **Frame Warp** camera turns, faster **Frame generation** (4–7× faster desktop motion reduction and smoother 120 fps on Android) working together with **Smooth over lost frames**, Windows **VRR** and **V-Sync** optimizations, automatic native hardware decoders on Linux, an adaptive Wi-Fi **Sound buffer** and a **Detailed P99** frame-gap overlay — alongside built-in Tailscale and ZeroTier, new interface sounds, launcher shortcuts, touch sliders and two games on one TV.

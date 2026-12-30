@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use nightjar_core::input::packets::mouse_button;
 use nightjar_core::input::queue::{FAST_MOUSE_FLOOR, InputQueue};
@@ -638,6 +638,8 @@ struct Shared<I = InputHandle> {
     raw_pending: Mutex<(f32, f32)>,
     /// SDL's motion since the mouse last reported its own, see [`OtherPointer`].
     other_pointer: Mutex<OtherPointer>,
+    /// Axis lock for fractional trackpad swipes shared between the direct filter and main loop.
+    wheel_axis: Mutex<crate::sdl::ScrollAxisLock>,
     /// Clicks and wheel turns the main loop has not sent yet.
     ordered: AtomicU32,
     /// Pointer motion waits in SDL's queue for the main loop: in desktop pointer mode no position
@@ -650,7 +652,7 @@ struct Shared<I = InputHandle> {
     /// Keys and focus barriers the main loop has not handled yet.
     queued: AtomicU32,
     /// Gamepad/joystick events the main loop has not handled yet (cleared on SDL gamepad flush).
-    queued_pads: Arc<AtomicU32>,
+    queued_pads: AtomicU32,
     frozen: Arc<Mutex<Frozen>>,
     /// While deciding and sending a shared left-button edge, take this before the input queue.
     /// The queue's callbacks do not read or mutate this lock.
@@ -714,20 +716,28 @@ impl OtherPointer {
     }
 }
 
+/// Share the existing input state until Select goes up, even during stream teardown.
+pub(super) trait RemoteRelease {
+    fn release(&self, human: bool);
+}
+
+impl<I: InputSink> RemoteRelease for Shared<I> {
+    fn release(&self, human: bool) {
+        if human {
+            self.note_human_press();
+        }
+        self.left_edge(true, false, false);
+    }
+}
+
 impl<I: InputSink> Shared<I> {
-    fn press_remote_left(self: &Arc<Self>) -> Box<dyn FnOnce(bool)>
+    fn press_remote_left(self: &Arc<Self>) -> Arc<dyn RemoteRelease>
     where
         I: 'static,
     {
         self.note_human_press();
         self.left_edge(true, true, false);
-        let shared = Arc::clone(self);
-        Box::new(move |human| {
-            if human {
-                shared.note_human_press();
-            }
-            shared.left_edge(true, false, false);
-        })
+        self.clone()
     }
 
     fn left_edge(&self, remote: bool, down: bool, from_filter: bool) {
@@ -769,6 +779,10 @@ impl<I: InputSink> Shared<I> {
         {
             *lock(&self.tracked_pointer) = Some((motion.x, motion.y));
         }
+    }
+
+    fn filter_wheel(&self, turn: (f32, f32)) -> (f32, f32) {
+        lock(&self.wheel_axis).filter(turn, std::time::Instant::now())
     }
 
     fn take_sent_down(&self) -> (HashSet<u16>, HashSet<u8>) {
@@ -835,7 +849,11 @@ impl<I: InputSink> Shared<I> {
         if self.ordered.load(Ordering::Acquire) == 0 {
             let (x, y) = std::mem::take(&mut *pending);
             drop(pending);
-            self.send(x, y, f32::from_bits(self.speed.load(Ordering::Relaxed)));
+            if x != 0.0 || y != 0.0 {
+                self.human_input_epoch.fetch_add(1, Ordering::Release);
+                self.sent_direct.fetch_add(1, Ordering::Relaxed);
+                self.send(x, y, f32::from_bits(self.speed.load(Ordering::Relaxed)));
+            }
         }
     }
 }
@@ -977,7 +995,7 @@ fn direct_key(
     mods: SDL_Keymod,
     down: bool,
 ) -> Option<KeyInput> {
-    if is_panic_kill_chord(scancode, mods, down) {
+    if is_panic_kill_chord(scancode, mods, down) || (down && crate::shortcuts_runtime::macro_digit(scancode, mods).is_some()) {
         return None;
     }
     let keys = rules?.keys.filter(|_| held == (0, 0))?;
@@ -1207,7 +1225,7 @@ unsafe fn route_for_platform<I: InputSink>(
         let ordered = shared.ordered.load(Ordering::Acquire);
         let touchpad = shared.touchpad.load(Ordering::Acquire);
         let banner_isolated = shared.banner_pointer_isolated.load(Ordering::Acquire);
-        // Fast-path 1000 Hz mouse motion before touching `queued` or chasing `Arc<AtomicU32>` `queued_pads`.
+        // Fast-path 1000 Hz mouse motion before touching `queued` or `queued_pads`.
         if kind == SDL_EVENT_MOUSE_MOTION {
             // Drop delayed `SDL_WarpMouseInWindow` echoes BEFORE forwarding to the host or
             // queuing for the main loop — even after relative capture has been restored (`nightjar#418`).
@@ -1309,9 +1327,14 @@ unsafe fn route_for_platform<I: InputSink>(
                     shared.unsent_motion.load(Ordering::Acquire),
                 )?;
                 if kind == SDL_EVENT_MOUSE_WHEEL {
-                    shared
-                        .input
-                        .with_input(|q| send_wheel(&event.wheel, clicks.shift_wheel_vertical, q));
+                    shared.input.with_input(|q| {
+                        send_wheel(
+                            &event.wheel,
+                            clicks.shift_wheel_vertical,
+                            |t| shared.filter_wheel(t),
+                            q,
+                        )
+                    });
                 } else if let Some(button) =
                     mouse_button_code(event.button.button, clicks.nav_buttons)
                 {
@@ -1691,12 +1714,16 @@ fn global_poll_barrier() -> &'static Arc<PollBarrier> {
     BARRIER.get_or_init(|| Arc::new(PollBarrier::new()))
 }
 
-fn active_queued_pads() -> &'static Mutex<Option<Weak<AtomicU32>>> {
-    static ACTIVE: OnceLock<Mutex<Option<Weak<AtomicU32>>>> = OnceLock::new();
-    ACTIVE.get_or_init(|| Mutex::new(None))
+/// Clears `queued_pads` across every live served stream (single stream or both Split Screen
+/// sides) after `SDL_FlushEvents` discards queued joystick/gamepad events.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn clear_served_queued_pads<I>(list: &[Arc<Shared<I>>]) {
+    for shared in list {
+        shared.queued_pads.store(0, Ordering::Release);
+    }
 }
 
-/// Flushes queued SDL joystick/gamepad events and resets the active [`DirectMotion`]'s
+/// Flushes queued SDL joystick/gamepad events and resets every live [`DirectMotion`]'s
 /// `queued_pads` counter so discarded gamepad events never leak `queued` and block direct input.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn flush_gamepad_events() {
@@ -1707,9 +1734,7 @@ pub(crate) fn flush_gamepad_events() {
             SDL_EVENT_GAMEPAD_STEAM_HANDLE_UPDATED.0,
         );
     }
-    if let Some(counter) = lock(active_queued_pads()).as_ref().and_then(Weak::upgrade) {
-        counter.store(0, Ordering::Release);
-    }
+    clear_served_queued_pads(&lock(served()));
 }
 
 /// Enters an SDL gamepad/HID operation section if the gamepad subsystem is not currently
@@ -2017,11 +2042,12 @@ impl DirectMotion {
             raw: AtomicBool::new(false),
             raw_pending: Mutex::new((0.0, 0.0)),
             other_pointer: Mutex::default(),
+            wheel_axis: Mutex::default(),
             ordered: AtomicU32::new(0),
             unsent_motion: AtomicBool::new(false),
             sent_positions: Mutex::new(VecDeque::new()),
             queued: AtomicU32::new(0),
-            queued_pads: Arc::new(AtomicU32::new(0)),
+            queued_pads: AtomicU32::new(0),
             frozen: Arc::new(Mutex::new(Frozen::default())),
             sent_down: Mutex::new(SentDown::default()),
             sent_direct: AtomicU64::new(0),
@@ -2047,7 +2073,6 @@ impl DirectMotion {
         #[cfg(target_os = "linux")]
         let mut input_thread = None;
         if motion_enabled {
-            *lock(active_queued_pads()) = Some(Arc::downgrade(&shared.queued_pads));
             // The main loop's once-per-refresh pace used to merge a 4 or 8 kHz mouse's reports;
             // now the queue does, at most one packet per 0.5 ms.
             shared
@@ -2098,6 +2123,11 @@ impl DirectMotion {
             #[cfg(target_os = "macos")]
             mac_system_keys: None,
         }
+    }
+
+    /// Applies the session's trackpad scroll-axis lock to a wheel turn.
+    pub(super) fn filter_wheel(&self, turn: (f32, f32)) -> (f32, f32) {
+        self.shared.filter_wheel(turn)
     }
 
     /// The keyboard grab ("Send system keys" while captured) changed: this stream's own hook
@@ -2217,7 +2247,7 @@ impl DirectMotion {
         self.shared.primary.load(Ordering::Acquire)
     }
 
-    pub(super) fn press_remote_left(&self) -> Box<dyn FnOnce(bool)> {
+    pub(super) fn press_remote_left(&self) -> Arc<dyn RemoteRelease> {
         self.shared.press_remote_left()
     }
 
@@ -2607,11 +2637,12 @@ mod sc26_warp_echo_tests {
             raw: AtomicBool::new(false),
             raw_pending: Mutex::new((0.0, 0.0)),
             other_pointer: Mutex::default(),
+            wheel_axis: Mutex::default(),
             ordered: AtomicU32::new(0),
             unsent_motion: AtomicBool::new(false),
             sent_positions: Mutex::new(VecDeque::new()),
             queued: AtomicU32::new(0),
-            queued_pads: Arc::new(AtomicU32::new(0)),
+            queued_pads: AtomicU32::new(0),
             frozen: Arc::new(Mutex::new(Frozen::default())),
             sent_down: Mutex::new(SentDown::default()),
             sent_direct: AtomicU64::new(0),
@@ -2861,9 +2892,10 @@ mod split_screen_filter_tests {
             raw: AtomicBool::new(false),
             raw_pending: Mutex::new((0.0, 0.0)),
             other_pointer: Mutex::default(),
+            wheel_axis: Mutex::default(),
             ordered: AtomicU32::new(0),
             queued: AtomicU32::new(0),
-            queued_pads: Arc::new(AtomicU32::new(0)),
+            queued_pads: AtomicU32::new(0),
             frozen: Arc::new(Mutex::new(Frozen::default())),
             sent_down: Mutex::new(SentDown::default()),
             sent_direct: AtomicU64::new(0),
@@ -2948,5 +2980,38 @@ mod split_screen_filter_tests {
         assert!(
             unsafe { served_by(&none, &pad_event(SDL_EVENT_GAMEPAD_BUTTON_DOWN, 5)) }.is_none()
         );
+    }
+
+    #[test]
+    fn macos_raw_mouse_motion_updates_human_epoch_and_direct_counter() {
+        let shared = stream(true, &[]);
+        shared.raw.store(true, Ordering::Release);
+        shared.active.store(true, Ordering::Release);
+
+        // Zero motion does not spuriously bump preemption epoch or counters.
+        shared.raw_moved(0.0, 0.0);
+        assert_eq!(shared.human_input_epoch.load(Ordering::Acquire), 0);
+        assert_eq!(shared.sent_direct.load(Ordering::Relaxed), 0);
+
+        // Non-zero raw motion sent immediately updates both human preemption epoch and sent_direct.
+        shared.raw_moved(4.0, -2.0);
+        assert_eq!(shared.human_input_epoch.load(Ordering::Acquire), 1);
+        assert_eq!(shared.sent_direct.load(Ordering::Relaxed), 1);
+
+        // Motion held behind an ordered click does not count as sent yet.
+        shared.ordered.store(1, Ordering::Release);
+        shared.raw_moved(3.0, 1.0);
+        assert_eq!(shared.human_input_epoch.load(Ordering::Acquire), 1);
+        assert_eq!(shared.sent_direct.load(Ordering::Relaxed), 1);
+        assert_eq!(*lock(&shared.raw_pending), (3.0, 1.0));
+
+        // Banner pointer isolation blocks raw_moved completely.
+        shared.ordered.store(0, Ordering::Release);
+        shared
+            .banner_pointer_isolated
+            .store(true, Ordering::Release);
+        shared.raw_moved(5.0, 5.0);
+        assert_eq!(shared.human_input_epoch.load(Ordering::Acquire), 1);
+        assert_eq!(shared.sent_direct.load(Ordering::Relaxed), 1);
     }
 }

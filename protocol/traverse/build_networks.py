@@ -8,10 +8,21 @@ import subprocess
 import sys
 import tempfile
 
+from libzt.build import strip_android
+
 ROOT = Path(__file__).resolve().parent
 TAGS = "ts_omit_logtail,ts_omit_webclient,ts_omit_debugeventbus"
 # The TV image does not guarantee glibc's optional libresolv.so.2.
 WEBOS_TAGS = TAGS + ",netgo"
+# Nightjar on Android also leaves out features that tsnet/main.go cannot reach.
+ANDROID_TAGS = ",".join((
+    TAGS,
+    "ts_omit_appconnectors",  # advertising this device as an app connector
+    "ts_omit_debug",  # profiling and debug endpoints
+    "ts_omit_drive",  # Taildrive file sharing
+    "ts_omit_oauthkey",  # OAuth client secrets, which rlts_start_v2 refuses
+    "ts_omit_serve",  # publishing local services with Serve and Funnel
+))
 
 
 def prepare_go(tsnet, env, offline=False):
@@ -24,7 +35,7 @@ def prepare_go(tsnet, env, offline=False):
             subprocess.run(["go", "mod", action], check=True, env=env, cwd=tsnet)
 
 
-def build_tsnet(library, env, *, tags=TAGS, ldflags=None):
+def build_tsnet(library, env, *, tags=TAGS, ldflags=None, android=False):
     def run(*cmd, stdout=None):
         subprocess.run(cmd, check=True, env=env, cwd=ROOT / "tsnet", stdout=stdout)
 
@@ -33,6 +44,9 @@ def build_tsnet(library, env, *, tags=TAGS, ldflags=None):
     run("go", "build", "-mod=vendor" if offline else "-mod=readonly", "-trimpath", "-buildvcs=false",
         "-tags", tags, "-buildmode=c-shared", *([f"-ldflags={ldflags}"] if ldflags else []),
         "-o", library, ".")
+    if android:
+        # Before the notices, which record the hash of the packaged bytes.
+        strip_android(library)
     with library.with_name(library.name + ".notices.txt").open("wb") as notices:
         run(sys.executable, ROOT / "tsnet/notices.py", library, stdout=notices)
 
@@ -55,7 +69,8 @@ def stage(output, android_abi=None, go_env=None, *, tags=TAGS, ldflags=None, too
             env["CMAKE_TOOLCHAIN_FILE"] = str(toolchain)
         if target == "win32" and os.environ.get("NETWORK_CC"):
             go_env = {"CC": os.environ["NETWORK_CC"]}
-        build_tsnet(dest / name, {**env, **(go_env or {})}, tags=tags, ldflags=ldflags)
+        build_tsnet(dest / name, {**env, **(go_env or {})}, tags=tags, ldflags=ldflags,
+                    android=bool(android_abi))
         args = ["--android-abi", android_abi] if android_abi else []
         if toolchain:
             args.append("--webos")
@@ -70,6 +85,9 @@ def stage(output, android_abi=None, go_env=None, *, tags=TAGS, ldflags=None, too
         for lib in (name, zt):
             shutil.copy2(dest / lib, libraries)
             shutil.copy2(dest / (lib + ".notices.txt"), notices)
+        if android_abi:
+            # Beside jniLibs and assets, the two directories Gradle packages.
+            shutil.copytree(dest / "debug-symbols", output / "debug-symbols" / android_abi, dirs_exist_ok=True)
 
 
 if __name__ == "__main__":

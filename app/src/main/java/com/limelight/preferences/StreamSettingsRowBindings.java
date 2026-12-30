@@ -392,16 +392,21 @@ final class StreamSettingsRowBindings {
 
     private static void showChoices(Activity activity, int title, CharSequence[] names, int selected, int help,
             java.util.function.IntConsumer onPick) {
+        showChoices(activity, title, names, selected, help != 0 ? () -> showInfo(activity, title, help) : null, onPick);
+    }
+
+    private static void showChoices(Activity activity, int title, CharSequence[] names, int selected, Runnable onHelp,
+            java.util.function.IntConsumer onPick) {
         com.google.android.material.dialog.MaterialAlertDialogBuilder builder = new NavigationDialogBuilder(activity).setTitle(title)
                 .setSingleChoiceItems(names, selected, (dialog, which) -> {
                     onPick.accept(which);
                     dialog.dismiss();
                 }).setNegativeButton(android.R.string.cancel, null);
-        if (help != 0) builder.setNeutralButton(R.string.help, null);
+        if (onHelp != null) builder.setNeutralButton(R.string.help, null);
         AlertDialog picker = builder.create();
         UiHelper.showDialog(activity, picker);
-        if (help != 0) {
-            picker.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> showInfo(activity, title, help));
+        if (onHelp != null) {
+            picker.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> onHelp.run());
         }
     }
 
@@ -436,6 +441,9 @@ final class StreamSettingsRowBindings {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             fragment.removeSetting("list_decoder_cpu_warmup");
         }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            fragment.removeSetting(PreferenceConfiguration.HDR_WINDOW_COLOR_MODE_PREF_STRING);
+        }
         // The same check as the driver screen: custom drivers load on arm64 Adreno and Mali devices.
         if (!activity.supportsGpuDrivers()) {
             fragment.removeSetting("gpu_driver");
@@ -453,7 +461,8 @@ final class StreamSettingsRowBindings {
                     names[i] = all[order[i]];
                     if (order[i] == pair.read(prefs)) current = i;
                 }
-                showChoices(fragment.getActivity(), pair.title, names, current, pair.help, which -> {
+                showChoices(fragment.getActivity(), pair.title, names, current,
+                        () -> pair.showHelp(fragment.getActivity()), which -> {
                     SharedPreferences.Editor editor = prefs.edit();
                     pair.save(editor, order[which]);
                     editor.apply();
@@ -489,7 +498,7 @@ final class StreamSettingsRowBindings {
         Preference simpleScreen = fragment.findPreference("simple_screen");
         if (simpleScreen != null) {
             simpleScreen.setOnPreferenceClickListener(preference -> {
-                ((StreamSettings) fragment.getActivity()).showSection("video");
+                ((StreamSettings) fragment.getActivity()).nav.openQuickDetail("video", preference.getKey());
                 return true;
             });
         }
@@ -556,6 +565,16 @@ final class StreamSettingsRowBindings {
             withSavedPcs(fragment, (pcs, pace) -> openPcTests(fragment, pace, R.string.pace_calibration_title));
             return true;
         });
+        Preference customDecoderFlags = fragment.findPreference(PreferenceConfiguration.CUSTOM_DECODER_FLAGS_PREF_STRING);
+        if (customDecoderFlags != null) {
+            customDecoderFlags.setOnPreferenceClickListener(preference -> {
+                SharedPreferences prefs = fragment.getPreferenceManager().getSharedPreferences();
+                CustomDecoderFlagsDialog.show(activity, prefs, () -> {
+                    if (fragment.isAdded()) fragment.refreshState();
+                });
+                return true;
+            });
+        }
         Preference resetVendorHangs = fragment.findPreference(StreamSettings.RESET_VENDOR_KEY_HANGS_KEY);
         if (resetVendorHangs != null) {
             resetVendorHangs.setOnPreferenceClickListener(preference -> {
@@ -637,7 +656,8 @@ final class StreamSettingsRowBindings {
         Preference networks = fragment.findPreference("private_networks");
         fragment.setShown(networks.getKey(), Boolean.TRUE.equals(PrivateNetworks.offered().getValue()));
         networks.setOnPreferenceClickListener(preference -> {
-            PrivateNetworks.show(activity);
+            PrivateNetworks.show(activity, (SwitchPreference) fragment.findPreference(
+                    PreferenceConfiguration.INTERNET_PLAY_PREF_STRING));
             return true;
         });
         // Set before the search descriptions are read: the tests' names find the row.
@@ -772,7 +792,7 @@ final class StreamSettingsRowBindings {
                 return true;
             });
         }
-        Preference hudCustomize = fragment.findPreference("performance_overlay_customize");
+        Preference hudCustomize = fragment.findPreference(SettingRules.HUD_CUSTOMIZE);
         if (hudCustomize != null) {
             hudCustomize.setOnPreferenceClickListener(preference -> {
                 SharedPreferences prefs = fragment.getPreferenceManager().getSharedPreferences();

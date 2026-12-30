@@ -32,6 +32,7 @@ pub mod present;
 mod quality;
 mod rate_change;
 pub(crate) mod recovery;
+pub mod sound_memory;
 mod stick_mouse;
 mod system_keys;
 pub mod tips;
@@ -162,6 +163,7 @@ mod even_refresh;
 mod glass_turn;
 pub mod lfc;
 pub mod phase;
+mod picture_diagnostics;
 #[cfg(any(windows, target_os = "linux", test))]
 mod pointer_refresh;
 pub mod race_probe;
@@ -225,7 +227,7 @@ pub(crate) mod connect;
 pub mod decoder_cache;
 mod ime_guard;
 mod input;
-pub(crate) use input::swap_macos_modifier_key;
+pub(crate) use input::{right_alt_to_meta, swap_macos_modifier_key};
 mod launch_curtain;
 mod microphone_watch;
 mod notices;
@@ -373,6 +375,8 @@ pub(super) use nightjar_policy::recovery::{automatic_bitrate_start, reconnect_bi
 pub struct Streaming {
     // Disarm and release before the session closes even when finish() is bypassed.
     remote_pointer: remote_pointer::RemotePointer,
+    /// Owned iOS/tvOS `AVAudioSession` hold moved from `Connecting`, released on finish/background/drop.
+    audio_session: Option<crate::ios_bridge::AudioSessionGuard>,
     pub session: Session,
     pub shared: Arc<Shared>,
     pub mobile: mobile_runtime::MobileRuntime,
@@ -604,6 +608,8 @@ pub struct Streaming {
     /// Nightjar closes once this stream ends (a command-line start that quits on exit, an autostream
     /// run), so the Control Center offers no way to Settings.
     pub closes_app: bool,
+    /// What the sound settled on is in the PC's record, but not on disk yet.
+    pub sound_unsaved: bool,
     pub toast: Option<(String, Instant)>,
     /// The route toward the PC is gone: the lost-network notice stays until one returns.
     pub network_lost: bool,
@@ -734,8 +740,10 @@ pub struct Streaming {
     /// The shortcut sheet over the stream controls, and how it was opened.
     pub shortcut_sheet: Option<Sheet>,
     keys_down: HashSet<u16>,
-    /// A shortcut's chord held on the PC, and when it goes up.
-    shortcut_held: Option<(crate::shortcuts_runtime::Held, Instant)>,
+    /// A keyboard trigger waiting for the physical modifiers to be released.
+    pending_macro: crate::shortcuts_runtime::MacroHotkey,
+    /// Allocated only for the lifetime of a chord or timed sequence.
+    shortcut_held: Option<Box<crate::shortcuts_runtime::Playback>>,
     mouse_down: HashSet<u8>,
     physical_left_in_mouse_down: bool,
     touch: touch::Touch,

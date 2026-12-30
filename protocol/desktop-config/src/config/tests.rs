@@ -166,6 +166,26 @@ fn home_destination_is_local_to_each_pc_and_defaults_to_games() {
 }
 
 #[test]
+fn the_monitor_picked_for_a_pc_is_saved_with_it_and_absent_until_then() {
+    let dir = std::env::temp_dir().join(format!("nightjar-monitor-{}", std::process::id()));
+    let store = Store::at(dir.clone()).unwrap();
+    let older: HostRecord = serde_json::from_str(r#"{"unique_id":"a"}"#).unwrap();
+    assert_eq!(older.launch_monitor, None);
+    let plain = serde_json::to_value(&older).unwrap();
+    assert!(plain.get("launch_monitor").is_none(), "{plain}");
+    let picked = HostRecord {
+        unique_id: "b".into(),
+        launch_monitor: Some("{0a1d2c55}".into()),
+        ..Default::default()
+    };
+    store.save_hosts(&[older, picked]).unwrap();
+    let records = Store::at(dir.clone()).unwrap().hosts();
+    assert_eq!(records[0].launch_monitor, None);
+    assert_eq!(records[1].launch_monitor.as_deref(), Some("{0a1d2c55}"));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn sibling_keys_round_trip_without_changing_literal_ids_or_unrelated_fields() {
     let dir = std::env::temp_dir().join(format!("nightjar-siblings-{}", std::process::id()));
     let store = Store::at(dir.clone()).unwrap();
@@ -394,6 +414,45 @@ fn a_star_goes_first_and_the_same_game_on_another_pc_is_its_own_favourite() {
     assert!(toggle_favourite(&mut list, star("pc", "", 5)));
     assert!(!toggle_favourite(&mut list, star("pc", "", 5)));
     assert_eq!(list.len(), 2);
+}
+
+#[test]
+fn damaged_hidden_devices_keep_valid_keys_and_the_original_file() {
+    let dir = std::env::temp_dir().join(format!("nightjar-hidden-recovery-{}", std::process::id()));
+    let store = Store::at(dir.clone()).unwrap();
+    let original = r#"["desk", null, "laptop"]"#;
+    std::fs::write(dir.join("hidden-devices.json"), original).unwrap();
+    let mut keys = store.hidden_devices();
+    assert_eq!(keys, ["desk".into(), "laptop".into()].into());
+    keys.remove("desk");
+    store.save_hidden_devices(&keys).unwrap();
+    assert_eq!(store.hidden_devices(), keys);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("hidden-devices.json.bad")).unwrap(),
+        original
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hidden_devices_are_local_and_survive_a_restart() {
+    let dir = std::env::temp_dir().join(format!("nightjar-hidden-devices-{}", std::process::id()));
+    let store = Store::at(dir.clone()).unwrap();
+    let mut keys = store.hidden_devices();
+    assert!(keys.is_empty());
+    keys.insert("pc#2".into());
+    store.save_hidden_devices(&keys).unwrap();
+    assert!(
+        Store::at(dir.join("other"))
+            .unwrap()
+            .hidden_devices()
+            .is_empty()
+    );
+    let reopened = Store::at(dir.clone()).unwrap();
+    assert_eq!(reopened.hidden_devices(), keys);
+    reopened.save_hidden_devices(&Default::default()).unwrap();
+    assert!(Store::at(dir.clone()).unwrap().hidden_devices().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

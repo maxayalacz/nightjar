@@ -41,9 +41,13 @@ fn follow_focus_inset(ui: &mut egui::Ui, last: &mut Option<egui::Id>, top_inset:
 /// top edge.
 pub fn scroll_into_view(ui: &egui::Ui, rect: egui::Rect, top_inset: f32) {
     // Clear of the screen's bottom safe area too (a TV's overscan, a phone's home indicator),
-    // and a little more, so the focus ring is not cut at the edge.
-    let below = crate::ui::safe_area::safe_area(ui.ctx()).bottom;
-    let below = if below > 0.0 { below + 16.0 } else { 0.0 };
+    // or the bottom fade above controller/TV button hints, so the focus ring and labels stay clear.
+    let safe = crate::ui::safe_area::safe_area(ui.ctx()).bottom;
+    let below = if safe > 0.0 && crate::ui::frame::foot(ui.ctx()) == 0.0 {
+        safe + 16.0
+    } else {
+        crate::ui::frame::focus_foot(ui.ctx())
+    };
     ui.scroll_to_rect(
         rect.with_min_y(rect.top() - top_inset)
             .with_max_y(rect.bottom() + below),
@@ -91,11 +95,21 @@ pub fn follow_focus_apart(
     area: impl std::hash::Hash + std::fmt::Debug,
     top_inset: f32,
 ) {
-    let apart = Apart(ui.clip_rect(), ui.ctx().cumulative_frame_nr());
+    // Its own width: a vertical scroll area clips only its top and bottom.
+    let own = ui.max_rect();
+    let apart = Apart(own, ui.ctx().cumulative_frame_nr());
     ui.data_mut(|d| d.insert_temp(egui::Id::NULL, apart));
     let key = egui::Id::unique(("follow-focus", area));
     let mut last = ui.data(|d| d.get_temp::<Option<egui::Id>>(key)).flatten();
-    follow_focus_inset(ui, &mut last, top_inset);
+    let focused = ui.memory(|m| m.focused());
+    let beside = focused
+        .and_then(|id| ui.ctx().read_response(id))
+        .is_some_and(|r| !own.x_range().contains(r.rect.center().x));
+    if beside {
+        last = focused;
+    } else {
+        follow_focus_inset(ui, &mut last, top_inset);
+    }
     ui.data_mut(|d| d.insert_temp(key, last));
 }
 
@@ -202,6 +216,12 @@ pub fn tv_focus(ctx: &egui::Context, before: Option<egui::Id>) {
                 } else {
                     w.layer_id.order <= egui::Order::Middle
                 }
+            })
+            // Nothing of the page is above the bar over it: what is there has scrolled out of sight.
+            .filter(|w| {
+                from.layer_id.order <= w.layer_id.order
+                    || direction != egui::Vec2::UP
+                    || w.rect.center().y > from.rect.center().y
             })
             .filter(|w| m.allows_interaction(w.layer_id))
             .map(|w| (w.id, w.rect))

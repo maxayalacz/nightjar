@@ -526,11 +526,151 @@ public class AudioBufferPolicyTest {
     private static final int LONG_60_MS = 2880; // 60 ms at 48 kHz
 
     private static int pause(AudioBufferPolicy policy, long at, int frames) {
-        return policy.sample(0, at, 0, frames, 0, 0, -1);
+        return policy.sample(0, at, 0, frames, 0, 0, -1, 0);
     }
 
     private static int fill(AudioBufferPolicy policy, long at, int minimum) {
-        return policy.sample(0, at, 0, 0, 0, 0, minimum);
+        return policy.sample(0, at, 0, 0, 0, 0, minimum, policy.frames());
+    }
+
+    /** One second of a ring that takes 4 ms at a time, with one pause in it. Returns the ms it lacked. */
+    private static int second(AudioBufferPolicy policy, long at, int pauseMs) {
+        int frames = policy.frames(), needed = 672 - 192 + pauseMs * 48;
+        boolean dry = needed > frames;
+        policy.sample(0, at, 0, dry && needed > 1920 ? needed : 0, 0, 0, dry ? 0 : frames - needed, frames);
+        return dry ? (needed - frames) / 48 : 0;
+    }
+
+    /** Pauses of 60 ms, irregular and at most 15 s apart (nightjar#513). */
+    private static int pauseAt(int s) {
+        int in = s % 41;
+        return in == 7 || in == 19 || in == 34 ? 60 : 0;
+    }
+
+    @Test public void aStreamThatKnowsItsLongPausesConcealsNone() {
+        AudioBufferPolicy cold = reserve(0), known = reserve(0);
+        known.startAt(75, 48000, 0);
+        assertEquals(3648, known.frames());
+        assertEquals(known.longMaximum, known.limit());
+        int coldLacked = 0, knownLacked = 0;
+        for (int s = 1; s <= 120; s++) {
+            coldLacked += second(cold, s * 1000L, pauseAt(s));
+            knownLacked += second(known, s * 1000L, pauseAt(s));
+            if (s > 20) {
+                assertEquals("what it needs, not what it holds", 672 - 192 + 60 * 48,
+                        known.neededFrames(s * 1000L));
+            }
+        }
+        assertEquals(0, knownLacked);
+        assertTrue("cold: " + coldLacked, coldLacked > 100);
+        assertEquals(3648, known.frames());
+    }
+
+    @Test public void aKnownLevelNobodyNeedsGoesBackToTheUsualStart() {
+        AudioBufferPolicy policy = reserve(0);
+        int start = policy.frames();
+        policy.startAt(80, 48000, 0);
+        for (int s = 1; s <= 40; s++) {
+            second(policy, s * 1000L, 0);
+            assertFalse(policy.sawLongPause());
+        }
+        assertEquals("held for forty seconds", 3840, policy.frames());
+        int before = policy.frames();
+        for (int s = 41; s <= 90; s++) {
+            second(policy, s * 1000L, 0);
+            assertTrue("a burst at a time", before - policy.frames() <= 192);
+            before = policy.frames();
+        }
+        assertEquals("not only to the usual limit", start, policy.frames());
+        assertEquals(1920, policy.limit());
+        // Like any other stream: one pause is concealed, and costs no delay.
+        second(policy, 91_000, 70);
+        assertTrue(policy.sawLongPause());
+        assertEquals(start, policy.frames());
+    }
+
+    @Test public void aKnownLevelGivenBackStopsAtWhatTheNetworkNeeds() {
+        AudioBufferPolicy policy = reserve(0);
+        policy.startAt(80, 48000, 0);
+        int lacked = 0;
+        for (int s = 1; s <= 100; s++) lacked += second(policy, s * 1000L, 20);
+        assertEquals(0, lacked);
+        assertEquals(672 - 192 + 20 * 48, policy.frames());
+    }
+
+    /** One quiet second of a ring that holds 14 ms, whatever its level says: a raise refills nothing. */
+    private static void quietSecond(AudioBufferPolicy policy, long at) {
+        policy.sample(0, at, 0, 0, 0, 0, 240, 672);
+        assertFalse("at " + at, policy.sawLongPause());
+    }
+
+    @Test public void aLevelThePausesOfTheFirstSecondsRaisedIsNotWhatTheQuietNetworkNeeds() {
+        AudioBufferPolicy policy = reserve(0);
+        for (int s = 1; s <= 200; s++) {
+            if (s == 3 || s == 9 || s == 15) {
+                pause(policy, s * 1000L, LONG_60_MS);
+                assertTrue(policy.sawLongPause());
+                assertEquals("the third one counts", s == 15 ? LONG_60_MS : 1920, policy.neededFrames(s * 1000L));
+            } else {
+                quietSecond(policy, s * 1000L);
+            }
+            if (s > 35) assertEquals("at " + s, 672 - 240, policy.neededFrames(s * 1000L));
+        }
+    }
+
+    @Test public void aLevelToldWhileTheSoundPlaysIsNotWhatTheQuietNetworkNeeds() {
+        AudioBufferPolicy policy = reserve(0);
+        quietSecond(policy, 1000);
+        quietSecond(policy, 2000);
+        policy.startAt(75, 48000, 2000);
+        assertEquals(3648, policy.frames());
+        for (int s = 3; s <= 200; s++) {
+            quietSecond(policy, s * 1000L);
+            assertEquals("at " + s, 672 - 240, policy.neededFrames(s * 1000L));
+        }
+    }
+
+    @Test public void pausesInEverySecondStillNeedTheLevelThatCoversThem() {
+        // The ring is full between them, but no second goes by without a low fill.
+        AudioBufferPolicy policy = reserve(0);
+        policy.startAt(75, 48000, 0);
+        for (int s = 1; s <= 200; s++) {
+            assertEquals(0, second(policy, s * 1000L, 60));
+            assertTrue(policy.sawLongPause());
+            assertEquals(672 - 192 + 60 * 48, policy.neededFrames(s * 1000L));
+        }
+    }
+
+    @Test public void pausesTooRareToBufferForAreNotWhatTheNetworkNeeds() {
+        AudioBufferPolicy policy = reserve(0);
+        for (int s = 1; s <= 200; s++) {
+            second(policy, s * 1000L, s % 15 == 7 ? 60 : 0);
+            assertEquals(s % 15 == 7, policy.sawLongPause());
+            assertTrue("at " + s, policy.neededFrames(s * 1000L) <= 1920);
+            assertTrue("at " + s, policy.frames() <= 672);
+        }
+    }
+
+    @Test public void aLevelToldTwiceGoesBackToWhereTheStreamWouldHaveStarted() {
+        AudioBufferPolicy policy = reserve(0);
+        int start = policy.frames();
+        policy.startAt(60, 48000, 0);
+        policy.startAt(75, 48000, 2000);
+        assertEquals(3648, policy.frames());
+        for (int s = 3; s <= 90; s++) second(policy, s * 1000L, 0);
+        assertEquals(start, policy.frames());
+    }
+
+    @Test public void onlyALevelAboveTheUsualLimitIsTaken() {
+        AudioBufferPolicy policy = reserve(0);
+        policy.startAt(40, 48000, 0);
+        policy.startAt(0, 48000, 0);
+        assertEquals(672, policy.frames());
+        policy.startAt(5000, 48000, 0);
+        assertTrue(policy.frames() <= policy.longMaximum);
+        AudioBufferPolicy track = AudioBufferPolicy.forTrack(240, 9840, 1104, 1104, 0, 0, 1920);
+        track.startAt(75, 48000, 0);
+        assertEquals(1104, track.frames());
     }
 
     @Test public void recurringLongPausesGrowPastFortyMillisecondsToEightyAndShrinkStepByStep() {

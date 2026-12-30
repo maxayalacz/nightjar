@@ -69,6 +69,26 @@ pub(super) fn remote_touch_mouse_event(apple_tv: bool, event: &SDL_Event) -> boo
     }
 }
 
+/// A physical Right Alt and its bit on every chord stand for Right GUI together.
+/// Windows' added AltGr Ctrl is already filtered by the keyboard hook or SDL. A
+/// Ctrl still present here is a real one and must survive the remap.
+pub(crate) fn right_alt_to_meta(
+    scancode: SDL_Scancode,
+    held: SDL_Keymod,
+) -> (SDL_Scancode, SDL_Keymod) {
+    let key = if scancode == SDL_SCANCODE_RALT {
+        SDL_SCANCODE_RGUI
+    } else {
+        scancode
+    };
+    let mods = if held & SDL_KMOD_RALT != 0 {
+        SDL_Keymod((held.0 & !SDL_KMOD_RALT.0) | SDL_KMOD_RGUI.0)
+    } else {
+        held
+    };
+    (key, mods)
+}
+
 /// What a key sends to the PC, or None for a key without a Windows code.
 pub(super) fn key_input(
     scancode: SDL_Scancode,
@@ -82,28 +102,30 @@ pub(super) fn key_input(
     } else {
         (scancode, held)
     };
-    let right_alt_as_meta = right_alt_as_meta && !swap_macos_modifiers;
-    let has = |flag: SDL_Keymod| held.0 & flag.0 != 0;
-    let mapped = if right_alt_as_meta && scancode == SDL_SCANCODE_RALT {
-        SDL_SCANCODE_RGUI
+    // Exclude local GUI keys before applying the explicit Right Alt mapping.
+    let held = if system_keys {
+        held
     } else {
-        scancode
+        SDL_Keymod(held.0 & !SDL_KMOD_GUI.0)
     };
-    let (code, flags) = keymap::virtual_key(
-        mapped,
-        system_keys || (right_alt_as_meta && scancode == SDL_SCANCODE_RALT),
-    )?;
+    let (mapped, held) = if right_alt_as_meta && !swap_macos_modifiers {
+        right_alt_to_meta(scancode, held)
+    } else {
+        (scancode, held)
+    };
+    let (code, flags) = keymap::virtual_key(mapped, system_keys || mapped != scancode)?;
+    let has = |flag: SDL_Keymod| held.0 & flag.0 != 0;
     let mut modifiers = 0u8;
     if has(SDL_KMOD_CTRL) {
         modifiers |= modifier::CTRL;
     }
-    if has(SDL_KMOD_LALT) || (!right_alt_as_meta && has(SDL_KMOD_RALT)) {
+    if has(SDL_KMOD_ALT) {
         modifiers |= modifier::ALT;
     }
     if has(SDL_KMOD_SHIFT) {
         modifiers |= modifier::SHIFT;
     }
-    if (has(SDL_KMOD_GUI) && system_keys) || (right_alt_as_meta && has(SDL_KMOD_RALT)) {
+    if has(SDL_KMOD_GUI) {
         modifiers |= modifier::META;
     }
     Some(KeyInput {
@@ -217,16 +239,18 @@ pub(super) fn key_goes_out(captured: bool, focused: bool, down: bool, was_down: 
 pub(super) fn send_wheel(
     w: &SDL_MouseWheelEvent,
     shift_wheel_vertical: bool,
+    filter: impl FnOnce((f32, f32)) -> (f32, f32),
     q: &mut nightjar_core::input::InputQueue,
 ) {
     let turn = crate::sdl::wheel_turn(w);
     // SAFETY: SDL's modifier state, readable from any thread.
     let shift = || unsafe { SDL_GetModState() } & SDL_KMOD_SHIFT != 0;
-    let (x, y) = if cfg!(target_os = "macos") && shift_wheel_vertical && shift() {
+    let shifted = if cfg!(target_os = "macos") && shift_wheel_vertical && shift() {
         crate::sdl::wheel_turn_under_shift(turn)
     } else {
         turn
     };
+    let (x, y) = filter(shifted);
     let _ = q.send_wheel_turn(f64::from(x), f64::from(y));
 }
 
@@ -446,6 +470,10 @@ impl Streaming {
                 SDL_EVENT_WINDOW_RESIZED | SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED => {
                     #[cfg(target_os = "ios")]
                     {
+                        // Release contacts in the old coordinate space once per resize gesture.
+                        if self.mobile.resize_at.replace(Instant::now()).is_none() {
+                            self.raise_all_keys_with_pad_mask(pads.active_mask());
+                        }
                         // Rotation can swap the edges without changing the physical panel.
                         self.mobile.last_video_rect = None;
                         self.text_field.cancel_tap();
@@ -721,8 +749,10 @@ impl Streaming {
                     }
                     self.direct_motion.note_human_input();
                     let vertical = self.settings.shift_wheel_vertical;
-                    self.session
-                        .input(|q| send_wheel(&event.wheel, vertical, q));
+                    let direct_motion = &self.direct_motion;
+                    self.session.input(|q| {
+                        send_wheel(&event.wheel, vertical, |t| direct_motion.filter_wheel(t), q)
+                    });
                 }
                 SDL_EVENT_FINGER_DOWN
                 | SDL_EVENT_FINGER_MOTION
@@ -743,6 +773,24 @@ impl Streaming {
                     // touchscreens may drive on-screen controls or screen-touch input.
                     if SDL_GetTouchDeviceType(f.touchID) != SDL_TOUCH_DEVICE_DIRECT {
                         return;
+                    }
+                    #[cfg(target_os = "ios")]
+                    if kind == SDL_EVENT_FINGER_DOWN
+                        && self.captured
+                        && !self.absolute
+                        && !self.overlay_capture.any_open()
+                        && !self.agent_approval_holds_cursor
+                        && self.mobile.retry_mouse
+                        && SDL_HasMouse()
+                        && !SDL_GetWindowRelativeMouseMode(window)
+                    {
+                        self.set_capture(window, true);
+                        // A refused retry must leave touch controls usable.
+                        self.mobile.retry_mouse = false;
+                        if SDL_GetWindowRelativeMouseMode(window) {
+                            self.show_toast(tr("Mouse: captured for games"));
+                            return;
+                        }
                     }
                     if cfg!(any(target_os = "ios", target_os = "tvos")) {
                         let mut win_size = (0, 0);

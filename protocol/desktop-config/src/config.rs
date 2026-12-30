@@ -204,9 +204,11 @@ pub struct Settings {
     /// "Remote as mouse": every new stream on an Apple TV starts with the Siri Remote as the PC's
     /// mouse. The Control Center changes only the running stream. Off by default.
     pub siri_remote_pointer: bool,
-    /// Hold Start (400 ms) 8-sector radial quick wheel. Off by default so Hold-Start controller
-    /// mouse mode (750 ms) is preserved unless opted in.
+    /// Hold Start (or Guide, 400 ms) 8-sector radial quick wheel. Off by default so Hold-Start
+    /// controller mouse mode (750 ms) is preserved unless opted in.
     pub gamepad_radial_wheel: bool,
+    /// Which controller button opens the radial wheel when held (`Start` [default] or `Guide`).
+    pub gamepad_radial_wheel_button: nightjar_policy::radial_wheel::HoldButton,
     /// What sits in the wheel's 8 places (`nightjar_policy::wheel_slots::Wheel`), for every PC and
     /// game alike. Empty is the usual wheel.
     pub radial_wheel_slots: String,
@@ -223,8 +225,8 @@ pub struct Settings {
     pub stick_outer_deadzone: u32,
     /// "Trigger dead zone" in percent, likewise for `gamepad::Mapping::trigger_deadzone`.
     pub trigger_deadzone: u32,
-    pub disable_rumble: bool,
-    /// "Rumble feel": the curve the host's motor levels pass through (`nightjar_policy::rumble`, Android's `list_rumble_feel`).
+    /// "Vibration": `Off` stops all rumble, trigger rumble and waveform haptics; the other
+    /// curves reshape the host's motor levels (`nightjar_policy::rumble`, Android's `list_rumble_feel`).
     pub rumble_feel: nightjar_policy::rumble::RumbleFeel,
     /// Keep sending controller input while the window is in the background.
     pub background_controllers: bool,
@@ -259,7 +261,6 @@ pub struct Settings {
     /// "Automatic gain" on the microphone (Android's `checkbox_mic_auto_gain`): WebRTC's AGC2
     /// adaptive digital gain before Opus (`stream::mic_dsp`). Off by default.
     pub mic_auto_gain: bool,
-    pub cursor_shapes: bool,
     /// "Wait through network dropouts": one of `nightjar_policy::recovery::NETWORK_GRACE_CHOICES_S`
     /// in ms, or Off (anything up to the connection's own timeout; 3 s by default).
     pub network_grace_ms: u32,
@@ -396,7 +397,8 @@ pub struct Settings {
     pub home_layout: HomeLayout,
     pub home_group: HomeGroup,
     pub home_card_size: CardSize,
-    /// iPhone and iPad: the games show in the device's own search (`nightjar_policy::games_outside`;
+    /// iPhone and iPad: the games show in the device's own search. Apple TV: the last played ones
+    /// show on the Top Shelf (`nightjar_policy::games_outside`;
     /// Android's `checkbox_games_outside`). Without effect while a PIN lock is on.
     pub games_outside: bool,
     /// iPhone Duo open: the launcher's side bar stands at the right edge, not the left.
@@ -514,6 +516,8 @@ pub struct Settings {
     pub mobile_bitrate_kbps: u32,
     /// Boost display brightness to maximum while streaming HDR on mobile.
     pub hdr_max_brightness: bool,
+    /// The nits of an HDR picture shown as normal white on iPhone and iPad; lower is brighter.
+    pub hdr_white_nits: u32,
     /// Use the device's built-in gyroscope and accelerometer when the gamepad lacks motion sensors.
     pub gamepad_motion_fallback: bool,
     /// Allow Bluetooth HFP microphone routing on mobile (may lower Bluetooth audio quality).
@@ -535,9 +539,6 @@ pub struct Settings {
     /// Desktop-only: sliding 1-second cap on MCP agent input actions (1..=60).
     #[serde(deserialize_with = "migrate::mcp_max_actions_per_sec")]
     pub mcp_max_actions_per_sec: u32,
-    /// Read by nothing here and without a row: an agent works in the stream's own window, and only
-    /// the host can give it a display of its own. Kept so that settings files keep their value.
-    pub mcp_spectator_virtual_display: bool,
 }
 
 impl Default for Settings {
@@ -660,7 +661,7 @@ impl Settings {
                 rubylight_native_api::mcp_ipc::MIN_MAX_ACTIONS_PER_SEC,
                 rubylight_native_api::mcp_ipc::MAX_MAX_ACTIONS_PER_SEC,
             ),
-            prefer_spectator_virtual_display: self.mcp_spectator_virtual_display,
+            prefer_spectator_virtual_display: true,
             ..Default::default()
         }
     }

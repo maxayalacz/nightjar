@@ -268,12 +268,66 @@ public final class GameStage extends ViewGroup {
         return view.getVisibility() == GONE ? 0 : view.getMeasuredHeight();
     }
 
+    private int cardTop, cardBottom, cardPadX, cardPadY;
+
     @Override
     protected void onMeasure(int widthSpec, int heightSpec) {
         int width = MeasureSpec.getSize(widthSpec);
         int content = Math.max(1, width - insetLeft - insetRight - 2 * side(width));
         boolean phone = metrics.phone();
         int gap = metrics.px(metrics.actionsTop);
+        boolean frosted = StageArt.isPortalFrostedBannerEnabled(getContext());
+        if (frosted) {
+            cardPadX = metrics.px(phone ? 16 : 20);
+            cardPadY = metrics.px(16);
+            cardTop = barFoot + over + metrics.px(phone ? 8 : 6);
+            int inner = Math.max(1, content - 2 * cardPadX);
+            if (phone) {
+                int coverH = coverShown ? metrics.px(PHONE_COVER) : 0;
+                slotHigh = coverH;
+                if (coverShown) {
+                    cover.measure(MeasureSpec.makeMeasureSpec(coverH * 2 / 3, MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(coverH, MeasureSpec.EXACTLY));
+                }
+                fitActions(inner, true);
+                int availTitleRoom = Math.max(metrics.px(96), metrics.px(metrics.stage));
+                fitTitle(inner, availTitleRoom);
+                int body = (coverShown ? coverH + metrics.px(PHONE_COVER_TOP) : 0)
+                        + words.getMeasuredHeight() + gap + actions.getMeasuredHeight();
+                cardBottom = cardTop + cardPadY + body + cardPadY;
+                actionsFoot = cardBottom - cardPadY;
+                stageFoot = cardBottom;
+                int totalH = cardBottom + metrics.px(Math.max(follow, 16));
+                art.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY));
+                setMeasuredDimension(width, totalH);
+                return;
+            }
+            int targetH = Math.max(metrics.px(low ? 150 : 184),
+                    metrics.px(low ? metrics.stage - LOW : metrics.stage) - over - 2 * cardPadY);
+            int high = Math.min(metrics.px(low ? 186 : 228), targetH);
+            slotHigh = high;
+            int coverReserve = coverShown ? (high * 2 / 3) + metrics.px(24) : 0;
+            if (coverShown) {
+                cover.measure(MeasureSpec.makeMeasureSpec(high * 2 / 3, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(high, MeasureSpec.EXACTLY));
+            }
+            int textArea = Math.max(1, inner - coverReserve);
+            fitActions(textArea, false);
+            int wordsRoom = Math.round(Math.min(metrics.px(MAX_WORDS), textArea));
+            fitTitle(wordsRoom, Math.max(metrics.px(120), high - gap - actions.getMeasuredHeight()));
+            int body = Math.max(coverShown ? high : 0, words.getMeasuredHeight() + gap + actions.getMeasuredHeight());
+            cardBottom = cardTop + cardPadY + Math.max(metrics.px(low ? 150 : 184), body) + cardPadY;
+            actionsFoot = cardBottom - cardPadY;
+            stageFoot = cardBottom;
+            int totalH = cardBottom + metrics.px(Math.max(follow, 12));
+            art.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(totalH, MeasureSpec.EXACTLY));
+            setMeasuredDimension(width, totalH);
+            return;
+        }
+        cardPadX = 0;
+        cardPadY = 0;
         // The actions first: what they need is fixed, the words take what is left.
         fitActions(phone ? content : content - (coverShown ? metrics.px(BETWEEN + PHONE_COVER) : 0), phone);
         int wordsRoom = phone ? content : Math.round(Math.min(metrics.px(MAX_WORDS), content * (low ? LOW_WORDS_SHARE : WORDS_SHARE)));
@@ -391,15 +445,40 @@ public final class GameStage extends ViewGroup {
     protected void onLayout(boolean changed, int l, int t, int r, int b) {
         int width = r - l;
         art.layout(0, 0, width, art.getMeasuredHeight());
-        int start = side(width) + (getLayoutDirection() == LAYOUT_DIRECTION_RTL ? insetRight : insetLeft);
-        int end = side(width) + (getLayoutDirection() == LAYOUT_DIRECTION_RTL ? insetLeft : insetRight);
+        boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+        int start = side(width) + (rtl ? insetRight : insetLeft);
+        int end = side(width) + (rtl ? insetLeft : insetRight);
+        if (StageArt.isPortalFrostedBannerEnabled(getContext())) {
+            int cardLeft = insetLeft + side(width);
+            int cardRight = width - insetRight - side(width);
+            art.setCardBounds(cardLeft, cardTop, cardRight, cardBottom, metrics.px(24));
+            int innerStart = start + cardPadX;
+            int innerEnd = end + cardPadX;
+            int actionsTop = actionsFoot - actions.getMeasuredHeight();
+            put(actions, innerStart, actionsTop, width);
+            int wordsTop = actionsTop - metrics.px(metrics.actionsTop) - below(words);
+            put(words, innerStart, wordsTop, width);
+            int slotWide = slotHigh * 2 / 3;
+            if (metrics.phone()) {
+                slotTop = cardTop + cardPadY;
+                int cardCenterStart = start + Math.max(0, (cardRight - cardLeft - slotWide) / 2);
+                slotLeft = rtl ? cardRight - (cardRight - cardLeft - slotWide) / 2 - slotWide : cardCenterStart;
+                if (coverShown) put(cover, cardCenterStart, slotTop, width);
+            } else {
+                int innerH = Math.max(0, (cardBottom - cardTop) - 2 * cardPadY);
+                slotTop = cardTop + cardPadY + Math.max(0, (innerH - slotHigh) / 2);
+                slotLeft = rtl ? innerEnd : width - innerEnd - slotWide;
+                if (coverShown) put(cover, width - innerEnd - slotWide, slotTop, width);
+            }
+            return;
+        }
         int actionsTop = actionsFoot - actions.getMeasuredHeight();
         put(actions, start, actionsTop, width);
         int wordsTop = actionsTop - metrics.px(metrics.actionsTop) - below(words);
         put(words, start, wordsTop, width);
         int slotWide = slotHigh * 2 / 3;
         slotTop = barFoot + metrics.px(metrics.phone() ? PHONE_COVER_TOP : COVER_UNDER_BAR);
-        slotLeft = getLayoutDirection() == LAYOUT_DIRECTION_RTL ? end : width - end - slotWide;
+        slotLeft = rtl ? end : width - end - slotWide;
         if (coverShown) put(cover, width - end - slotWide, slotTop, width);
         if (metrics.phone() && scrimTop != wordsTop - metrics.px(WORDS_SCRIM)) {
             scrimTop = wordsTop - metrics.px(WORDS_SCRIM);
@@ -437,7 +516,7 @@ public final class GameStage extends ViewGroup {
     /** On a phone the words bring their own scrim, so a title that wraps grows up over the art and stays readable. */
     @Override
     protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
-        if (child == words && metrics.phone()) {
+        if (child == words && metrics.phone() && !StageArt.isPortalFrostedBannerEnabled(getContext())) {
             canvas.drawRect(0, scrimTop, getWidth(), actionsFoot, scrim);
         }
         return super.drawChild(canvas, child, drawingTime);

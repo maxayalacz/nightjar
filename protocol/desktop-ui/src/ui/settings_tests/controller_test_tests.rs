@@ -42,11 +42,23 @@ fn focused(f: &Frames) -> bool {
 fn it_starts_and_ends_where_its_button_stands() {
     for size in [vec2(1280.0, 800.0), vec2(960.0, 540.0), vec2(412.0, 915.0)] {
         let (mut f, raw) = studio(size, PadBrand::PlayStation);
+        f.ctx.enable_accesskit();
         open_page(&mut f, "Controller");
+        f.settle();
         assert!(
-            shows(&f, "Try every button without moving the menus."),
+            shows(&f, "Press a control on the picture to change it."),
             "{size}: {:?}",
             f.drawn
+        );
+        let nodes = &f.access.as_ref().expect("AccessKit is on").nodes;
+        let said = nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Test controller"))
+            .and_then(|(_, node)| node.description());
+        assert_eq!(
+            said,
+            Some("Try every button without moving the menus."),
+            "{size}: what the button is for"
         );
         let place = |f: &Frames, text: &str| {
             let found = f.placed.iter().find(|(t, ..)| t == text);
@@ -140,7 +152,9 @@ fn without_a_controller_the_button_waits_for_one() {
     f.pads.pads.clear();
     f.settle();
     assert!(
-        shows(&f, "Connect a controller and press any button."),
+        f.drawn
+            .iter()
+            .any(|t| t.ends_with("Connect a controller and press any button.")),
         "{:?}",
         f.drawn
     );
@@ -195,5 +209,35 @@ fn only_an_apple_tv_has_the_remote_as_mouse_row() {
         f.l.go(Screen::HostSettings(0));
         f.settle();
         assert!(!setting_keys(&f).contains(&row), "a global setting");
+    }
+}
+
+#[test]
+fn apple_tv_only_offers_keyboard_options_the_stream_can_use() {
+    let mut f = settings_read_with(Settings::default());
+    f.l.tv = true;
+    f.l.apple_tv = true;
+    in_section(&mut f, "Mouse & keyboard");
+    open_folds(&mut f);
+    let keys = setting_keys(&f);
+    assert_eq!(keys, ["keyboard_follows_text_fields", "right_alt_as_meta"]);
+    in_section(&mut f, "Debug");
+    open_folds(&mut f);
+    // Cursor shapes now follow the host capability automatically on every platform.
+    assert!(!setting_keys(&f).contains(&"cursor_shapes"));
+    f.l.apple_tv = false;
+    f.settle();
+    assert!(!setting_keys(&f).contains(&"cursor_shapes"));
+}
+
+#[test]
+fn only_apple_tv_offers_top_shelf_sharing_on_a_tv() {
+    let mut f = settings_read_with(Settings::default());
+    f.l.tv = true;
+    for apple_tv in [true, false] {
+        f.l.apple_tv = apple_tv;
+        in_section(&mut f, "App");
+        open_folds(&mut f);
+        assert_eq!(setting_keys(&f).contains(&"games_outside"), apple_tv);
     }
 }

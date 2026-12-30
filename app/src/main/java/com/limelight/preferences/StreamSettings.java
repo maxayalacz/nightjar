@@ -136,6 +136,8 @@ public class StreamSettings extends NightjarActivity {
      * visit, so the value they hold can be seen and changed.
      */
     final Set<String> revealed = new HashSet<>();
+    /** The part of the controller whose view and rows the Controller page shows. */
+    com.limelight.ui.ControllerPart controllerPart = com.limelight.ui.ControllerPart.STICKS;
     /** What this device has that rows act on; tests replace it. */
     SettingDevices devices;
     /** Reads the saved PCs off the UI thread; tests replace it. */
@@ -415,12 +417,14 @@ public class StreamSettings extends NightjarActivity {
             searchQuery = savedInstanceState.getString("search", "");
             returnSearchQuery = savedInstanceState.getString("return_search");
             nav.returnSearchSection = normalizeSection(savedInstanceState.getString("return_section"));
+            nav.returnQuickRow = savedInstanceState.getString("return_quick_row");
             nav.lastSearchQuery = savedInstanceState.getString("last_search", "");
             searchResultKey = savedInstanceState.getString("search_result");
             ArrayList<String> open = savedInstanceState.getStringArrayList(STATE_MORE_OPEN);
             if (open != null) moreOpen.addAll(open);
             ArrayList<String> shownRows = savedInstanceState.getStringArrayList("revealed");
             if (shownRows != null) revealed.addAll(shownRows);
+            controllerPart = com.limelight.ui.ControllerPart.at(savedInstanceState.getInt("controller_part"));
         } else {
             String named = getIntent().getStringExtra(EXTRA_SECTION);
             String focusKey = currentKey(getIntent().getStringExtra(EXTRA_FOCUS_KEY));
@@ -481,8 +485,8 @@ public class StreamSettings extends NightjarActivity {
     private void ensurePanesLoaded() {
         // A recreated activity on API 24+ preserves its attached Window, so onAttachedToWindow() may not fire again
         // after dropMisplacedPanes() removes fragments from the previous layout.
-        if (getFragmentManager().findFragmentById(R.id.stream_settings) == null
-                || (twoPane && getFragmentManager().findFragmentById(R.id.settings_sections) == null)) {
+        if (!nav.panesMounted && (getFragmentManager().findFragmentById(R.id.stream_settings) == null
+                || (twoPane && getFragmentManager().findFragmentById(R.id.settings_sections) == null))) {
             reloadSettings();
         } else {
             Display active = PreferenceConfiguration.activeDisplay(this);

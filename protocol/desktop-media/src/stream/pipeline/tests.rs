@@ -1,5 +1,6 @@
 //! Unit tests for stream pipeline decoder lifecycle, notices, failure escalation and audio setup.
 
+use super::super::sound_memory::SoundMemory;
 use super::ffmpeg::*;
 use super::*;
 use nightjar_core::session::{AudioSetup, Listener};
@@ -59,6 +60,33 @@ fn a_reconnect_takes_the_decoder_the_stream_before_kept() {
         Some(Hardware::None)
     );
     assert!(second.setup.is_some());
+}
+
+/// The player may have changed the stream's rate since it began: V-Sync's holds and the decoder's
+/// time limits follow the shared one, which a decoder that is opened again must leave alone.
+#[test]
+fn a_decoder_opened_again_keeps_the_rate_the_stream_was_changed_to() {
+    let _serial = super::super::decoder_cache::serialize();
+    let setup = VideoSetup {
+        format: nightjar_core::sdp::VIDEO_FORMAT_H264,
+        width: 176,
+        height: 96,
+        fps: 60,
+        chroma_packing: 0,
+        logical_width: 176,
+        logical_height: 96,
+        color_space: 1,
+        color_range: 0,
+    };
+    let (mut decoder, shared) = decoder();
+    decoder.setup(&setup).unwrap();
+    assert_eq!(shared.fps_millihz.load(Ordering::Relaxed), 60_000);
+    shared.fps_millihz.store(120_000, Ordering::Relaxed);
+    decoder.rebuild(&setup);
+    assert!(decoder.decoder.is_some());
+    assert_eq!(shared.fps_millihz.load(Ordering::Relaxed), 120_000);
+    decoder.leave_native("a native decoder", "test");
+    assert_eq!(shared.fps_millihz.load(Ordering::Relaxed), 120_000);
 }
 
 /// A stream whose codec, format or size changed may not start on the decoder of the one before.
@@ -423,12 +451,28 @@ fn a_muted_stream_opens_no_audio_output() {
     // This device's output refuses Dolby before it opens anything, so a muted renderer that
     // takes it is not that output.
     assert_eq!(
-        audio_renderer(shared.clone(), 0, false, String::new(), false, 0)
-            .init(&audio_setup(CODEC_AC3)),
+        audio_renderer(
+            shared.clone(),
+            0,
+            false,
+            String::new(),
+            false,
+            0,
+            SoundMemory::default()
+        )
+        .init(&audio_setup(CODEC_AC3)),
         Err(-1)
     );
     for codec in [CODEC_OPUS, CODEC_PCM, CODEC_AC3] {
-        let mut muted = audio_renderer(shared.clone(), 0, true, String::new(), false, 0);
+        let mut muted = audio_renderer(
+            shared.clone(),
+            0,
+            true,
+            String::new(),
+            false,
+            0,
+            SoundMemory::default(),
+        );
         assert_eq!(muted.init(&audio_setup(codec)), Ok(()), "codec {codec}");
         muted.start();
         muted.play(Some(&[0; 8]));

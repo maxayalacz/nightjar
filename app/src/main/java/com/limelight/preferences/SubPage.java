@@ -75,7 +75,8 @@ public final class SubPage {
         boolean bar = host instanceof ShellFrame;
         if (bar) fillBar(activity, leaving);
         PageMetrics metrics = PageMetrics.of(activity);
-        ContentFrame page = (ContentFrame) host.getChildAt(0);
+        ContentFrame page = findContentFrame(host);
+        if (page == null) return;
         // The rows keep a gutter of their own, which their focus rings stand in: the page's margin is what is left of it.
         int gutter = activity.getResources().getDimensionPixelSize(R.dimen.screen_gutter);
         page.setMaxContentWidth(activity.getResources().getDimensionPixelSize(R.dimen.nj_layout_settings_max_width) + 2 * gutter);
@@ -85,6 +86,21 @@ public final class SubPage {
         int overscan = !bar && metrics.form == GlassForm.TELEVISION ? metrics.px(TV_OVERSCAN_DP) : 0;
         host.setSafeAreaListener((left, top, right, bottom) -> page.setPadding(left + side,
                 (bar && metrics.phone() ? Math.max(top, over) : top + over) + overscan, right + side, bottom + overscan));
+    }
+
+    /** Finds the page's ContentFrame whether directly at child 0 or wrapped by PortalBackgroundHelper. */
+    static ContentFrame findContentFrame(GlassHost host) {
+        if (host == null || host.getChildCount() == 0) return null;
+        View first = host.getChildAt(0);
+        if (first instanceof ContentFrame) return (ContentFrame) first;
+        if (first instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) first;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (child instanceof ContentFrame) return (ContentFrame) child;
+            }
+        }
+        return null;
     }
 
     private static void fillBar(AppCompatActivity activity, Leaving leaving) {

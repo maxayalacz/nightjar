@@ -300,10 +300,11 @@ final class StreamSettingsChrome {
                 .remove(AutoBitrateChoice.RETIRED_BUSY)
                 .remove(AutoBitrateChoice.RETIRED_LOST)
                 .remove(AutoBitrateChoice.RETIRED_KEEP)
-                // The switches Vibration, Trackpad acceleration and Glide after a flick folded into their lists (FoldedChoice).
+                // The switches Vibration, Trackpad acceleration, Glide after a flick and Audio passthrough folded into their lists (FoldedChoice).
                 .remove(FoldedChoice.VIBRATION.switchKey)
                 .remove(FoldedChoice.ACCELERATION.switchKey)
                 .remove(FoldedChoice.MOMENTUM.switchKey)
+                .remove(FoldedChoice.AUDIO_PASSTHROUGH.switchKey)
                 .remove(FoldedChoice.RETIRED_ACCELERATION_V1)
                 .remove(PreferenceConfiguration.BITRATE_USER_SET_PREF_STRING)
                 .remove(TipSettings.AUTO_FPS)
@@ -325,7 +326,7 @@ final class StreamSettingsChrome {
                 .commit();
         PreferenceMigrations.retireUnusedPrefs(prefs);
         com.limelight.binding.video.VendorKeyHangs.clear(context);
-        PreferenceManager.setDefaultValues(context, R.xml.preferences, true);
+        StreamSettingsDefaults.fill(context, prefs, true);
         BalancedPacingNotice.nothingToAsk(context);
         // Reset global defaults only; keep legacy PC profiles from re-running one-time migration.
         PreferenceMigrations.migrateToNativeDefaults(prefs, PreferenceResolution.nativeResolution(context),

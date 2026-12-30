@@ -94,14 +94,15 @@ public final class PortalBackgroundHelper {
         if (root instanceof GlassHost && ((GlassHost) root).getChildCount() > 0) {
             GlassHost host = (GlassHost) root;
             View firstChild = host.getChildAt(0);
-            if (firstChild instanceof FrameLayout) {
+            if (firstChild instanceof FrameLayout && !(firstChild instanceof ContentFrame)) {
                 targetContainer = (FrameLayout) firstChild;
             } else if (firstChild instanceof ViewGroup) {
-                // v8.1.7 Settings layouts use LinearLayout (settings_frame) as child 0 of ShellFrame.
-                // Wrap it in a FrameLayout so PortalShaderView renders behind it instead of stacking beside/above it.
+                // LinearLayout (settings_frame) and ContentFrame (SubPage/HostStreamSettings) constrain or stack
+                // children; wrap in a full-bleed FrameLayout so PortalShaderView renders behind the entire screen.
                 ViewGroup.LayoutParams origLp = firstChild.getLayoutParams();
                 host.removeViewAt(0);
                 FrameLayout wrapper = new FrameLayout(activity);
+                wrapper.setTag("oneui_portal_wrapper");
                 wrapper.setClipChildren(false);
                 wrapper.setClipToPadding(false);
                 wrapper.addView(firstChild, new FrameLayout.LayoutParams(
@@ -572,6 +573,20 @@ public final class PortalBackgroundHelper {
         View root = getForegroundRoot(content, shaderView, content.findViewWithTag(PORTAL_HANDOFF_TAG));
         if (root != null && root != shaderView && (!(root instanceof GlassHost) || root instanceof ShellFrame)) {
             root.setBackgroundColor(Color.TRANSPARENT);
+        }
+        clearContentFrameBackground(content);
+    }
+
+    private static void clearContentFrameBackground(View view) {
+        if (view instanceof ContentFrame) {
+            view.setBackgroundColor(Color.TRANSPARENT);
+            return;
+        }
+        if (view instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) view;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                clearContentFrameBackground(vg.getChildAt(i));
+            }
         }
     }
 

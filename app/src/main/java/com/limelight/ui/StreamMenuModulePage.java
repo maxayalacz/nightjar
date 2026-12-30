@@ -259,9 +259,9 @@ final class StreamMenuModulePage {
                 || (o.trackpadTuningAvailable && o.canSendInput);
     }
 
-    private static String frameGeneration(String module, Options o) {
-        return ControlCenterModel.PICTURE.equals(module) && o.role == com.limelight.nvstream.http.NvApp.Role.STREAM
-                && o.frameGeneration != null ? o.frameGeneration.rowsKey() : null;
+    private String frameGeneration(String module, Options o) {
+        return ControlCenterModel.PICTURE.equals(module)
+                ? StreamMenuFrameGeneration.unifiedRowsKey(activity, o) : null;
     }
 
     // The same number of lines with a button under the same ones: showColours changes them in place.
@@ -510,7 +510,7 @@ final class StreamMenuModulePage {
         }
         addStatus(page, o, offered, status, labels);
         frameGenerationShown = frameGeneration(page.module, o);
-        if (frameGenerationShown != null) o.frameGeneration.addRows(view, host);
+        if (frameGenerationShown != null) StreamMenuFrameGeneration.addUnifiedRows(activity, view, host, o);
         if (ControlCenterModel.SPLIT.equals(page.module) && o.split != null) addSplit(o.split, capsShown);
         if (ControlCenterModel.PICTURE.equals(page.module) && o.encoderLoad != null) {
             encoderLoad = view.addNotice(R.drawable.ic_speed, activity.getString(R.string.hardware_gpu_encoder, o.encoderLoad));

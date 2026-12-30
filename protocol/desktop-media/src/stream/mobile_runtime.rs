@@ -182,6 +182,13 @@ pub struct MobileRuntime {
     /// What a slow finger moved the pointer by less than a whole step: it goes with the next move.
     touch_move_rest: (f32, f32),
     pub pad_runtime: OnScreenPadRuntime,
+    #[cfg(target_os = "ios")]
+    pub awaiting_picture: bool,
+    #[cfg(target_os = "ios")]
+    pub retry_mouse: bool,
+    #[cfg(target_os = "ios")]
+    pub resize_at: Option<std::time::Instant>,
+    pub game_pads: Option<crate::config::GamePads>,
     pub pad_layout_landscape: PadLayout,
     pub pad_layout_portrait: PadLayout,
     pub last_pad_state: VirtualGamepadState,
@@ -231,6 +238,9 @@ pub struct MobileRuntime {
     /// The PC has a reading of the device's gyro that no zero has ended yet.
     device_turning: bool,
     pub last_audio_route_gen: u64,
+    /// Last `ios_bridge::audio_route_generation()` forwarded to the active iOS microphone while
+    /// audio was not interrupted, so a route change or interruption end always reopens recording.
+    pub last_mic_route_gen: u64,
     /// Most recent active physical controller bitmask observed on this stream, preserved when
     /// `raise_all_keys` flushes the virtual pad without a direct `&Gamepads` handle.
     pub last_active_pads_mask: u16,
@@ -248,6 +258,13 @@ impl MobileRuntime {
             touch_sm: TouchStateMachine::new(),
             touch_move_rest: (0.0, 0.0),
             pad_runtime: OnScreenPadRuntime::new(),
+            #[cfg(target_os = "ios")]
+            awaiting_picture: false,
+            #[cfg(target_os = "ios")]
+            retry_mouse: false,
+            #[cfg(target_os = "ios")]
+            resize_at: None,
+            game_pads: None,
             pad_layout_landscape: PadLayout::default_landscape(),
             pad_layout_portrait: PadLayout::default_portrait(),
             last_pad_state: VirtualGamepadState::default(),
@@ -282,6 +299,7 @@ impl MobileRuntime {
             last_motion_ms: 0,
             device_turning: false,
             last_audio_route_gen: crate::ios_bridge::audio_route_generation(),
+            last_mic_route_gen: crate::ios_bridge::audio_route_generation(),
             last_active_pads_mask: 0,
         }
     }
@@ -312,10 +330,18 @@ impl MobileRuntime {
         (&mut self.pad_runtime, layout)
     }
 
-    /// Updates cached safe-area insets (in logical window points) from the per-frame iOS display query.
-    pub fn set_cached_safe_insets(&mut self, insets: SafeInsets) {
+    /// Updates cached safe-area insets (in logical window points) from the per-frame iOS display
+    /// query. Returns `true` when previously cached insets changed (e.g. 180° landscape rotation
+    /// swapping the Dynamic Island / notch side without resizing the window) and invalidates
+    /// `last_video_rect` so both rendering and touch hit-testing follow the new safe area.
+    pub fn set_cached_safe_insets(&mut self, insets: SafeInsets) -> bool {
+        let changed = self.has_cached_safe_insets && self.cached_safe_insets != insets;
         self.cached_safe_insets = insets;
         self.has_cached_safe_insets = true;
+        if changed {
+            self.last_video_rect = None;
+        }
+        changed
     }
 
     /// Returns cached iOS safe-area insets, falling back to [`SafeInsets::of_window`] on iOS if uncached.
@@ -534,9 +560,15 @@ impl MobileRuntime {
     }
 
     /// Lets go of every finger and button (e.g. on background / menu open).
-    pub(super) fn reset_touch(&mut self, out: &mut Vec<TouchAction>) {
+    pub(super) fn reset_touch(&mut self, out: &mut Vec<TouchAction>) -> bool {
+        // A centred stick owns a finger even when its report is neutral. Drop its old
+        // origin on rotation/fold, but only send a release if the PC needs one.
+        let flush_pad =
+            self.pad_runtime.state != VirtualGamepadState::default() || self.last_pad_sent;
+        self.pad_runtime.clear();
         self.touch_sm.reset_contacts(out);
         self.touch_move_rest = (0.0, 0.0);
+        flush_pad
     }
 
     /// Dispatches a list of [`TouchAction`] values into the Moonlight [`InputQueue`].
@@ -952,6 +984,51 @@ mod tests {
     }
 
     #[test]
+    fn folding_releases_even_a_centred_stick_and_keeps_controls_round() {
+        use nightjar_policy::onscreen_pad::ControlId::LeftStick;
+        let mut mobile = MobileRuntime::new();
+        let settings = Settings::default();
+        for size in [
+            (390., 844.),
+            (320., 850.),
+            (780., 840.),
+            (840., 780.),
+            (320., 850.),
+        ] {
+            let safe = SafeInsets {
+                top: 24.,
+                bottom: 20.,
+                ..Default::default()
+            };
+            let bounds = MobileRuntime::pad_bounds(size, safe);
+            let (pad, layout) = mobile.pad_parts_mut(size.1 > size.0);
+            let (x, y, w, h) = bounds.control_rect(LeftStick, layout.controls[&LeftStick], 1.);
+            assert_eq!(w, h);
+            assert!(
+                pad.touch_down(
+                    7,
+                    x,
+                    y,
+                    bounds,
+                    layout,
+                    1.,
+                    false,
+                    settings.osc_stick_mode,
+                    8,
+                    false
+                )
+                .0
+            );
+            assert!(pad.is_pressed(LeftStick));
+            assert!(!mobile.reset_touch(&mut Vec::new()));
+            assert!(!mobile.pad_runtime.is_pressed(LeftStick));
+            assert!(!mobile.pad_runtime.left_stick.active);
+        }
+        mobile.last_pad_sent = true;
+        assert!(mobile.reset_touch(&mut Vec::new()));
+    }
+
+    #[test]
     fn half_open_touch_matches_the_picture_before_and_after_a_redraw() {
         let mut mobile = MobileRuntime::new();
         let area = (1200, 1800);
@@ -1098,6 +1175,44 @@ mod tests {
             false,
             crate::config::VideoScaling::Fit
         ));
+    }
+
+    #[test]
+    fn changing_safe_insets_without_resize_invalidates_cached_video_rect() {
+        let mut mobile = MobileRuntime::new();
+        let rect = SDL_FRect {
+            x: 100.0,
+            y: 0.0,
+            w: 2200.0,
+            h: 1170.0,
+        };
+        mobile.keep_video_rect((1920, 1080), rect, (2532, 1170));
+
+        let left_notch = SafeInsets {
+            top: 0.0,
+            bottom: 21.0,
+            left: 59.0,
+            right: 0.0,
+        };
+        // Initial population seeds the cache without falsely flagging a change.
+        assert!(!mobile.set_cached_safe_insets(left_notch));
+        assert!(mobile.last_video_rect.is_some());
+        // Identical insets keep the cached rect untouched.
+        assert!(!mobile.set_cached_safe_insets(left_notch));
+        assert!(mobile.last_video_rect.is_some());
+
+        // 180° landscape flip swaps left/right safe-area margins without changing window dimensions.
+        let right_notch = SafeInsets {
+            top: 0.0,
+            bottom: 21.0,
+            left: 0.0,
+            right: 59.0,
+        };
+        assert!(mobile.set_cached_safe_insets(right_notch));
+        assert!(
+            mobile.last_video_rect.is_none(),
+            "stale video rect from the previous notch side must be invalidated"
+        );
     }
 
     fn rubylight_queue() -> InputQueue {

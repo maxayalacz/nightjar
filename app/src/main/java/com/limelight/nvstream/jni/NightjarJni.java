@@ -121,7 +121,7 @@ public final class NightjarJni {
             boolean pyrowaveEarly, boolean codecDirect,
             boolean receiveDecodePriority, boolean frameWarpRequested,
             boolean receiveCoalescing, int decodeQueueBound,
-            boolean wifiKeepAwakeRequested, int screenRateX100);
+            boolean wifiKeepAwakeRequested, int screenRateX100, boolean psSpeakerPcm);
 
     /** {@code list_gyro_button} for the streams started from now on. */
     public static native void setGyroButton(String button);
@@ -1013,6 +1013,7 @@ public final class NightjarJni {
     // Membership edits return an empty string on success or an error to show locally.
     public static native String privateNetworksInit(String root, String device, boolean tailscale, boolean zerotier);
     public static native void privateNetworksEnabled(boolean enabled);
+    public static native String privateNetworksSetRoutes(String id, boolean routes);
     public static native String privateNetworksConfigure(String provider, String network, boolean routes);
     public static native String privateNetworksRemove(String id);
     public static native String privateNetworksLogin(String id);

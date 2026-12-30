@@ -85,7 +85,7 @@ final class StagePicture {
     void arrive(CoverGlide.Carried cover, String title) {
         com.limelight.ui.ArtFit.show(stage.coverImage(), cover.art);
         stage.coverText().setVisibility(android.view.View.GONE);
-        stage.showCover(cover.sharp);
+        stage.showCover(cover.sharp || com.limelight.ui.StageArt.isPortalFrostedBannerEnabled(stage.getContext()));
         if (cover.wide != null) stage.art().show(cover.key + ":wide", cover.wide, null, title, false);
         else stage.art().show(cover.key + ":" + cover.artKey + ":cover", null, cover.art, title, false);
     }
@@ -133,7 +133,8 @@ final class StagePicture {
         Bitmap cover = loaders == null || wide != null ? null : loaders.peek(host, app);
         Bitmap current = wide != null ? wide : cover;
         stage.launchArt = current == null ? null : new GameLaunchArt(game, current);
-        stage.showCover(wide == null && !wideMayCome);
+        boolean alwaysCover = com.limelight.ui.StageArt.isPortalFrostedBannerEnabled(stage.getContext());
+        stage.showCover(alwaysCover || (wide == null && !wideMayCome));
         if (!artwork) {
             stage.art().clear(animate);
             return;

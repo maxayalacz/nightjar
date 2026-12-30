@@ -13,6 +13,12 @@ pub(super) struct SettingsReturn {
     pub(super) row: Option<&'static str>,
 }
 
+/// Whether the focus stays on `response` when it is given. A button that is off for now senses no clicks,
+/// yet reads as enabled: egui would drop the focus, and the one turn to hand it out would be spent.
+pub(super) fn takes_focus(response: &Response) -> bool {
+    response.enabled() && response.sense.is_focusable()
+}
+
 impl Launcher {
     /// Brings egui's style, the zoom and the language in line with the settings. Cheap when
     /// nothing changed: the style is rebuilt only for a new palette or motion setting.
@@ -163,9 +169,11 @@ impl Launcher {
             || view.connecting.is_some()
             || view.waking.is_some()
             || numpad::is_open(ctx);
+        let was_running = self.controller_test.running();
         let swap = self.settings.swap_face_buttons;
         let held_back = self.controller_test.step(ctx, view.pads, swap, covered);
-        if held_back && self.screen == Screen::Controllers {
+        let ended_on_page = was_running && !self.controller_test.running() && !covered;
+        if (held_back || ended_on_page) && self.screen == Screen::Controllers {
             self.focus_screen = true;
         }
     }
@@ -315,9 +323,7 @@ impl Launcher {
         if response.clicked() {
             self.pressed_key = Some(key.to_owned());
         }
-        // A button that is off for now senses no clicks, yet reads as enabled: egui would drop the focus it
-        // is given, and the page's one turn to hand it out would be spent.
-        if !response.enabled() || !response.sense.is_focusable() {
+        if !takes_focus(response) {
             return;
         }
         if self.restore_key.as_deref() == Some(key) {
@@ -358,7 +364,7 @@ impl Launcher {
         let below = if safe > 0.0 && frame::foot(&response.ctx) == 0.0 {
             safe + 16.0
         } else {
-            0.0
+            frame::focus_foot(&response.ctx)
         };
         clear.rect = clear
             .rect
@@ -370,6 +376,27 @@ impl Launcher {
     /// Gives the screen's first item focus again (after a stream or a dialog).
     pub fn refocus(&mut self) {
         self.focus_screen = true;
+    }
+
+    /// Recovers living-room focus after returning from sleep or background (tvOS / TV layout).
+    /// Keeps an open dialog focused, or returns to the item the player was last on (falling back
+    /// to the screen's first item if that item disappeared while asleep).
+    pub fn resume_from_foreground(&mut self) {
+        if !(self.tv || self.apple_tv) || self.screen == Screen::HdrCalibration {
+            return;
+        }
+        if !matches!(self.dialog, Dialog::None) {
+            self.focus_dialog = true;
+            return;
+        }
+        if self.searching() {
+            self.search_focus = true;
+            return;
+        }
+        self.focus_screen = true;
+        if let Some(key) = self.focused_key.clone() {
+            self.restore_key = Some(key);
+        }
     }
 
     /// The events a controller's D-pad, stick or A (as `key`) gives egui. With nothing focused (the
@@ -1098,11 +1125,17 @@ fn collect_title_scripts(hosts: &Hosts) -> crate::theme::ScriptSet {
         if let Some(lib) = &host.native.library {
             for game in &lib.games {
                 set.merge(crate::theme::scripts_for_text(&game.title));
+                for name in &game.collections {
+                    set.merge(crate::theme::scripts_for_text(name));
+                }
             }
         }
         if let Some(lib) = &host.classic {
             for game in &lib.games {
                 set.merge(crate::theme::scripts_for_text(&game.title));
+                for name in &game.collections {
+                    set.merge(crate::theme::scripts_for_text(name));
+                }
             }
         }
     }

@@ -696,6 +696,13 @@
             android:title="@string/title_gamepad_radial_wheel"
             android:dialogMessage="@string/summary_gamepad_radial_wheel"
             android:defaultValue="false" />
+        <com.limelight.preferences.MaterialListPreference
+            android:key="list_gamepad_radial_wheel_button"
+            android:title="@string/title_list_gamepad_radial_wheel_button"
+            android:dialogMessage="@string/summary_list_gamepad_radial_wheel_button"
+            android:entries="@array/gamepad_radial_wheel_button_names"
+            android:entryValues="@array/gamepad_radial_wheel_button_values"
+            android:defaultValue="start" />
         <Preference
             android:key="radial_wheel_places"
             android:title="@string/wheel_places_title"
@@ -1003,18 +1010,13 @@
             android:dialogMessage="@string/summary_checkbox_enable_audiofx"
             android:defaultValue="false" />
         <!-- Android 10 or later only (SettingRules.audioPassthroughApplies). -->
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="checkbox_audio_passthrough"
-            android:title="@string/title_checkbox_audio_passthrough"
-            android:dialogMessage="@string/summary_checkbox_audio_passthrough"
-            android:defaultValue="false" />
         <com.limelight.preferences.MaterialListPreference
             android:key="list_audio_passthrough_format"
-            android:title="@string/title_list_audio_passthrough_format"
-            android:dialogMessage="@string/summary_list_audio_passthrough_format"
+            android:title="@string/title_checkbox_audio_passthrough"
+            android:dialogMessage="@string/summary_checkbox_audio_passthrough"
             android:entries="@array/audio_passthrough_format_names"
             android:entryValues="@array/audio_passthrough_format_values"
-            android:defaultValue="auto" />
+            android:defaultValue="off" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_audio_haptics"
             android:title="@string/title_checkbox_audio_haptics"
@@ -1122,14 +1124,6 @@
             android:title="@string/title_checkbox_wake_relay"
             android:dialogMessage="@string/summary_checkbox_wake_relay"
             android:defaultValue="false" />
-        <!-- Android only (the desktop test is manual-only): the automatic conntest after a
-             failed start, termination or manual add. The manual Test the network button is
-             not gated by it. Read by PreferenceReader, not the shared settings catalog. -->
-        <com.limelight.preferences.MaterialSwitchPreference
-            android:key="conntest_auto"
-            android:title="@string/title_conntest_auto"
-            android:dialogMessage="@string/summary_conntest_auto"
-            android:defaultValue="true" />
         <com.limelight.preferences.MaterialSwitchPreference
             android:key="checkbox_wake_on_lan"
             android:title="@string/title_wake_on_lan"
@@ -1344,6 +1338,11 @@
             android:entryValues="@array/hdr_format_values"
             android:dialogMessage="@string/summary_hdr_format"
             android:defaultValue="auto" />
+        <com.limelight.preferences.MaterialSwitchPreference
+            android:key="checkbox_hdr_window_color_mode"
+            android:title="@string/title_hdr_window_color_mode"
+            android:dialogMessage="@string/summary_hdr_window_color_mode"
+            android:defaultValue="false" />
         <!-- Off or On: writes checkbox_yuv444 and experimental_packed_444 alike (PreferenceConfiguration.sharpColor);
              a stream tries native 4:4:4, then packed full chroma (SharpColor). -->
         <Preference android:key="sharp_color" android:title="@string/title_sharp_color"
@@ -1397,6 +1396,11 @@
             android:entries="@array/low_latency_release_mode_names"
             android:entryValues="@array/low_latency_release_mode_values"
             android:defaultValue="standard" />
+        <Preference
+            android:key="custom_decoder_flags"
+            android:title="@string/title_custom_decoder_flags"
+            android:summary="@string/summary_custom_decoder_flags"
+            android:defaultValue="" />
         <Preference
             android:key="reset_vendor_key_hangs"
             android:title="@string/title_reset_vendor_key_hangs"

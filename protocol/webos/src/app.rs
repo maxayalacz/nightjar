@@ -495,6 +495,8 @@ pub struct App<'a> {
     /// Nothing was pressed since the start, so Home may still take the place of the PC list once a
     /// PC's library is there to show ([`events::opens_home`]).
     just_started: bool,
+    /// True on webOS 9 (webOS 24) and newer where SDL's hidden cursor surface freezes the TV cursor.
+    avoid_sdl_cursor_hide: bool,
     /// Currently applied SDL pointer/relative/Meta-key state so transitions stay idempotent.
     applied_input_mode: StreamInputMode,
     tx: Sender<Event>,
@@ -565,6 +567,14 @@ impl<'a> App<'a> {
             crate::ndl::MediaPath::Legacy => Some(4),
             _ => crate::settings::webos_major(),
         };
+        let avoid_sdl_cursor_hide = crate::settings::avoids_sdl_cursor_hide(webos_major);
+        if avoid_sdl_cursor_hide {
+            sdl.hint("SDL_MOUSE_RELATIVE_CURSOR_VISIBLE", "1");
+            logf!(
+                "webOS {}: skipping SDL transparent cursor surface to avoid Magic Remote pointer freezes",
+                webos_major.unwrap_or_default()
+            );
+        }
         let probe = sdl.panel_probe();
         let panel_tx = tx.clone();
         let _ = std::thread::Builder::new().name("panel".into()).spawn(move || {
@@ -607,9 +617,11 @@ impl<'a> App<'a> {
         launcher.tv = true;
         // Interface scale's Auto, which Reset all settings goes back to, is the size of a first start.
         launcher.auto_zoom = Some(crate::settings::tv_zoom_percent());
-        // Favourite and hidden games, as the desktop keeps them (favourites.json, hidden_games.json).
+        // Favourite and hidden games and hidden PCs, as the desktop keeps them (favourites.json,
+        // hidden_games.json, hidden-devices.json).
         launcher.favourites = store.favourites();
         launcher.hidden_games = store.hidden_games();
+        launcher.hidden_devices = store.hidden_devices();
         // Every webOS TV that runs Nightjar shows HDR10: HDR's Auto turns it on, as on an HDR
         // monitor.
         launcher.hdr_display = true;
@@ -644,6 +656,7 @@ impl<'a> App<'a> {
             stream_auto_reconnect: true,
             stream_shows: overlay::StreamShows::default(),
             just_started: true,
+            avoid_sdl_cursor_hide,
             applied_input_mode: StreamInputMode::default(),
             tx,
             rx,

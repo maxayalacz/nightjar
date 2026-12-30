@@ -129,7 +129,6 @@ public class SettingsHideTest {
     @Test
     @Config(sdk = {28, 29})
     public void passthroughFormatFollowsAndroidSupportAndTheMoreSwitch() {
-        String parent = "checkbox_audio_passthrough";
         String format = "list_audio_passthrough_format";
         prefs().edit().putString(format, "unknown").commit();
         boolean available = android.os.Build.VERSION.SDK_INT >= 29;
@@ -137,21 +136,14 @@ public class SettingsHideTest {
             StreamSettings screen = controller.get();
             StreamSettings.SettingsFragment audio = open(screen, "audio");
             assertTrue(StreamSettings.foldsInSection(context(), "audio", format));
-            assertEquals(available, visible(audio).contains(parent));
-            assertFalse(visible(audio).contains(format));
-            ((TwoStatePreference) audio.findPreference(parent)).setChecked(true);
-            settle(screen);
             assertEquals(available, visible(audio).contains(format));
             if (available) {
-                assertEquals(visible(audio).indexOf(parent) + 1, visible(audio).indexOf(format));
                 android.preference.ListPreference picker = (android.preference.ListPreference) audio.findPreference(format);
-                assertEquals("auto", picker.getValue());
-                assertArrayEquals(new String[] {"auto", "ac3", "eac3"}, picker.getEntryValues());
+                assertArrayEquals(new String[] {"off", "auto", "ac3", "eac3"}, picker.getEntryValues());
                 picker.setValue("ac3");
-                ((TwoStatePreference) audio.findPreference(parent)).setChecked(false);
-                settle(screen);
-                assertFalse(visible(audio).contains(format));
                 assertEquals("ac3", prefs().getString(format, null));
+                picker.setValue("off");
+                assertEquals("off", prefs().getString(format, null));
             }
         }
     }
@@ -307,7 +299,7 @@ public class SettingsHideTest {
             new Row("list_resolution_screen2", "streaming", NOTHING, on("checkbox_dual_screen"), set("list_resolution_screen2", "1280x720")),
             new Row("upscaling_sharpness", "display", NOTHING, set("upscaling_mode", "fsr1"), number("upscaling_sharpness", 70)),
             new Row(PreferenceConfiguration.COMPACT_OVERLAY_DEVICE_INFO_PREF_STRING, "streaming", NOTHING,
-                    (e, d) -> OverlayChoice.save(e, 1), on(PreferenceConfiguration.COMPACT_OVERLAY_DEVICE_INFO_PREF_STRING)),
+                    (e, d) -> OverlayChoice.save(e, 2), on(PreferenceConfiguration.COMPACT_OVERLAY_DEVICE_INFO_PREF_STRING)),
             new Row("game_info_igdb_client_secret", "advanced", NOTHING,
                     (e, d) -> gameInfoKeys().edit().putString(com.limelight.console.GameInfo.KEY_IGDB_ID, "id").commit(),
                     (e, d) -> gameInfoKeys().edit().putString(com.limelight.console.GameInfo.KEY_IGDB_SECRET, "secret").commit()));
@@ -553,7 +545,12 @@ public class SettingsHideTest {
                 assertTrue(key + " acts", visible(fragment).contains(key));
                 store(idle);
                 settle(screen);
-                assertFalse(key + " does nothing now", visible(fragment).contains(key));
+                if ("checkbox_onscreen_own_player".equals(key)) {
+                    assertTrue("Own player stays visible", visible(fragment).contains(key));
+                    assertFalse(fragment.findPreference(key).isEnabled());
+                } else {
+                    assertFalse(key + " does nothing now", visible(fragment).contains(key));
+                }
                 reset(idle.andThen(changed));
                 fragment = open(screen, (String) row[0]);
                 assertTrue(key + " holds a changed value", visible(fragment).contains(key));
@@ -561,6 +558,31 @@ public class SettingsHideTest {
                 assertNotNull(key, reason);
                 assertTrue(key, String.valueOf(fragment.findPreference(key).getSummary()).contains(reason));
             }
+        }
+    }
+
+    /** HDR window color mode (Android 14+) comes and goes with HDR, and stays with its reason when turned on. */
+    @Test
+    @Config(sdk = 34)
+    public void hdrWindowColorModeFollowsHdrOnAndroid14AndKeepsChangedValueVisible() {
+        SimpleProfileTest.hdrDisplay(context());
+        String key = "checkbox_hdr_window_color_mode";
+        try (ActivityController<StreamSettings> controller = start()) {
+            StreamSettings screen = controller.get();
+            reset(on("checkbox_enable_hdr"));
+            StreamSettings.SettingsFragment fragment = open(screen, "advanced");
+            assertTrue(key + " acts with HDR on", visible(fragment).contains(key));
+
+            store(off("checkbox_enable_hdr"));
+            settle(screen);
+            assertFalse(key + " hides when HDR is off and default", visible(fragment).contains(key));
+
+            reset(off("checkbox_enable_hdr").andThen(on(key)));
+            fragment = open(screen, "advanced");
+            assertTrue(key + " stays visible when changed", visible(fragment).contains(key));
+            String reason = SettingRules.whenReason(context(), key, prefs(), devices);
+            assertNotNull(key, reason);
+            assertTrue(key, String.valueOf(fragment.findPreference(key).getSummary()).contains(reason));
         }
     }
 

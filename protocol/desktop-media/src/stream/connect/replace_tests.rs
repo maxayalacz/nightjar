@@ -21,6 +21,7 @@ pub(super) fn launch_plan() -> LaunchPlan {
             monitor_resume: false,
         },
         resume: false,
+        launch_monitor: None,
         reconnecting: false,
         pyrowave_fallback_shown: false,
         negotiated_packet_size: 0,
@@ -1006,6 +1007,7 @@ pub(super) fn connecting(
         result,
         progress: Instant::now(),
         worker,
+        audio_session: None,
     }
 }
 
