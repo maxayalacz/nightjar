@@ -102,6 +102,14 @@ public final class PortalQuickMenu {
 
     private SwipeableCardLayout quickMenuCard;
     private QuickMenuGridLayout gridLayout;
+    private MenuBlurWindow blurWindow;
+    private float cardRadiusPx;
+    private final int[] blurLoc = new int[2];
+    private boolean trackingBlurPreDraw;
+    private final android.view.ViewTreeObserver.OnPreDrawListener blurPreDraw = () -> {
+        placeWindowBlur();
+        return true;
+    };
     private int currentTileSize;
     private int currentTileGap;
     private Runnable refreshMouseTile;
@@ -154,6 +162,7 @@ public final class PortalQuickMenu {
         dismissing = true;
         uiHandler.removeCallbacksAndMessages(null);
         blurController.stop();
+        closeWindowBlur();
     }
 
     public void dismiss() {
@@ -161,9 +170,62 @@ public final class PortalQuickMenu {
         dismissing = true;
         uiHandler.removeCallbacksAndMessages(null);
         blurController.stop();
+        closeWindowBlur();
         if (dialog.isShowing()) {
             dialog.dismiss();
         }
+    }
+
+    private void openWindowBlur() {
+        if (blurWindow != null || PortalBackgroundHelper.isRobolectric()) return;
+        int blurPx = StreamPanelBlur.windowBlurRadiusPx(activity);
+        if (blurPx <= 0 || !MenuBlurWindow.systemSwitch(activity)) return;
+        try {
+            blurWindow = MenuBlurWindow.open(activity, blurPx, StreamPanelBlur.uniformRadii(cardRadiusPx));
+        } catch (RuntimeException e) {
+            blurWindow = null;
+        }
+        if (blurWindow != null && quickMenuCard != null) {
+            quickMenuCard.setWindowBlurActive(true);
+            attachBlurPreDraw();
+        }
+    }
+
+    private void closeWindowBlur() {
+        detachBlurPreDraw();
+        if (quickMenuCard != null) {
+            quickMenuCard.setWindowBlurActive(false);
+        }
+        if (blurWindow != null) {
+            MenuBlurWindow open = blurWindow;
+            blurWindow = null;
+            open.close();
+        }
+    }
+
+    private void attachBlurPreDraw() {
+        if (trackingBlurPreDraw || quickMenuCard == null) return;
+        android.view.ViewTreeObserver vto = quickMenuCard.getViewTreeObserver();
+        if (vto.isAlive()) {
+            vto.addOnPreDrawListener(blurPreDraw);
+            trackingBlurPreDraw = true;
+        }
+    }
+
+    private void detachBlurPreDraw() {
+        if (!trackingBlurPreDraw || quickMenuCard == null) return;
+        trackingBlurPreDraw = false;
+        android.view.ViewTreeObserver vto = quickMenuCard.getViewTreeObserver();
+        if (vto.isAlive()) vto.removeOnPreDrawListener(blurPreDraw);
+    }
+
+    private void placeWindowBlur() {
+        if (blurWindow == null || quickMenuCard == null || !quickMenuCard.isAttachedToWindow()) return;
+        int w = Math.round(quickMenuCard.getWidth() * quickMenuCard.getScaleX());
+        int h = Math.round(quickMenuCard.getHeight() * quickMenuCard.getScaleY());
+        if (w <= 0 || h <= 0) return;
+        quickMenuCard.getLocationOnScreen(blurLoc);
+        blurWindow.cover(blurLoc[0], blurLoc[1], w, h);
     }
 
     private void openControlCenter() {
@@ -180,6 +242,28 @@ public final class PortalQuickMenu {
 
         QuickMenuDialog(@NonNull Context context) {
             super(context, android.R.style.Theme_Translucent_NoTitleBar_Fullscreen);
+        }
+
+        @Override
+        public void show() {
+            if (!isShowing()) {
+                openWindowBlur();
+                try {
+                    super.show();
+                } catch (RuntimeException e) {
+                    closeWindowBlur();
+                    throw e;
+                }
+            } else {
+                super.show();
+            }
+        }
+
+        @Override
+        protected void onStop() {
+            super.onStop();
+            blurController.stop();
+            closeWindowBlur();
         }
 
         @Override
@@ -470,8 +554,36 @@ public final class PortalQuickMenu {
         overlayRoot.setClipChildren(false);
         overlayRoot.setClipToPadding(false);
 
-        final View scrimView = new View(activity);
-        scrimView.setBackgroundColor(0x28000000);
+        final float cardRadius = dp(28f);
+        this.cardRadiusPx = cardRadius;
+
+        final View scrimView = new View(activity) {
+            private final android.graphics.Path holePath = new android.graphics.Path();
+            private final RectF holeRect = new RectF();
+
+            @Override
+            protected void onDraw(Canvas canvas) {
+                if (quickMenuCard != null && quickMenuCard.getWidth() > 0 && quickMenuCard.getHeight() > 0) {
+                    int save = canvas.save();
+                    float cx = quickMenuCard.getLeft() + quickMenuCard.getWidth() * 0.5f + quickMenuCard.getTranslationX();
+                    float cy = quickMenuCard.getTop() + quickMenuCard.getHeight() * 0.5f + quickMenuCard.getTranslationY();
+                    float hw = quickMenuCard.getWidth() * quickMenuCard.getScaleX() * 0.5f;
+                    float hh = quickMenuCard.getHeight() * quickMenuCard.getScaleY() * 0.5f;
+                    holeRect.set(cx - hw, cy - hh, cx + hw, cy + hh);
+                    holePath.rewind();
+                    holePath.addRoundRect(holeRect, cardRadius, cardRadius, android.graphics.Path.Direction.CW);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        canvas.clipOutPath(holePath);
+                    } else {
+                        canvas.clipPath(holePath, android.graphics.Region.Op.DIFFERENCE);
+                    }
+                    canvas.drawColor(0x28000000);
+                    canvas.restoreToCount(save);
+                } else {
+                    canvas.drawColor(0x28000000);
+                }
+            }
+        };
         scrimView.setAlpha(0f);
         scrimView.setOnClickListener(v -> dismiss());
         overlayRoot.addView(scrimView, new FrameLayout.LayoutParams(
@@ -481,7 +593,6 @@ public final class PortalQuickMenu {
         final int tileSize = dp(58f);
         final int tileGap = dp(12f);
         final int cardPad = dp(18f);
-        final float cardRadius = dp(28f);
 
         quickMenuCard = new SwipeableCardLayout(
                 activity,
@@ -722,9 +833,13 @@ public final class PortalQuickMenu {
         quickMenuCard.setScaleY(0.93f);
 
         dialog.setOnShowListener(d -> {
-            blurController.registerTarget(quickMenuCard);
-            if (blurController.isBlurActive()) {
-                blurController.start();
+            if (blurWindow == null) {
+                blurController.registerTarget(quickMenuCard);
+                if (blurController.isBlurActive()) {
+                    blurController.start();
+                }
+            } else {
+                placeWindowBlur();
             }
             scrimView.animate()
                     .alpha(1f)
@@ -737,7 +852,11 @@ public final class PortalQuickMenu {
                     .scaleY(1f)
                     .setDuration(210L)
                     .setInterpolator(SPRING_EASE)
-                    .setUpdateListener(a -> quickMenuCard.invalidate())
+                    .setUpdateListener(a -> {
+                        quickMenuCard.invalidate();
+                        scrimView.invalidate();
+                        placeWindowBlur();
+                    })
                     .start();
         });
     }

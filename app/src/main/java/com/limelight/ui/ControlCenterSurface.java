@@ -115,7 +115,28 @@ final class ControlCenterSurface {
                 glass.show(kind);
                 return;
             }
-            // Disable MenuBlurWindow when our live frosted backdrop owns the panel so there is zero dual-blur overhead.
+            signals = signalsForTest != null ? signalsForTest.apply(owner) : new SystemSignals(owner);
+            int windowBlurPx = StreamPanelBlur.windowBlurRadiusPx(owner);
+            if (windowBlurPx > 0
+                    && signals.blurEnabled()
+                    && !signals.powerSave()
+                    && !signals.thermalSevere()) {
+                try {
+                    blur = MenuBlurWindow.open(owner, windowBlurPx, glass.radii());
+                } catch (RuntimeException e) {
+                    blur = null;
+                }
+            }
+            if (blur != null) {
+                glass.setStreamBlur(null, null);
+                glass.refreshAppearance(owner);
+                kind = ControlCenterModel.BLURRED;
+                glass.show(kind);
+                listening = true;
+                signals.listen(this::changed);
+                attachPreDraw();
+                return;
+            }
             streamBlur = new StreamPanelBlur(owner);
             glass.setStreamBlur(streamBlur, panel);
             glass.refreshAppearance(owner);
@@ -124,9 +145,10 @@ final class ControlCenterSurface {
             glass.show(kind);
             if (active) {
                 streamBlur.start();
-                signals = signalsForTest != null ? signalsForTest.apply(owner) : new SystemSignals(owner);
                 listening = true;
                 signals.listen(this::changed);
+            } else {
+                signals = null;
             }
             return;
         }
@@ -181,6 +203,25 @@ final class ControlCenterSurface {
             return;
         }
         if (blur == null || signals == null) return;
+        if (!PortalBackgroundHelper.isRobolectric()) {
+            boolean keep = !AppTheme.isHighContrast(owner)
+                    && StreamPanelBlur.windowBlurRadiusPx(owner) > 0
+                    && signals.blurEnabled()
+                    && !signals.powerSave()
+                    && !signals.thermalSevere();
+            if (keep) {
+                glass.refreshAppearance(owner);
+                panel.invalidate();
+                return;
+            }
+            kind = AppTheme.isHighContrast(owner) ? ControlCenterModel.SOLID : ControlCenterModel.BAKED;
+            glass.refreshAppearance(owner);
+            glass.show(kind);
+            removeBlur();
+            stopListening();
+            panel.invalidate();
+            return;
+        }
         String now = decide();
         if (ControlCenterModel.BLURRED.equals(now)) return;
         // The opaque surface first, then the window: never a see-through panel over a sharp game.
@@ -193,6 +234,19 @@ final class ControlCenterSurface {
     /** Re-evaluates palette, outline thickness, and battery saver state while open. */
     void refreshAppearance() {
         glass.refreshAppearance(owner);
+        if (blur != null && !PortalBackgroundHelper.isRobolectric()) {
+            boolean keep = !AppTheme.isHighContrast(owner)
+                    && StreamPanelBlur.windowBlurRadiusPx(owner) > 0
+                    && (signals == null || (signals.blurEnabled() && !signals.powerSave() && !signals.thermalSevere()));
+            if (!keep) {
+                kind = AppTheme.isHighContrast(owner) ? ControlCenterModel.SOLID : ControlCenterModel.BAKED;
+                glass.show(kind);
+                removeBlur();
+                stopListening();
+            }
+            panel.invalidate();
+            return;
+        }
         if (streamBlur != null) {
             streamBlur.onBatterySaverChanged();
             boolean active = streamBlur.isBlurActive();

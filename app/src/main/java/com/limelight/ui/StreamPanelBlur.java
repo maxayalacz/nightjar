@@ -74,6 +74,7 @@ final class StreamPanelBlur {
     private volatile boolean inFlight = false;
     private volatile boolean animating = false;
     private volatile boolean batterySaver = false;
+    private volatile int consecutiveFailures = 0;
     private volatile int blurPct;
     private volatile int blurRadius;
     private volatile int blurSaturationPct;
@@ -157,6 +158,18 @@ final class StreamPanelBlur {
         return 120;
     }
 
+    static int windowBlurRadiusPx(@NonNull Context context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return 0;
+        if (!AppThemePalette.isLiveBlurEffective(context)
+                || PreferenceConfiguration.isUiBatterySaverEffective(context)
+                || AppTheme.isHighContrast(context)) {
+            return 0;
+        }
+        int rawBlurPct = Math.max(0, Math.min(2000, PreferenceConfiguration.readPreferences(context).blurAmountPercent));
+        if (rawBlurPct <= 0) return 0;
+        return Math.max(1, Math.min(180, Math.round(UiHelper.dpToPx(context, Math.min(64f, 28f * (rawBlurPct / 100f))))));
+    }
+
     boolean isBlurActive() {
         return !PortalBackgroundHelper.isRobolectric()
                 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
@@ -228,6 +241,7 @@ final class StreamPanelBlur {
             return;
         }
         running = true;
+        consecutiveFailures = 0;
         workerThread = new HandlerThread("StreamPanelBlurThread");
         workerThread.start();
         workerHandler = new Handler(workerThread.getLooper());
@@ -239,6 +253,7 @@ final class StreamPanelBlur {
         running = false;
         inFlight = false;
         animating = false;
+        consecutiveFailures = 0;
         mainHandler.removeCallbacks(captureTick);
         mainHandler.removeCallbacks(invalidateTargetsRunnable);
         if (workerHandler != null) {
@@ -304,6 +319,7 @@ final class StreamPanelBlur {
         }
 
         int fillColor;
+        boolean useFrostedTint = drewBlur || blurPct <= 0 || (running && consecutiveFailures < 3);
         if (solid) {
             fillColor = ContextCompat.getColor(context, R.color.nj_surface_control_center_solid_fill);
         } else {
@@ -311,9 +327,9 @@ final class StreamPanelBlur {
             if (matteFallback) {
                 fillColor = (dialogSurface ? palette.popupTint : palette.surface) | 0xFF000000;
             } else if (dialogSurface) {
-                fillColor = palette.getDialogSurfaceColor(drewBlur || blurPct <= 0);
+                fillColor = palette.getDialogSurfaceColor(useFrostedTint);
             } else {
-                fillColor = palette.getQuickMenuCardTint(drewBlur || blurPct <= 0);
+                fillColor = palette.getQuickMenuCardTint(useFrostedTint);
             }
         }
         if ((fillColor >>> 24) > 0) {
@@ -322,6 +338,32 @@ final class StreamPanelBlur {
         }
         canvas.restore();
 
+        drawRim(canvas, context, palette, bounds, radii, solid);
+        return drewBlur;
+    }
+
+    void drawTintOnly(@NonNull Canvas canvas, @NonNull Context context,
+                      @NonNull RectF bounds, @NonNull float[] radii,
+                      boolean dialogSurface, boolean solid) {
+        if (bounds.width() <= 0f || bounds.height() <= 0f) return;
+        AppThemePalette palette = AppThemePalette.getCurrent(context);
+        int fillColor = solid
+                ? ContextCompat.getColor(context, R.color.nj_surface_control_center_solid_fill)
+                : (dialogSurface ? palette.getDialogSurfaceColor(true) : palette.getQuickMenuCardTint(true));
+        if ((fillColor >>> 24) > 0) {
+            clipPath.rewind();
+            clipPath.addRoundRect(bounds, radii, Path.Direction.CW);
+            canvas.save();
+            canvas.clipPath(clipPath);
+            fillPaint.setColor(fillColor);
+            canvas.drawRect(bounds, fillPaint);
+            canvas.restore();
+        }
+        drawRim(canvas, context, palette, bounds, radii, solid);
+    }
+
+    private void drawRim(@NonNull Canvas canvas, @NonNull Context context, @NonNull AppThemePalette palette,
+                         @NonNull RectF bounds, @NonNull float[] radii, boolean solid) {
         float strokeW;
         int rimColor;
         if (solid) {
@@ -343,7 +385,6 @@ final class StreamPanelBlur {
             rimPaint.setColor(rimColor);
             canvas.drawPath(rimPath, rimPaint);
         }
-        return drewBlur;
     }
 
     static float[] uniformRadii(float r) {
@@ -386,8 +427,8 @@ final class StreamPanelBlur {
         if (!hasSurface && !hasTexture) return;
 
         final View videoView = hasSurface ? surfaceView : textureView;
-        final int sw = videoView.getWidth();
-        final int sh = videoView.getHeight();
+        final int sw = Math.max(1, Math.round(videoView.getWidth() * videoView.getScaleX()));
+        final int sh = Math.max(1, Math.round(videoView.getHeight() * videoView.getScaleY()));
         videoView.getLocationOnScreen(surfaceLoc);
         final int sl = surfaceLoc[0];
         final int st = surfaceLoc[1];
@@ -434,11 +475,13 @@ final class StreamPanelBlur {
                     surfaceWidth = sw;
                     surfaceHeight = sh;
                     readyBitmap = target;
+                    consecutiveFailures = 0;
                     writeIndex = (idx + 1) % buffers.length;
                     inFlight = false;
                     mainHandler.post(invalidateTargetsRunnable);
                 });
             } catch (Throwable ignored) {
+                consecutiveFailures++;
                 inFlight = false;
             }
             return;
@@ -448,6 +491,12 @@ final class StreamPanelBlur {
         try {
             PixelCopy.request(surfaceView, target, copyResult -> {
                 if (!running || copyResult != PixelCopy.SUCCESS) {
+                    if (running && copyResult != PixelCopy.SUCCESS) {
+                        consecutiveFailures++;
+                        if (consecutiveFailures == 3) {
+                            mainHandler.post(invalidateTargetsRunnable);
+                        }
+                    }
                     inFlight = false;
                     return;
                 }
@@ -460,11 +509,13 @@ final class StreamPanelBlur {
                 surfaceWidth = sw;
                 surfaceHeight = sh;
                 readyBitmap = target;
+                consecutiveFailures = 0;
                 writeIndex = (idx + 1) % buffers.length;
                 inFlight = false;
                 mainHandler.post(invalidateTargetsRunnable);
             }, bg);
         } catch (IllegalArgumentException | IllegalStateException e) {
+            consecutiveFailures++;
             inFlight = false;
         }
     }
@@ -540,6 +591,7 @@ final class StreamPanelBlur {
         private final RectF cardBounds = new RectF();
         private final Rect outlineRect = new Rect();
         private float[] radii;
+        private boolean windowBlurActive;
 
         CardLayout(@NonNull Context context, @NonNull StreamPanelBlur blur,
                    float cornerRadius, boolean dialogSurface) {
@@ -565,6 +617,17 @@ final class StreamPanelBlur {
             blur.registerTarget(this);
         }
 
+        void setWindowBlurActive(boolean active) {
+            if (this.windowBlurActive == active) return;
+            this.windowBlurActive = active;
+            if (active) {
+                blur.unregisterTarget(this);
+            } else {
+                blur.registerTarget(this);
+            }
+            invalidate();
+        }
+
         void setRadii(@NonNull float[] radii) {
             this.radii = Arrays.copyOf(radii, 8);
             invalidateOutline();
@@ -584,7 +647,9 @@ final class StreamPanelBlur {
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
-            blur.registerTarget(this);
+            if (!windowBlurActive) {
+                blur.registerTarget(this);
+            }
         }
 
         @Override
@@ -593,6 +658,11 @@ final class StreamPanelBlur {
             int h = getHeight();
             if (w <= 0 || h <= 0) return;
             cardBounds.set(0f, 0f, w, h);
+            if (windowBlurActive) {
+                blur.drawTintOnly(canvas, getContext(), cardBounds, radii, dialogSurface,
+                        AppTheme.isHighContrast(getContext()));
+                return;
+            }
             blur.drawBackdrop(canvas, this, getContext(), cardBounds, radii, dialogSurface,
                     AppTheme.isHighContrast(getContext()));
         }
