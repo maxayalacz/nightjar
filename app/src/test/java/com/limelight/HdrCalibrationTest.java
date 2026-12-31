@@ -317,4 +317,16 @@ public class HdrCalibrationTest {
             assertEquals(new HdrCalibrationStore.Volume(2, 800, 400), activity.currentVolume());
         }
     }
+
+    @Test
+    public void hdrCalibrationHonorsHdrMaxBrightnessOnlyOnActiveHdrDisplay() {
+        assertEquals(1.0f,
+                HdrCalibrationActivity.targetScreenBrightness(true, true, true), 0f);
+        assertEquals(android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE,
+                HdrCalibrationActivity.targetScreenBrightness(true, true, false), 0f);
+        assertEquals(android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE,
+                HdrCalibrationActivity.targetScreenBrightness(false, true, true), 0f);
+        assertEquals(android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE,
+                HdrCalibrationActivity.targetScreenBrightness(true, false, true), 0f);
+    }
 }

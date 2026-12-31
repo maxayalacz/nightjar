@@ -522,19 +522,57 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
      * (and is not tone-mapped down to SDR by Vulkan), or {@code 0} when the surface is SDR.
      */
     public int getActiveHdrSurfaceTransfer() {
-        if (codecSelector == null || isVulkanHdrToneMapped()) {
+        if (codecSelector == null) {
             return 0;
         }
-        if ((getActiveVideoFormat() & MoonBridge.VIDEO_FORMAT_MASK_10BIT) == 0) {
+        return resolveActiveHdrSurfaceTransfer(
+                vulkanRenderer != null,
+                isVulkanHdrOutput(),
+                isVulkanHdrToneMapped(),
+                getActiveVideoFormat(),
+                currentHdrMode,
+                codecSelector.assumesHdr(),
+                getDecodedTransfer(),
+                getStreamTransfer());
+    }
+
+    /** Pure decision helper for {@link #getActiveHdrSurfaceTransfer()}, testable without MediaCodec. */
+    static int resolveActiveHdrSurfaceTransfer(
+            boolean hasVulkanRenderer,
+            boolean vulkanHdrOutput,
+            boolean vulkanHdrToneMapped,
+            int activeVideoFormat,
+            Boolean hostHdrMode,
+            boolean assumesHdr,
+            Integer decodedTransfer,
+            int streamTransfer) {
+        if (hasVulkanRenderer) {
+            if (vulkanHdrToneMapped || !vulkanHdrOutput) {
+                return 0;
+            }
+            return (streamTransfer == MediaFormat.COLOR_TRANSFER_ST2084
+                    || streamTransfer == MediaFormat.COLOR_TRANSFER_HLG)
+                    ? streamTransfer
+                    : MediaFormat.COLOR_TRANSFER_ST2084;
+        }
+        if ((activeVideoFormat & MoonBridge.VIDEO_FORMAT_MASK_10BIT) == 0) {
             return 0;
         }
-        boolean hdr = currentHdrMode != null ? currentHdrMode : codecSelector.assumesHdr();
+        // Check the decoder's actual output transfer first: on 10-bit streams where Windows HDR
+        // is off (HDR requested or 10-bit SDR), hardware decoders/bitstreams can still tag P010
+        // buffers with ST2084/HLG dataspace, causing Android PixelCopy to run HDR tone-mapping.
+        if (decodedTransfer != null
+                && (decodedTransfer == MediaFormat.COLOR_TRANSFER_ST2084
+                || decodedTransfer == MediaFormat.COLOR_TRANSFER_HLG)) {
+            return decodedTransfer;
+        }
+        boolean hdr = hostHdrMode != null ? hostHdrMode : assumesHdr;
         if (!hdr) {
             return 0;
         }
-        int transfer = getStreamTransfer();
-        return (transfer == MediaFormat.COLOR_TRANSFER_ST2084 || transfer == MediaFormat.COLOR_TRANSFER_HLG)
-                ? transfer
+        return (streamTransfer == MediaFormat.COLOR_TRANSFER_ST2084
+                || streamTransfer == MediaFormat.COLOR_TRANSFER_HLG)
+                ? streamTransfer
                 : MediaFormat.COLOR_TRANSFER_ST2084;
     }
 

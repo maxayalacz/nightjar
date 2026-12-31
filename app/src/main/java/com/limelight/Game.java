@@ -1176,7 +1176,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     /** Returns the active HDR transfer (ST2084 or HLG) on the stream surface, or 0 for SDR. */
     public int getActiveHdrSurfaceTransfer() {
-        if (!streamHdr || decoderRenderer == null) {
+        if (decoderRenderer == null) {
             return 0;
         }
         return decoderRenderer.getActiveHdrSurfaceTransfer();

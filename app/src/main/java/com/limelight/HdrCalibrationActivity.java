@@ -78,6 +78,7 @@ public class HdrCalibrationActivity extends AppCompatActivity {
     private boolean hdrSurfaceActive;
     private boolean hdrSurfaceFailed;
     private boolean hasSavedCalibration;
+    private boolean foreground;
     private boolean updatingSlider;
     private int currentStep = HdrCalibrationStore.STEP_MIN_LUMINANCE;
     private HdrCalibrationStore.Volume volume = HdrCalibrationStore.Volume.DEFAULT;
@@ -270,6 +271,7 @@ public class HdrCalibrationActivity extends AppCompatActivity {
             hdrSurfaceFailed = false;
         }
         updateWindowColorMode();
+        updateHdrMaxBrightness();
         boolean wantHdrSurface = hdrDisplaySupported && !hdrSurfaceFailed;
         if (wantHdrSurface) {
             hdrSurfaceView.setVisibility(View.VISIBLE);
@@ -308,6 +310,38 @@ public class HdrCalibrationActivity extends AppCompatActivity {
                 ? ActivityInfo.COLOR_MODE_HDR : ActivityInfo.COLOR_MODE_DEFAULT);
     }
 
+    static float targetScreenBrightness(boolean hdrMaxBrightnessPref, boolean hdrDisplaySupported, boolean foreground) {
+        return (hdrMaxBrightnessPref && hdrDisplaySupported && foreground)
+                ? 1.0f
+                : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+    }
+
+    /**
+     * Raises window brightness to maximum while calibrating an HDR-capable display when
+     * {@code checkbox_hdr_max_brightness} is enabled (matching active HDR streaming behavior),
+     * and restores system brightness otherwise.
+     */
+    private void updateHdrMaxBrightness() {
+        android.view.Window window = getWindow();
+        if (window == null) {
+            return;
+        }
+        PreferenceConfiguration cfg = PreferenceConfiguration.readPreferences(this);
+        float target = targetScreenBrightness(cfg != null && cfg.hdrMaxBrightness, hdrDisplaySupported, foreground);
+        WindowManager.LayoutParams attrs = window.getAttributes();
+        if (attrs != null && attrs.screenBrightness != target) {
+            attrs.screenBrightness = target;
+            window.setAttributes(attrs);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        foreground = true;
+        updateHdrMaxBrightness();
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
@@ -317,6 +351,8 @@ public class HdrCalibrationActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        foreground = false;
+        updateHdrMaxBrightness();
         logCalibrationStep();
         dpadEchoes.reset();
         super.onPause();
