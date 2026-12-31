@@ -31,6 +31,7 @@ import androidx.core.content.ContextCompat;
 
 import com.limelight.R;
 import com.limelight.preferences.PreferenceConfiguration;
+import com.limelight.utils.HdrPixelCopyToneMap;
 import com.limelight.utils.UiHelper;
 
 import java.lang.ref.WeakReference;
@@ -490,6 +491,7 @@ final class StreamPanelBlur {
             return;
         }
 
+        final int hdrTransfer = HdrPixelCopyToneMap.resolveTransfer(activity);
         inFlight = true;
         try {
             PixelCopy.request(surfaceView, target, copyResult -> {
@@ -514,7 +516,9 @@ final class StreamPanelBlur {
                 hasSeenNonBlackFrame = true;
                 int radius = blurRadius;
                 if (radius > 0) {
-                    UiHelper.fastBoxBlur(target, radius, scratchPix, scratchTmp);
+                    UiHelper.fastBoxBlur(target, radius, scratchPix, scratchTmp, hdrTransfer);
+                } else if (hdrTransfer != HdrPixelCopyToneMap.TRANSFER_NONE) {
+                    HdrPixelCopyToneMap.correctBitmap(target, hdrTransfer, scratchPix);
                 }
                 surfaceScreenLeft = sl;
                 surfaceScreenTop = st;

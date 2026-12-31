@@ -96,6 +96,7 @@ public final class ControlCenterDock extends Dialog implements ControlCenterFram
         Window window = getWindow();
         window.requestFeature(Window.FEATURE_NO_TITLE);
         window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        window.setDimAmount(0f);
         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         window.setWindowAnimations(Motion.reduced(context) ? 0 : R.style.TvSheetAnimation);
         WindowCompat.setDecorFitsSystemWindows(window, false);

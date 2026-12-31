@@ -1174,6 +1174,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (modernController != null) modernController.setSafeInsets(left, top, right, bottom);
     }
 
+    /** Returns the active HDR transfer (ST2084 or HLG) on the stream surface, or 0 for SDR. */
+    public int getActiveHdrSurfaceTransfer() {
+        if (!streamHdr || decoderRenderer == null) {
+            return 0;
+        }
+        return decoderRenderer.getActiveHdrSurfaceTransfer();
+    }
+
     @Override
     public boolean onKey(View view, int keyCode, KeyEvent keyEvent) {
         switch (keyEvent.getAction()) {

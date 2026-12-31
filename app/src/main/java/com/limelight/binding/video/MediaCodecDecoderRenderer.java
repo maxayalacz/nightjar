@@ -515,6 +515,29 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     public HdrDisplayDiagnostics.StaticMetadataState getHdrStaticMetadataState() { return hdrStaticMetadataState.get(); }
     public void sampleHdrDisplay(Display display, android.view.Window window) { hdrDisplayDiagnostics.sample(display, window); }
     public boolean isVulkanHdrToneMapped() { return vulkanHelper.isVulkanHdrToneMapped(); }
+
+    /**
+     * Returns the active HDR transfer function ({@link MediaFormat#COLOR_TRANSFER_ST2084} or
+     * {@link MediaFormat#COLOR_TRANSFER_HLG}) when the video surface currently outputs HDR frames
+     * (and is not tone-mapped down to SDR by Vulkan), or {@code 0} when the surface is SDR.
+     */
+    public int getActiveHdrSurfaceTransfer() {
+        if (codecSelector == null || isVulkanHdrToneMapped()) {
+            return 0;
+        }
+        if ((getActiveVideoFormat() & MoonBridge.VIDEO_FORMAT_MASK_10BIT) == 0) {
+            return 0;
+        }
+        boolean hdr = currentHdrMode != null ? currentHdrMode : codecSelector.assumesHdr();
+        if (!hdr) {
+            return 0;
+        }
+        int transfer = getStreamTransfer();
+        return (transfer == MediaFormat.COLOR_TRANSFER_ST2084 || transfer == MediaFormat.COLOR_TRANSFER_HLG)
+                ? transfer
+                : MediaFormat.COLOR_TRANSFER_ST2084;
+    }
+
     public boolean isVulkanHdrOutput() { return vulkanHelper.isVulkanHdrOutput(); }
     public boolean takeVulkanHdr10PlusRefused() { return vulkanHelper.takeVulkanHdr10PlusRefused(); }
     public boolean takeVulkanBehind() { return vulkanHelper.takeVulkanBehind(); }

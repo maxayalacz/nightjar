@@ -1096,6 +1096,7 @@ public class UiHelper {
                 final float dstLeft = (interLeft - dialogLoc[0]) * captureScale;
                 final float dstTop = (interTop - dialogLoc[1]) * captureScale;
 
+                final int hdrTransfer = HdrPixelCopyToneMap.resolveTransfer(activity);
                 inFlight[0] = true;
                 try {
                     android.view.PixelCopy.request(
@@ -1103,6 +1104,9 @@ public class UiHelper {
                                 inFlight[0] = false;
                                 if (!stopped[0] && result == android.view.PixelCopy.SUCCESS
                                         && decorView.isAttachedToWindow()) {
+                                    if (hdrTransfer != HdrPixelCopyToneMap.TRANSFER_NONE) {
+                                        HdrPixelCopyToneMap.correctBitmap(copyDest, hdrTransfer, null);
+                                    }
                                     if (!fullCoverage) {
                                         target.eraseColor(Color.BLACK);
                                         new android.graphics.Canvas(target).drawBitmap(copyDest, dstLeft, dstTop, null);
@@ -1386,7 +1390,17 @@ public class UiHelper {
     }
 
     public static void fastBoxBlur(android.graphics.Bitmap bitmap, int radius, int[] pix, int[] tmp) {
-        if (bitmap == null || radius < 1) return;
+        fastBoxBlur(bitmap, radius, pix, tmp, HdrPixelCopyToneMap.TRANSFER_NONE);
+    }
+
+    public static void fastBoxBlur(android.graphics.Bitmap bitmap, int radius, int[] pix, int[] tmp, int hdrTransfer) {
+        if (bitmap == null || bitmap.isRecycled()) return;
+        if (radius < 1) {
+            if (hdrTransfer != HdrPixelCopyToneMap.TRANSFER_NONE) {
+                HdrPixelCopyToneMap.correctBitmap(bitmap, hdrTransfer, pix);
+            }
+            return;
+        }
         int w = bitmap.getWidth();
         int h = bitmap.getHeight();
         if (w <= 1 || h <= 1) return;
@@ -1394,6 +1408,9 @@ public class UiHelper {
         if (pix == null || pix.length < n) pix = new int[n];
         if (tmp == null || tmp.length < n) tmp = new int[n];
         bitmap.getPixels(pix, 0, w, 0, 0, w, h);
+        if (hdrTransfer != HdrPixelCopyToneMap.TRANSFER_NONE) {
+            HdrPixelCopyToneMap.correctPixels(pix, n, hdrTransfer);
+        }
         int div = radius * 2 + 1;
         for (int pass = 0; pass < 2; pass++) {
             for (int y = 0; y < h; y++) {

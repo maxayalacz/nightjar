@@ -30,6 +30,7 @@ import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.AppThemePalette;
 import com.limelight.ui.PortalBackgroundHelper;
 import com.limelight.ui.PortalShaderView;
+import com.limelight.utils.HdrPixelCopyToneMap;
 import com.limelight.utils.UiHelper;
 
 import java.lang.ref.WeakReference;
@@ -276,6 +277,7 @@ public final class PadLiveBlurHelper {
             return;
         }
 
+        final int hdrTransfer = HdrPixelCopyToneMap.resolveTransfer(activity);
         inFlight = true;
         try {
             PixelCopy.request(surfaceView, target, copyResult -> {
@@ -285,7 +287,9 @@ public final class PadLiveBlurHelper {
                 }
                 int blurRadius = cachedBlurRadius;
                 if (blurRadius > 0) {
-                    UiHelper.fastBoxBlur(target, blurRadius, scratchPix, scratchTmp);
+                    UiHelper.fastBoxBlur(target, blurRadius, scratchPix, scratchTmp, hdrTransfer);
+                } else if (hdrTransfer != HdrPixelCopyToneMap.TRANSFER_NONE) {
+                    HdrPixelCopyToneMap.correctBitmap(target, hdrTransfer, scratchPix);
                 }
                 surfaceScreenLeft = sl;
                 surfaceScreenTop = st;
